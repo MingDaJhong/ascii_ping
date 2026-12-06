@@ -1,0 +1,54 @@
+/**
+ * 在終端機印出某一格（不用開瀏覽器，可以精準看構圖）：
+ *   pnpm frame [秒] [寬] [高]
+ * 環境變數：SEED=地形的種子、X=潛水艇從哪裡出發、DENS=密度（海雪多寡）、
+ *   SHOW=mat 印材質（每種東西一個字母）、SHOW=obj 印海水／岩石／潛水艇、NOPING=1 不發聲納、NOLIGHT=1 關探照燈
+ */
+import { Classic } from '../src/core/classic'
+import { Grid, MAT } from '../src/core/grid'
+import { OBJ, SX, SY } from '../src/core/field'
+import { Renderer } from '../src/core/render'
+import { World } from '../src/core/world'
+
+const t = Number(process.argv[2] ?? 2)
+const W = Number(process.argv[3] ?? 160)
+const H = Number(process.argv[4] ?? 48)
+const world = new World(Number(process.env.SEED ?? 1), Number(process.env.X ?? 0))
+if (process.env.NOPING) world.autoPing = false
+if (process.env.NOLIGHT) world.sub.light = false
+const r = new Renderer()
+r.render(world, W, H) // 先算一次：世界要知道畫面看得到多寬（鏡頭往前看多少）
+const dt = 1 / 60
+const s0 = performance.now()
+while (world.t < t - 1e-9) world.step(Math.min(dt, t - world.t))
+const s1 = performance.now()
+const f = r.render(world, W, H, Number(process.env.DENS ?? 1))
+const s2 = performance.now()
+
+if (process.env.SHOW === 'mat' || process.env.SHOW === 'obj') {
+  const names = Object.keys(MAT)
+  const LETTERS = ' wsSiBRWEeKHhPGpngrDLuF*T'
+  const lines: string[] = []
+  for (let j = 0; j < H; j++) {
+    let line = ''
+    for (let i = 0; i < W; i++) {
+      const q = j * W + i
+      if (process.env.SHOW === 'obj') {
+        const k = j * SY * f.SW + i * SX
+        line += f.so[k] === OBJ.SUB ? '#' : f.so[k] === OBJ.ROCK ? ':' : ' '
+      } else line += f.val[q] < 0.03 ? ' ' : LETTERS[f.mat[q]] ?? '?'
+    }
+    lines.push(line)
+  }
+  console.log(lines.join('\n'))
+  if (process.env.SHOW === 'mat') console.log(names.map((n, k) => `${LETTERS[k]}=${n}`).join(' '))
+} else {
+  const grid = new Grid(W, H, false)
+  new Classic(null).toGrid(f, false, grid)
+  console.log(grid.lines().join('\n'))
+}
+const s = world.sub
+console.log(
+  `t=${world.t.toFixed(2)} ${W}x${H} view ${world.viewW.toFixed(0)} m  模擬 ${(s1 - s0).toFixed(0)} ms  畫 ${(s2 - s1).toFixed(1)} ms` +
+  `  pings=${world.pings.length} 潛水艇=(${s.x.toFixed(1)}, ${s.y.toFixed(1)}) v=${s.vx.toFixed(2)} 地形塊=${world.terrain.size}`,
+)

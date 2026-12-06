@@ -1,0 +1,51 @@
+/**
+ * 量每一格要畫多久（Node 裡，不含 WebGL）：
+ *   pnpm bench [寬] [高] [格數]
+ * 先跑 20 秒讓聲納掃過一輪，再連續畫幾格，印出每個步驟的平均時間。環境變數 SEED=地形、T=先跑幾秒
+ */
+import { Classic } from '../src/core/classic'
+import { Grid } from '../src/core/grid'
+import { HiFrame, HiStyle, PRESETS, procCover, GLYPHS } from '../src/core/hifi'
+import { SN } from '../src/core/field'
+import { Renderer } from '../src/core/render'
+import { World } from '../src/core/world'
+
+const W = Number(process.argv[2] ?? 220)
+const H = Number(process.argv[3] ?? 56)
+const N = Number(process.argv[4] ?? 120)
+const dens = Number(process.env.DENS ?? Math.max(1, W / 220))
+const world = new World(Number(process.env.SEED ?? 1), 0)
+const r = new Renderer()
+r.render(world, W, H, dens)
+const T = Number(process.env.T ?? 20)
+while (world.t < T) world.step(1 / 60)
+const grid = new Grid(W, H, true)
+const classic = new Classic(null)
+// 精緻模式：Node 量不到字型，只有自己畫的字（點字、方塊）有形狀；其他的字當成空的，只看花多久
+const covers = new Float32Array(GLYPHS.length * SN)
+GLYPHS.forEach((g, k) => { if (g.proc) covers.set(procCover(g.proc), k * SN) })
+const styles = PRESETS.map((p) => new HiStyle(p, covers))
+const hf = new HiFrame(W, H)
+const pal = new Uint8Array(256 * 3).fill(200)
+let tr = 0
+let tc = 0
+const th = new Float64Array(styles.length)
+r.times.fill(0)
+for (let k = 0; k < N; k++) {
+  world.step(1 / 60)
+  const a = performance.now()
+  const f = r.render(world, W, H, dens)
+  const b = performance.now()
+  classic.toGrid(f, true, grid)
+  const c = performance.now()
+  tr += b - a
+  tc += c - b
+  styles.forEach((st, i) => {
+    const d = performance.now()
+    st.paint(f, pal, 'color', hf)
+    th[i] += performance.now() - d
+  })
+}
+const ms = (x: number): string => (x / N).toFixed(2)
+console.log(`${W}×${H}（密度 ${dens}）每格：畫 ${ms(tr)} ms、原本挑字 ${ms(tc)} ms、` + styles.map((st, i) => `${st.preset.key} ${ms(th[i])}`).join('、'))
+console.log('畫的步驟（最後的平滑值）：' + Array.from(r.times, (t, i) => `${Renderer.TIME_NAMES[i]} ${t.toFixed(2)}`).join('、'))

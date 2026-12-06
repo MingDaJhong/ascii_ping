@@ -1,0 +1,198 @@
+/**
+ * 小聲納螢幕：儀表上一個圓形的聲納顯示（Barotrauma 的聲納就是這種圓形螢幕），用點字畫，每個字 2 × 4 個點。
+ *
+ * 中心是潛水艇的聲納罩（現在的位置），外圈是聲納最遠打得到的距離（RANGE），上面是世界的上面。
+ * 主畫面只看得到附近一百多公尺寬，這裡看得到整個 RANGE：前面、上下還很遠的岩壁先在這裡出現。
+ * 畫的東西都來自世界裡同一份資料，跟主畫面同步：
+ * - 波前：一個往外擴大的圓
+ * - 岩壁的回波：每個 ping 發出去的時候往四周量過「最先碰到岩石有多遠」（Ping.hit），波前掃過那個距離才出現，
+ *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）
+ * - 魚群的回波、中間一個小小的潛水艇
+ *
+ * 點字一個字只有一種顏色：所以疊好幾層一樣大的 <pre>（外框、潛水艇、波前、回波、魚），每層一種顏色。
+ * 點不是正方形（字型決定字的寬高、行高）：第一次顯示的時候量字的大小，橫的、直的半徑分開算，看起來才是圓的。
+ * 用 ResizeObserver 量（不在每一格裡讀版面，不會逼瀏覽器重排）；藏起來的時候（手機直拿）不畫
+ */
+import { hash2 } from '../core/noise'
+import { BINS, RANGE, SPEED, type Ping } from '../core/sonar'
+import { DOME_U, toWorld } from '../core/sub'
+import type { World } from '../core/world'
+
+const COLS = 25
+const ROWS = 17
+const DW = COLS * 2
+const DH = ROWS * 4
+const CX = DW / 2
+const CY = DH / 2
+/** 回波在螢幕上留多久（秒，從波前掃到那裡算起） */
+const KEEP = 5.5
+/** 每個 ping 畫幾個方向（BINS 太多了，螢幕只有幾十個點寬） */
+const DIRS = 256
+const STEP = BINS / DIRS
+
+// 點字的點：第 py 列（0～3）、第 px 欄（0～1）是第幾個位元
+const BIT = [
+  [0, 3],
+  [1, 4],
+  [2, 5],
+  [6, 7],
+]
+
+function plot(buf: Uint8Array, x: number, y: number): void {
+  const xi = Math.floor(x)
+  const yi = Math.floor(y)
+  if (xi < 0 || yi < 0 || xi >= DW || yi >= DH) return
+  buf[(yi >> 2) * COLS + (xi >> 1)] |= 1 << BIT[yi & 3][xi & 1]
+}
+
+/** 一層：一個 <pre>、一份點 */
+class Layer {
+  readonly el = document.createElement('pre')
+  readonly dots = new Uint8Array(COLS * ROWS)
+  private last = ''
+
+  constructor(cls: string) {
+    this.el.className = cls
+  }
+
+  /** 點 → 點字，跟上次一樣就不動 DOM（codes 是共用的暫存，換行已經放好了） */
+  flush(codes: number[]): void {
+    const d = this.dots
+    for (let j = 0; j < ROWS; j++) {
+      for (let i = 0; i < COLS; i++) codes[j * (COLS + 1) + i] = 0x2800 + d[j * COLS + i]
+    }
+    const s = String.fromCharCode(...codes)
+    if (s !== this.last) {
+      this.last = s
+      this.el.textContent = s
+    }
+  }
+}
+
+export class Scope {
+  readonly el = document.createElement('div')
+  private readonly base = new Layer('base')
+  private readonly sub = new Layer('sub')
+  private readonly wave = new Layer('wave')
+  private readonly echo = new Layer('echo')
+  private readonly fish = new Layer('fish')
+  private readonly codes: number[] = new Array<number>(COLS * ROWS + ROWS - 1).fill(0x2800)
+  /** 外圈的半徑（橫的、直的各幾個點）；0 = 還沒量到（還沒顯示、藏起來了） */
+  private rx = 0
+  private ry = 0
+  /** 最近的幾個 ping（世界裡的 ping 傳完就丟了，這裡多留一下，讓遠的回波也能慢慢消失） */
+  private readonly recent: Ping[] = []
+  private readonly at = { x: 0, y: 0 }
+  private ro: ResizeObserver | null = null
+
+  constructor() {
+    this.el.className = 'scope'
+    this.el.setAttribute('aria-hidden', 'true')
+    for (let j = 0; j < ROWS - 1; j++) this.codes[j * (COLS + 1) + COLS] = 10
+    // 先放空白的點字（量大小用；空白的點字跟其他點字一樣寬）
+    for (const l of [this.base, this.sub, this.wave, this.echo, this.fish]) {
+      this.el.append(l.el)
+      l.el.textContent = String.fromCharCode(...this.codes)
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      this.ro = new ResizeObserver(() => this.measure())
+      this.ro.observe(this.base.el)
+    }
+  }
+
+  private measure(): void {
+    const r = this.base.el.getBoundingClientRect()
+    if (r.width < 1 || r.height < 1) {
+      this.rx = this.ry = 0
+      return
+    }
+    // 點的寬高比（高 ÷ 寬）：直的 ry 個點跟橫的 rx 個點一樣長
+    const aspect = r.height / DH / (r.width / DW)
+    this.ry = Math.min(CY - 1, (CX - 1) / aspect)
+    this.rx = this.ry * aspect
+    const f = this.base.dots
+    f.fill(0)
+    for (let k = 0; k < 240; k++) {
+      const a = (k / 240) * Math.PI * 2
+      const c = Math.cos(a)
+      const s = Math.sin(a)
+      plot(f, CX + c * this.rx, CY + s * this.ry)
+      if (k % 6 === 0) plot(f, CX + c * this.rx * 0.5, CY + s * this.ry * 0.5)
+    }
+    for (let k = 1; k <= 3; k++) {
+      // 上下左右的刻度（往圓心多畫幾點）
+      const u = 1 - k * 0.045
+      plot(f, CX + this.rx * u, CY)
+      plot(f, CX - this.rx * u, CY)
+      plot(f, CX, CY + this.ry * u)
+      plot(f, CX, CY - this.ry * u)
+    }
+    this.base.flush(this.codes)
+    // 中間的潛水艇（聲納罩在船頭，所以船身往左邊畫）：船身一條線 + 指揮塔
+    const sb = this.sub.dots
+    sb.fill(0)
+    const kx = this.rx / RANGE
+    const ky = this.ry / RANGE
+    for (let u = -33; u <= 0; u += 2) plot(sb, CX + u * kx, CY)
+    plot(sb, CX - 14 * kx, CY - 7 * ky)
+    this.sub.flush(this.codes)
+  }
+
+  update(w: World): void {
+    const t = w.t
+    const rec = this.recent
+    for (const p of w.pings) if (!rec.includes(p)) rec.push(p)
+    while (rec.length > 0 && t - rec[0].t0 > RANGE / SPEED + KEEP) rec.shift()
+    if (this.rx === 0) return
+    const wave = this.wave.dots
+    const echo = this.echo.dots
+    const fish = this.fish.dots
+    wave.fill(0)
+    echo.fill(0)
+    fish.fill(0)
+    const kx = this.rx / RANGE
+    const ky = this.ry / RANGE
+    const at = this.at
+    toWorld(w.pose(), DOME_U, 0, at)
+    for (const p of rec) {
+      // 這個 ping 是在哪裡發的（潛水艇後來往前開了）
+      const ox = p.ox - at.x
+      const oy = p.oy - at.y
+      const R = p.radius(t)
+      if (R < RANGE) {
+        const n = Math.max(16, Math.round(R * Math.max(kx, ky) * 7))
+        for (let a = 0; a < n; a++) {
+          const th = (a / n) * Math.PI * 2
+          plot(wave, CX + (ox + Math.cos(th) * R) * kx, CY - (oy + Math.sin(th) * R) * ky)
+        }
+      }
+      for (let a = 0; a < DIRS; a++) {
+        const bin = a * STEP + (STEP >> 1)
+        const r = p.hit[bin]
+        if (!(r < RANGE) || r > R) continue
+        const age = t - p.t0 - r / SPEED
+        if (age > KEEP * (0.3 + 0.7 * hash2(a, p.id, 5))) continue
+        // 跟 cast() 一樣的方向：第 b 格是 (b + 0.5) / BINS 圈
+        const th = ((bin + 0.5) / BINS) * Math.PI * 2
+        const x = CX + (ox + Math.cos(th) * r) * kx
+        const y = CY - (oy + Math.sin(th) * r) * ky
+        plot(echo, x, y)
+        if (age < 0.35) plot(echo, x + 1, y) // 剛打到的那一下粗一點
+      }
+    }
+    // 魚群的回波（世界座標）：剛被掃到的這幾秒
+    const b = w.blips
+    for (let i = 0; i < b.n; i++) {
+      const age = t - b.t[i]
+      if (age < 0 || age > 2.5) continue
+      plot(fish, CX + (b.x[i] - at.x) * kx, CY - (b.y[i] - at.y) * ky)
+    }
+    this.wave.flush(this.codes)
+    this.echo.flush(this.codes)
+    this.fish.flush(this.codes)
+  }
+
+  destroy(): void {
+    this.ro?.disconnect()
+  }
+}

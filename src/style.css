@@ -1,0 +1,341 @@
+/*
+ * 版面：上面是 ASCII 畫面（.view，儀表疊在上面），下面是控制列。
+ * 儀表做成潛水艇控制台的樣子：黑底、細框、青綠色的字（跟聲納的顏色一樣）。
+ * 直的畫面（手機直拿）控制列會換行成兩列，畫面還是佔大部分。
+ */
+:root {
+  --bg: #000;
+  --fg: #d8e6e2;
+  --dim: #6f8a86;
+  --accent: #5fffd7;
+  --warm: #ffc464;
+  --panel: rgba(0, 8, 10, 0.68);
+  --line: rgba(95, 255, 215, 0.22);
+  --font: Menlo, "SF Mono", Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Roboto Mono",
+    "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", monospace;
+  --hud: clamp(11px, 0.5vw + 0.4vh + 6px, 15px);
+  --gap: clamp(6px, 1.2vmin, 14px);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+body {
+  font: var(--hud) / 1.4 var(--font);
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+}
+
+.scene {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.view {
+  position: relative;
+  min-height: 0;
+}
+
+.stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.stage canvas {
+  position: absolute;
+  display: block;
+}
+
+.stage canvas.gl {
+  display: none;
+}
+
+.stage.gl-on canvas.gl {
+  display: block;
+}
+
+.stage.gl-on canvas.screen {
+  visibility: hidden;
+}
+
+.empty {
+  display: none !important;
+}
+
+/* ── 疊在畫面上的儀表 ───────────────────────────────────── */
+.hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.hud .top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--gap);
+  padding: var(--gap);
+}
+
+.panel {
+  min-width: 11em;
+  padding: 0.35em 0.75em 0.4em;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+}
+
+.panel.sonar {
+  border-left: 1px solid var(--line);
+  border-right: 3px solid var(--accent);
+}
+
+.panel .title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1em;
+  margin-bottom: 0.15em;
+  color: var(--accent);
+  letter-spacing: 0.08em;
+}
+
+.gauge {
+  display: flex;
+  justify-content: space-between;
+  gap: 1.2em;
+  white-space: nowrap;
+}
+
+.gauge .k {
+  color: var(--dim);
+}
+
+.gauge .v {
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * 小聲納螢幕（點字畫的圓形顯示，ui/scope.ts）：好幾層一樣大的 <pre> 疊在一起，每層一種顏色。
+ * 寬度跟著字走（max-content），才量得到點的大小
+ */
+.scope {
+  position: relative;
+  width: max-content;
+  margin: 0.45em auto 0.15em;
+  font-size: 0.82em;
+}
+
+.scope pre {
+  margin: 0;
+  font: inherit;
+  line-height: 1;
+}
+
+.scope pre + pre {
+  position: absolute;
+  inset: 0;
+}
+
+.scope .base {
+  color: rgba(95, 255, 215, 0.26);
+}
+
+.scope .sub {
+  color: #a5b6c8;
+}
+
+.scope .wave {
+  color: var(--accent);
+  text-shadow: 0 0 6px rgba(95, 255, 215, 0.7);
+}
+
+.scope .echo {
+  color: #5aff82;
+  text-shadow: 0 0 5px rgba(90, 255, 130, 0.5);
+}
+
+.scope .fish {
+  color: #ffc850;
+  text-shadow: 0 0 5px rgba(255, 200, 80, 0.6);
+}
+
+/* 發 ping 的那一下亮起來，再慢慢暗掉 */
+.ping-lamp {
+  padding: 0 0.45em;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--dim);
+  font-size: 0.8em;
+  transition: color 0.9s ease-out, background-color 0.9s ease-out, box-shadow 0.9s ease-out;
+}
+
+.ping-lamp.on {
+  color: #001a14;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+  transition: none;
+}
+
+.hint {
+  position: absolute;
+  left: var(--gap);
+  bottom: var(--gap);
+  padding: 0.2em 0.7em;
+  background: var(--panel);
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.perf {
+  position: absolute;
+  right: var(--gap);
+  bottom: var(--gap);
+  color: var(--dim);
+  font-size: 0.85em;
+  text-align: right;
+  white-space: pre-line;
+}
+
+/* ── 控制列 ───────────────────────────────────────────── */
+.controls {
+  padding: 6px var(--gap) 8px;
+  border-top: 1px solid #0f1f1c;
+  background: #020606;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn {
+  min-height: 34px;
+  padding: 0 0.8em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #071110;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.btn.icon {
+  min-width: 40px;
+  padding: 0;
+}
+
+.btn.small {
+  font-size: 0.9em;
+}
+
+.btn.pressed,
+.btn:active {
+  background: #12302a;
+}
+
+.btn.ping {
+  min-width: 5em;
+  border-color: var(--accent);
+  color: var(--accent);
+  letter-spacing: 0.1em;
+}
+
+.btn.ping.pressed,
+.btn.ping:active {
+  background: var(--accent);
+  color: #001a14;
+}
+
+html[data-input="touch"] .btn {
+  min-height: 42px;
+}
+
+html[data-input="touch"] .btn.icon {
+  min-width: 46px;
+}
+
+/* 直的畫面：控制列分成兩列，儀表疊成一欄 */
+@media (max-aspect-ratio: 1/1) {
+  .row {
+    justify-content: center;
+  }
+
+  .hud .top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .panel {
+    min-width: 0;
+    align-self: flex-start;
+  }
+
+  .panel.sonar {
+    align-self: flex-end;
+  }
+
+  .scope {
+    display: none;
+  }
+}
+
+/* 很矮的橫式畫面（手機橫拿）：控制列縮成一列，畫面設定的按鈕收起來 */
+@media (max-height: 480px) and (min-aspect-ratio: 1/1) {
+  .controls {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .btn {
+    min-height: 30px;
+  }
+
+  .display,
+  .scope {
+    display: none;
+  }
+}

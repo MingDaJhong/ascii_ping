@@ -1,0 +1,103 @@
+/**
+ * 一格畫面的「中間結果」：還沒挑字，只有亮度和是什麼東西。畫質（原本、ASCII 70 階、點字…）只是挑字、上色的方法不同，
+ * 吃的都是這一份（跟 ../ascii_baseball 的 Shaded 一樣的角色）。
+ *
+ * - 每一格細分成 2 欄 × 4 列個取樣點（SX × SY），取樣點是正方形（格子本身是 1 : 2）。取樣點存成一張圖：
+ *   寬 SW = 2W、高 SH = 4H，第 (i, j) 格的第 s 個取樣點在 ((4j + s / 2) * SW + 2i + s % 2)
+ * - 每一格另外有：平均亮度、材質（最亮的取樣點的）、指定的字（泡泡、魚）、實心（潛水艇：再暗也要畫一個字）、
+ *   要不要細分挑字（edge：取樣點差很多，或格子裡有兩種東西）
+ * - so：每個取樣點是哪一種東西（海水、岩石、潛水艇），原本的畫質用它描邊（core/edge.ts）
+ * - sr：每個取樣點在哪幾個 ping 的波前裡面（第 id % 8 位），原本的畫質用它把波前畫成 _.-'/\| 的圓
+ */
+
+export const SX = 2
+export const SY = 4
+export const SN = SX * SY
+
+/** 取樣點是什麼東西 */
+export const OBJ = { WATER: 0, ROCK: 1, SUB: 2 } as const
+
+export interface Field {
+  W: number
+  H: number
+  /** 取樣點那張圖的寬（2W）；高是 4H */
+  SW: number
+  sv: Float32Array
+  sm: Uint8Array
+  so: Uint8Array
+  sr: Uint8Array
+  val: Float32Array
+  mat: Uint8Array
+  glyph: Uint16Array
+  solid: Uint8Array
+  edge: Uint8Array
+  /** 一個取樣點多寬（公尺） */
+  mps: number
+}
+
+/** 第 q 格的第 s 個取樣點在取樣圖裡的位置 */
+export function sampleAt(f: Field, q: number, s: number): number {
+  const i = q % f.W
+  const j = (q - i) / f.W
+  return (j * SY + ((s / SX) | 0)) * f.SW + i * SX + (s % SX)
+}
+
+/** 空的 Field（W × H 格） */
+export function makeField(W: number, H: number): Field {
+  const n = W * H
+  const ns = n * SN
+  return {
+    W, H, SW: W * SX, mps: 1,
+    sv: new Float32Array(ns),
+    sm: new Uint8Array(ns),
+    so: new Uint8Array(ns),
+    sr: new Uint8Array(ns),
+    val: new Float32Array(n),
+    mat: new Uint8Array(n),
+    glyph: new Uint16Array(n),
+    solid: new Uint8Array(n),
+    edge: new Uint8Array(n),
+  }
+}
+
+/**
+ * 取樣點差多少（最亮 - 最暗）以上，這一格就細分挑字：至少 EDGE_T，而且要超過最亮的 EDGE_REL 倍。
+ * 只看絕對的差的話，船身、回波這種本來就有明暗漸層的地方每一格都會細分，變成滿滿的 ' _ 而不是平順的亮度字
+ */
+export const EDGE_T = 0.11
+export const EDGE_REL = 0.45
+
+/**
+ * 取樣點 → 每一格的平均亮度、材質、要不要細分。材質用最亮的那個取樣點的（字畫的是亮的東西）
+ */
+export function resolve(f: Field): void {
+  const { W, H, SW, sv, sm, so, val, mat, edge } = f
+  for (let j = 0, q = 0; j < H; j++) {
+    for (let i = 0; i < W; i++, q++) {
+      const base = j * SY * SW + i * SX
+      let sum = 0
+      let lo = Infinity
+      let hi = -Infinity
+      let best = base
+      const o0 = so[base]
+      let mixed = false
+      for (let sy = 0; sy < SY; sy++) {
+        const row = base + sy * SW
+        for (let sx = 0; sx < SX; sx++) {
+          const k = row + sx
+          const v = sv[k]
+          sum += v
+          if (v < lo) lo = v
+          if (v > hi) {
+            hi = v
+            best = k
+          }
+          if (so[k] !== o0) mixed = true
+        }
+      }
+      val[q] = sum / SN
+      mat[q] = sm[best]
+      edge[q] = hi > 0.05 && (mixed || hi - lo > Math.max(EDGE_T, EDGE_REL * hi)) ? 1 : 0
+    }
+  }
+}

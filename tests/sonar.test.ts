@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest'
+import { BINS, binOf, cast, echoDecay, echoDecayFast, echoNotes, LIFE, Ping, RANGE, ringAmp, ringProfile, SHADOW, SPEED, updateEcho } from '../src/core/sonar'
+import { CHUNK, CHUNK_M, Terrain, TEX, Y0 } from '../src/core/terrain'
+
+describe('聲納', () => {
+  it('波前：半徑照速度往外推', () => {
+    const p = new Ping(1, 0, 0, 10)
+    expect(p.radius(10)).toBe(0)
+    expect(p.radius(12)).toBeCloseTo(2 * SPEED)
+    expect(LIFE).toBeGreaterThan(RANGE / SPEED)
+  })
+
+  it('binOf：方向 → 0～BINS - 1，對面的方向差半圈', () => {
+    const a = binOf(1, 0)
+    const b = binOf(-1, 0)
+    expect(a).toBeGreaterThanOrEqual(0)
+    expect(a).toBeLessThan(BINS)
+    expect(Math.abs(a - b)).toBeCloseTo(BINS / 2, -1)
+  })
+
+  it('聲影：撞到岩石以前是 1，岩石後面只剩 SHADOW', () => {
+    const t = new Terrain(1)
+    const x = 40
+    const y = t.pathY(x)
+    const p = new Ping(1, x, y, 0)
+    cast(p, t)
+    const up = p.hit[binOf(0, 1)]
+    expect(Number.isFinite(up)).toBe(true)
+    expect(p.shade(0, up * 0.5, up * 0.5)).toBe(1)
+    expect(p.shade(0, up + 5, up + 5)).toBeCloseTo(SHADOW)
+  })
+
+  it('剖面：前緣最亮（= 1），前面很快變暗、後面拖一段尾巴', () => {
+    const w = 0.3
+    expect(ringProfile(0, w)).toBeCloseTo(1)
+    expect(ringProfile(3 * w + 0.01, w)).toBe(0)
+    expect(ringProfile(-2, w)).toBeGreaterThan(0)
+    expect(ringProfile(-2, w)).toBeLessThan(0.5)
+    expect(ringAmp(10)).toBeGreaterThan(ringAmp(100))
+    expect(ringAmp(RANGE)).toBeLessThan(0.02)
+  })
+
+  it('回波：先閃一下再褪，查表版跟原本的差不多', () => {
+    expect(echoDecay(-1)).toBe(0)
+    let prev = echoDecay(0)
+    for (let a = 0.05; a < 40; a += 0.05) {
+      const v = echoDecay(a)
+      expect(v).toBeLessThanOrEqual(prev)
+      expect(Math.abs(echoDecayFast(a) - v)).toBeLessThan(0.02)
+      prev = v
+    }
+    expect(echoDecay(0.5)).toBeLessThan(echoDecay(0) * 0.6)
+    expect(echoDecay(8)).toBeGreaterThan(0.05) // 兩次 ping 之間還看得到殘影
+  })
+
+  it('聲音的回波：一面牆響一聲，照時間排，時間跟波前掃到那面牆最近的地方一樣', () => {
+    // 假的洞穴：上面 10 公尺是天花板、下面 12 公尺是地板，前面 80 公尺有一面牆（只有正前方幾度看得到）
+    const p = new Ping(1, 0, 0, 0)
+    for (let b = 0; b < BINS; b++) {
+      const a = ((b + 0.5) / BINS) * Math.PI * 2
+      const c = Math.cos(a)
+      const s = Math.sin(a)
+      let r = Infinity
+      if (s > 0) r = Math.min(r, 10 / s)
+      if (s < 0) r = Math.min(r, 12 / -s)
+      if (c > 0) r = Math.min(r, 80 / c)
+      p.hit[b] = r
+    }
+    const notes = echoNotes(p, 4)
+    expect(notes.length).toBeGreaterThanOrEqual(2)
+    expect(notes[0].r).toBeCloseTo(10, 0)
+    expect(notes[0].t).toBeCloseTo(10 / SPEED, 2)
+    expect(notes.some((n) => Math.abs(n.r - 80) < 1)).toBe(true)
+    for (let k = 0; k < notes.length; k++) {
+      expect(notes[k].gain).toBeGreaterThan(0)
+      expect(notes[k].gain).toBeLessThanOrEqual(1)
+      if (k > 0) expect(notes[k].t).toBeGreaterThan(notes[k - 1].t)
+    }
+    // 近的、大片的比遠的、小片的大聲
+    expect(notes[0].gain).toBeGreaterThan(notes.find((n) => Math.abs(n.r - 80) < 1)!.gain)
+    expect(echoNotes(p, 1).length).toBe(1)
+  })
+
+  it('四周都沒有岩石：沒有回波的聲音', () => {
+    const p = new Ping(1, 0, 0, 0)
+    p.hit.fill(Infinity)
+    expect(echoNotes(p)).toEqual([])
+  })
+
+  it('波前掃過的岩壁會記下回波；聲影裡的不會', () => {
+    const t = new Terrain(1)
+    const x = 40
+    const y = t.pathY(x)
+    const p = new Ping(1, x, y, 0)
+    cast(p, t)
+    for (let k = 0; k <= Math.floor(((x + 80) / CHUNK_M)); k++) t.chunk(k)
+    for (let s = 0.1; s <= 3; s += 0.1) updateEcho(t, p, s)
+    // 正上方的岩壁：被打到了
+    const up = p.hit[binOf(0, 1)]
+    const ch = t.chunk(Math.floor(x / CHUNK_M))
+    const a = Math.floor((x - Math.floor(x / CHUNK_M) * CHUNK_M) / TEX)
+    let found = false
+    for (let d = up - 0.5; d < up + 1.5; d += TEX) {
+      const b = Math.floor((y + d - Y0) / TEX)
+      if (ch.echoA[b * CHUNK + a] > 0) found = true
+    }
+    expect(found).toBe(true)
+  })
+})
