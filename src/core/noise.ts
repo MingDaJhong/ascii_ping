@@ -48,6 +48,41 @@ export function vnoise2(x: number, y: number, seed: number): number {
   return top + (bot - top) * v
 }
 
+/**
+ * vnoise2 加快取：一列一列算的時候，相鄰的點幾乎都落在同一個雜訊格子裡，四個角的雜湊不用重算
+ * （算出來跟 vnoise2 一模一樣）。關卡的霧、浮冰每個取樣點都要查，靠這個才夠快
+ */
+export class VNoise {
+  private xi = NaN
+  private yi = NaN
+  private seed = NaN
+  private a = 0
+  private b = 0
+  private c = 0
+  private d = 0
+
+  at(x: number, y: number, seed: number): number {
+    const xi = Math.floor(x)
+    const yi = Math.floor(y)
+    if (xi !== this.xi || yi !== this.yi || seed !== this.seed) {
+      this.xi = xi
+      this.yi = yi
+      this.seed = seed
+      this.a = hash2(xi, yi, seed)
+      this.b = hash2(xi + 1, yi, seed)
+      this.c = hash2(xi, yi + 1, seed)
+      this.d = hash2(xi + 1, yi + 1, seed)
+    }
+    const fx = x - xi
+    const fy = y - yi
+    const u = fx * fx * (3 - 2 * fx)
+    const v = fy * fy * (3 - 2 * fy)
+    const top = this.a + (this.b - this.a) * u
+    const bot = this.c + (this.d - this.c) * u
+    return top + (bot - top) * v
+  }
+}
+
 // 梯度雜訊的 16 個方向
 const GX = new Float64Array(16)
 const GY = new Float64Array(16)

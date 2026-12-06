@@ -21,6 +21,8 @@
  *   色差也只偏不到一個像素，偏多了細細的字會分成紅藍兩條
  * - 沒有 WebGL2、或瀏覽器只能用軟體算圖（failIfMajorPerformanceCaveat）就回到 Canvas 2D（沒有 CRT 濾鏡）；
  *   context 掉了也是。系統設定「減少動態效果」時 CRT 不閃爍
+ * - 精緻模式能整個在 GPU 上算的話（platform/gpu/），每格的字、顏色、光暈本來就在 GPU 的貼圖上，
+ *   drawHiTex() 直接拿來畫，連每格的資料都不用上傳
  */
 import type { Grid } from '../core/grid'
 import type { HiFrame } from '../core/hifi'
@@ -169,7 +171,9 @@ interface Program {
 
 export class WebGLScreen {
   readonly canvas: HTMLCanvasElement
-  private gl: WebGL2RenderingContext
+  readonly gl: WebGL2RenderingContext
+  /** context 重建一次加 1（GPU 的畫面看到變了就重建自己的貼圖、shader） */
+  generation = 0
   private ascii: Program | null = null
   private hifi: Program | null = null
   private crt: Program | null = null
@@ -185,7 +189,7 @@ export class WebGLScreen {
   private hiH = 0
   private hiPacked: { frame: HiFrame; glow: Uint8ClampedArray | null } | null = null
   /** 畫面上現在是哪一種畫的（換了就一定要重畫） */
-  private shownMode: 'ascii' | 'hi' | null = null
+  private shownMode: 'ascii' | 'hi' | 'gpu' | null = null
   private atlasTex: WebGLTexture | null = null
   private cellTex: WebGLTexture | null = null
   private glowTex: WebGLTexture | null = null
@@ -238,7 +242,8 @@ export class WebGLScreen {
     return w.lost ? null : w
   }
 
-  private program(frag: string, names: string[]): Program | null {
+  /** 編譯、連結一組 shader（編不過的話在 console 印出原因，回傳 null） */
+  compile(vert: string, frag: string): WebGLProgram | null {
     const gl = this.gl
     const shader = (type: number, src: string): WebGLShader | null => {
       const s = gl.createShader(type)!
@@ -248,17 +253,31 @@ export class WebGLScreen {
       console.warn('WebGL shader：', gl.getShaderInfoLog(s))
       return null
     }
-    const vs = shader(gl.VERTEX_SHADER, VERT)
+    const vs = shader(gl.VERTEX_SHADER, vert)
     const fs = shader(gl.FRAGMENT_SHADER, frag)
     if (!vs || !fs) return null
     const prog = gl.createProgram()!
     gl.attachShader(prog, vs)
     gl.attachShader(prog, fs)
     gl.linkProgram(prog)
+    gl.deleteShader(vs)
+    gl.deleteShader(fs)
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       console.warn('WebGL shader：', gl.getProgramInfoLog(prog))
       return null
     }
+    return prog
+  }
+
+  /** context 掉了（還沒還回來） */
+  get isLost(): boolean {
+    return this.lost
+  }
+
+  private program(frag: string, names: string[]): Program | null {
+    const gl = this.gl
+    const prog = this.compile(VERT, frag)
+    if (!prog) return null
     const u: Program['u'] = {}
     for (const name of names) u[name] = gl.getUniformLocation(prog, name)
     return { prog, u }
@@ -302,6 +321,7 @@ export class WebGLScreen {
     this.gridW = this.gridH = this.fboW = this.fboH = 0
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    this.generation++
     return true
   }
 
@@ -395,14 +415,7 @@ export class WebGLScreen {
     atlas.ensure(cw, ch)
     if (atlas.canvas.width > this.maxTex || atlas.canvas.height > this.maxTex) return false
 
-    gl.activeTexture(gl.TEXTURE4)
-    gl.bindTexture(gl.TEXTURE_2D, this.hiAtlasTex)
-    if (this.hiAtlasOf !== atlas || this.hiAtlasVer !== atlas.version) {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas)
-      this.hiAtlasOf = atlas
-      this.hiAtlasVer = atlas.version
-      this.hiPacked = null
-    }
+    this.bindHiAtlas(atlas)
     if (W !== this.hiW || H !== this.hiH) {
       this.hiCells = new Uint8Array(W * H * 4)
       for (const [unit, t] of [[gl.TEXTURE5, this.hiCellTex], [gl.TEXTURE6, this.hiRgbTex], [gl.TEXTURE7, this.hiGlowTex]] as const) {
@@ -436,27 +449,71 @@ export class WebGLScreen {
       }
       this.hiPacked = { frame, glow }
     }
-    return this.present(screen, W, H, crt, same, 'hi', () => {
-      const a = this.hifi!
-      gl.useProgram(a.prog)
-      gl.uniform1i(a.u.u_atlas, 4)
-      gl.uniform1i(a.u.u_cells, 5)
-      gl.uniform1i(a.u.u_rgb, 6)
-      gl.uniform1i(a.u.u_glow, 7)
-      gl.uniform2i(a.u.u_cell, cw, ch)
-      gl.uniform2i(a.u.u_size, sw, sh)
-      gl.uniform1i(a.u.u_acols, ATLAS_COLS)
-      gl.uniform1i(a.u.u_flip, crt ? 0 : 1)
-      gl.uniform1i(a.u.u_glowOn, glow ? 1 : 0)
-      gl.drawArrays(gl.TRIANGLES, 0, 3)
-    })
+    return this.present(screen, W, H, crt, same, 'hi', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null))
+  }
+
+  /** 精緻模式的圖集（第 4 個單元）：換了圖集、或圖集重畫了才上傳 */
+  private bindHiAtlas(atlas: HiAtlas): void {
+    const gl = this.gl
+    gl.activeTexture(gl.TEXTURE4)
+    gl.bindTexture(gl.TEXTURE_2D, this.hiAtlasTex)
+    if (this.hiAtlasOf !== atlas || this.hiAtlasVer !== atlas.version) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas)
+      this.hiAtlasOf = atlas
+      this.hiAtlasVer = atlas.version
+      this.hiPacked = null
+    }
+  }
+
+  /** 精緻模式的第 1 步：字在第 4 個單元，每格的字、顏色、光暈在第 5、6、7 個 */
+  private hiStep1(cw: number, ch: number, sw: number, sh: number, crt: boolean, glow: boolean): void {
+    const gl = this.gl
+    const a = this.hifi!
+    gl.useProgram(a.prog)
+    gl.uniform1i(a.u.u_atlas, 4)
+    gl.uniform1i(a.u.u_cells, 5)
+    gl.uniform1i(a.u.u_rgb, 6)
+    gl.uniform1i(a.u.u_glow, 7)
+    gl.uniform2i(a.u.u_cell, cw, ch)
+    gl.uniform2i(a.u.u_size, sw, sh)
+    gl.uniform1i(a.u.u_acols, ATLAS_COLS)
+    gl.uniform1i(a.u.u_flip, crt ? 0 : 1)
+    gl.uniform1i(a.u.u_glowOn, glow ? 1 : 0)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
+
+  /**
+   * 精緻模式，每格的資料已經在 GPU 上了（platform/gpu/ 算好的貼圖：字的編號、顏色、模糊好的光暈），直接拿來畫。
+   * W × H 是格數；glow = null 是不要光暈
+   */
+  drawHiTex(screen: AsciiScreen, atlas: HiAtlas, W: number, H: number,
+    cells: WebGLTexture, rgb: WebGLTexture, glow: WebGLTexture | null, crt: boolean): boolean {
+    if (this.lost || !this.hifi || !this.crt) return false
+    const gl = this.gl
+    const { cw, ch } = screen
+    const sw = W * cw
+    const sh = H * ch
+    if (W === 0 || H === 0 || sw > this.maxTex || sh > this.maxTex) return false
+    atlas.ensure(cw, ch)
+    if (atlas.canvas.width > this.maxTex || atlas.canvas.height > this.maxTex) return false
+    this.bindHiAtlas(atlas)
+    gl.activeTexture(gl.TEXTURE5)
+    gl.bindTexture(gl.TEXTURE_2D, cells)
+    gl.activeTexture(gl.TEXTURE6)
+    gl.bindTexture(gl.TEXTURE_2D, rgb)
+    gl.activeTexture(gl.TEXTURE7)
+    gl.bindTexture(gl.TEXTURE_2D, glow)
+    // 第 5～7 個單元換成別的貼圖了：之後回到 CPU 挑字的話，那邊要重新綁、重新上傳
+    this.hiPacked = null
+    this.hiW = this.hiH = 0
+    return this.present(screen, W, H, crt, false, 'gpu', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null))
   }
 
   /**
    * 第 1 步（step1：設好 program、uniform 再畫）畫到畫面、或開了 CRT 的話先畫到貼圖上，再做第 2 步 CRT。
    * same = 每格的資料跟上一次一樣（畫面靜止）
    */
-  private present(screen: AsciiScreen, W: number, H: number, crt: boolean, same: boolean, mode: 'ascii' | 'hi', step1: () => void): boolean {
+  private present(screen: AsciiScreen, W: number, H: number, crt: boolean, same: boolean, mode: 'ascii' | 'hi' | 'gpu', step1: () => void): boolean {
     const gl = this.gl
     const { cw, ch, dpr } = screen
     const sw = W * cw

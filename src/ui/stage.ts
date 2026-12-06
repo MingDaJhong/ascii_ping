@@ -2,9 +2,11 @@
  * 畫面區：一個會自己配合大小的 <canvas>，加上幾個 DOM 小工具。
  * 能用 WebGL2 的話，畫面其實是疊在上面的 WebGL canvas 畫的（platform/webgl.ts），原本的 canvas 藏起來、不畫；
  * 不能用才用 Canvas 2D 畫在原本的 canvas 上。
+ * 三種畫法：draw()（原本的畫質）、drawHi()（精緻模式，CPU 挑好字再上傳）、drawGpu()（精緻模式，整個在 GPU 上算好的）
  */
 import type { Grid } from '../core/grid'
 import type { HiFrame } from '../core/hifi'
+import type { GpuFrame } from '../platform/gpu/renderer'
 import { HiAtlas, HiGlow } from '../platform/hifi-atlas'
 import { AsciiScreen, type FitOptions, type Look, type ScreenOptions } from '../platform/screen'
 import { crtTooSlow, display } from '../platform/settings'
@@ -139,6 +141,29 @@ export class Stage {
     const on = gl.drawHi(this.screen, this.hiAtlas, frame, glow, display.crt)
     if (on && display.crt && gl.slow) crtTooSlow()
     this.drawn2d = null
+    if (on !== this.glOn) {
+      this.glOn = on
+      this.el.classList.toggle('gl-on', on)
+    }
+    return on
+  }
+
+  /**
+   * 精緻模式，每格的字、顏色、光暈已經在 GPU 的貼圖上了（platform/gpu/renderer.ts）：不用再算光暈、不用上傳，直接畫。
+   * 畫不了（context 掉了）回傳 false
+   */
+  drawGpu(f: GpuFrame): boolean {
+    const gl = getWebGL()
+    if (!gl) return false
+    if (gl.canvas.parentElement !== this.el) {
+      this.el.append(gl.canvas)
+      gl.resetWatch()
+    }
+    this.hiAtlas ??= new HiAtlas()
+    const on = gl.drawHiTex(this.screen, this.hiAtlas, f.W, f.H, f.cells, f.rgb, f.glow, display.crt)
+    if (on && display.crt && gl.slow) crtTooSlow()
+    this.drawn2d = null
+    this.hiLast = null
     if (on !== this.glOn) {
       this.glOn = on
       this.el.classList.toggle('gl-on', on)

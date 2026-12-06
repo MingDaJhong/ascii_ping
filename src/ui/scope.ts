@@ -8,6 +8,7 @@
  * - 岩壁的回波：每個 ping 發出去的時候往四周量過「最先碰到岩石有多遠」（Ping.hit），波前掃過那個距離才出現，
  *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）
  * - 魚群的回波、中間一個小小的潛水艇
+ * - 關卡：目的地的信標（粉紅色，一閃一閃）；在 RANGE 外面的話畫在外圈上、指出方向
  *
  * 點字一個字只有一種顏色：所以疊好幾層一樣大的 <pre>（外框、潛水艇、波前、回波、魚），每層一種顏色。
  * 點不是正方形（字型決定字的寬高、行高）：第一次顯示的時候量字的大小，橫的、直的半徑分開算，看起來才是圓的。
@@ -24,8 +25,8 @@ const DW = COLS * 2
 const DH = ROWS * 4
 const CX = DW / 2
 const CY = DH / 2
-/** 回波在螢幕上留多久（秒，從波前掃到那裡算起） */
-const KEEP = 5.5
+/** 回波在螢幕上最多留多久（秒，從波前掃到那裡算起）：跟主畫面一樣褪得快（sonar.ts 的 echoDecay），要再發 ping 才看得到 */
+const KEEP = 4.5
 /** 每個 ping 畫幾個方向（BINS 太多了，螢幕只有幾十個點寬） */
 const DIRS = 256
 const STEP = BINS / DIRS
@@ -76,6 +77,7 @@ export class Scope {
   private readonly wave = new Layer('wave')
   private readonly echo = new Layer('echo')
   private readonly fish = new Layer('fish')
+  private readonly goal = new Layer('goal')
   private readonly codes: number[] = new Array<number>(COLS * ROWS + ROWS - 1).fill(0x2800)
   /** 外圈的半徑（橫的、直的各幾個點）；0 = 還沒量到（還沒顯示、藏起來了） */
   private rx = 0
@@ -90,7 +92,7 @@ export class Scope {
     this.el.setAttribute('aria-hidden', 'true')
     for (let j = 0; j < ROWS - 1; j++) this.codes[j * (COLS + 1) + COLS] = 10
     // 先放空白的點字（量大小用；空白的點字跟其他點字一樣寬）
-    for (const l of [this.base, this.sub, this.wave, this.echo, this.fish]) {
+    for (const l of [this.base, this.sub, this.wave, this.echo, this.fish, this.goal]) {
       this.el.append(l.el)
       l.el.textContent = String.fromCharCode(...this.codes)
     }
@@ -187,9 +189,41 @@ export class Scope {
       if (age < 0 || age > 2.5) continue
       plot(fish, CX + (b.x[i] - at.x) * kx, CY - (b.y[i] - at.y) * ky)
     }
+    // 關卡的信標：近的畫一個十字，遠的畫在外圈上（指方向）
+    const g = this.goal.dots
+    g.fill(0)
+    const lv = w.level
+    if (lv && t % 1.4 < 0.9) {
+      const b = lv.plan.beacon
+      const dx = b.x - at.x
+      const dy = b.y - at.y
+      const r = Math.hypot(dx, dy)
+      if (r < RANGE * 0.92) {
+        const x = CX + dx * kx
+        const y = CY - dy * ky
+        plot(g, x, y)
+        plot(g, x - 1, y)
+        plot(g, x + 1, y)
+        plot(g, x, y - 1)
+        plot(g, x, y + 1)
+      } else {
+        const c = dx / r
+        const s = dy / r
+        for (let k = 0; k < 3; k++) {
+          const u = 0.86 + 0.07 * k
+          plot(g, CX + c * this.rx * u, CY - s * this.ry * u)
+        }
+      }
+    }
     this.wave.flush(this.codes)
     this.echo.flush(this.codes)
     this.fish.flush(this.codes)
+    this.goal.flush(this.codes)
+  }
+
+  /** 換了一個世界（重來、換關卡）：舊世界的 ping 不要了 */
+  reset(): void {
+    this.recent.length = 0
   }
 
   destroy(): void {

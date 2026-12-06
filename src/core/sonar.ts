@@ -11,8 +11,11 @@
  */
 import { CHUNK, CHUNK_M, ROWS, SKIN, STRIDE, TEX, Y0, type Terrain } from './terrain'
 
-/** 波前的速度（公尺／秒，畫面上看得到的速度） */
-export const SPEED = 30
+/**
+ * 波前的速度（公尺／秒，畫面上看得到的速度）。潛水艇全速大約 13 m/s：波前太慢的話，
+ * 前面的岩壁要等很久才亮，潛水艇都快開到了；40 大約 1.4 秒傳到 1× 畫面的右邊、3.8 秒傳到 RANGE
+ */
+export const SPEED = 40
 /** 最遠傳多遠（公尺） */
 export const RANGE = 150
 /** 聲影用幾個方向 */
@@ -21,8 +24,11 @@ export const BINS = 2048
 export const LIFE = RANGE / SPEED + 1.5
 /** 聲影裡的波前剩多少 */
 export const SHADOW = 0.1
+/** 回波記憶最多記幾秒（echoDecay 到這時候已經不到千分之五，畫不出任何字）、最多記幾個 ping（一直狂按的話只留最新的） */
+export const ECHO_KEEP = 20
+export const ECHO_PINGS = 16
 /** 越遠越暗：回波強度乘 exp(-r / ATTEN) */
-const ATTEN = 230
+export const ATTEN = 230
 
 export class Ping {
   /** 每個方向最先碰到岩石的距離（Infinity = 沒碰到） */
@@ -107,17 +113,24 @@ export function ringProfile(u: number, w: number): number {
 export const RING_TAIL = 6
 
 /**
- * 回波被打到以後過了 age 秒有多亮：先閃一下（0.2 秒），再慢慢褪（2～3 秒），最後留一點很淡的殘影（十幾秒）。
- * 殘影像聲納螢幕的餘輝：兩次 ping 之間洞穴的輪廓還隱約看得到，下一次 ping 掃過再亮起來
+ * 回波被打到以後過了 age 秒有多亮：先閃一下（0.2 秒），再褪（1～2 秒），最後一點很淡的殘影（5 秒左右）。
+ * 故意褪得快（以前殘影留十幾秒）：聲納只告訴你「剛剛」岩壁在哪裡，3 秒左右就只剩模糊的輪廓，
+ * 到下一次自動 ping（5 秒）只剩一點點，10 秒就看不到了，要知道附近長怎樣就得再發一次 ping。
+ * 一直看得清楚的是探照燈（render.ts 的 BEAM_*），但只照得到前面一個錐形
  */
 export function echoDecay(age: number): number {
   if (age < 0) return 0
-  return 0.5 * Math.exp(-age / 0.2) + 0.33 * Math.exp(-age / 2.6) + 0.17 * Math.exp(-age / 14)
+  let s = 0
+  for (const [a, tau] of ECHO_TERMS) s += a * Math.exp(-age / tau)
+  return s
 }
 
-// echoDecay 查表（畫面每個岩石的取樣點都要算一次，exp 太貴）：每 1/120 秒一格，60 秒以後當成 0
+/** echoDecay() 的幾項：[多亮, 幾秒褪掉]。GPU 版（platform/gpu/）用同一份，改這裡兩邊一起變 */
+export const ECHO_TERMS: readonly (readonly [number, number])[] = [[0.5, 0.2], [0.34, 1.6], [0.16, 5]]
+
+// echoDecay 查表（畫面每個岩石的取樣點都要算一次，exp 太貴）：每 1/120 秒一格，30 秒以後當成 0（那時候不到千分之一）
 const DECAY_RES = 120
-const DECAY = Float32Array.from({ length: 60 * DECAY_RES + 1 }, (_, k) => echoDecay(k / DECAY_RES))
+const DECAY = Float32Array.from({ length: 30 * DECAY_RES + 1 }, (_, k) => echoDecay(k / DECAY_RES))
 
 /** echoDecay() 的查表版（最近的一格） */
 export function echoDecayFast(age: number): number {
@@ -129,8 +142,13 @@ export function echoDecayFast(age: number): number {
 /** 魚的回波：一樣先閃一下再褪，但不留殘影（魚會游走，留著的是牠們幾秒前在哪裡） */
 export function blipDecay(age: number): number {
   if (age < 0) return 0
-  return 0.55 * Math.exp(-age / 0.2) + 0.45 * Math.exp(-age / 2.8)
+  let s = 0
+  for (const [a, tau] of BLIP_TERMS) s += a * Math.exp(-age / tau)
+  return s
 }
+
+/** blipDecay() 的幾項（GPU 版用同一份） */
+export const BLIP_TERMS: readonly (readonly [number, number])[] = [[0.55, 0.2], [0.45, 2.8]]
 
 /** 聲音用的一個回波：發出後幾秒聽到（t）、多大聲（gain，0～1）、多遠（r，公尺） */
 export interface EchoNote {

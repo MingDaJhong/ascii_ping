@@ -1,0 +1,332 @@
+/**
+ * 關卡的地形（terrain.ts 的 Shape）：照 plan.ts 的藍圖挖出來的洞穴。
+ *
+ * 密度（正的是岩石，大約是到岩壁的距離）一層一層疊：
+ *   1. 看得到的洞穴：路線、支線（死路、假路、分岔、煙囪）每一段「碰撞框 + padX、padY 沿著那一段掃過去」的圓角形狀、
+ *      洞窟和死路盡頭的房間，平滑地接在一起（smin）
+ *   2. 岩壁的起伏：大的鼓起、凹進去，加上小的坑坑洞洞（只在岩壁附近算）；超大洞窟的牆再加一層很大的凹凸
+ *   3. 地形特徵：鐘乳石、石筍、大石頭、冰脊、冰柱、火山（兩邊坡度、火山口寬窄都不一樣）、熱泉的煙囪
+ *      （取比較大的：疊上去的岩石）
+ *   4. 最後挖出核心（碰撞框沿著路線、支線掃過去 + CORE_PAD）：上面疊了什麼都挖掉，所以一定過得去
+ *
+ * 冰層：冰的區域（Zone.ice，一塊長方形）裡，冰層底（top - 2）以上的岩石都是冰；冰脊、冰柱也是冰（TMAT.ICE，畫面是淡藍色）
+ */
+import { clamp, fbm2, smoothstep } from '../noise'
+import { DMAX, TMAT, Y0, Y1, type Shape } from '../terrain'
+import { allSegs, ED, EL, ER, EU, type LevelPlan, type Seg, type Zone, yOn } from './plan'
+
+/** 地形特徵影響多遠（跟 terrain.ts 的 REACH 一樣：距離記到 DMAX 為止） */
+const REACH = DMAX + 2
+/** 岩壁的起伏只在離岩壁多遠以內算 */
+const ROUGH = DMAX + 8
+
+/**
+ * 一個方框沿著線段 A → B 掃過去的形狀（凸六邊形，再往外圓 r 公尺）的距離場（外面正、裡面負）。
+ * 方框相對原點往左 l、右 rr、下 d、上 u。水平、垂直的線段是一個圓角矩形（便宜）
+ */
+export class Sweep {
+  readonly x0: number
+  readonly x1: number
+  readonly y0: number
+  readonly y1: number
+  private readonly box: boolean
+  private readonly cx: number
+  private readonly cy: number
+  private readonly hx: number
+  private readonly hy: number
+  private readonly v = new Float64Array(12)
+
+  constructor(ax: number, ay: number, bx: number, by: number, l: number, rr: number, d: number, u: number, readonly r: number) {
+    if (bx < ax) {
+      ;[ax, bx] = [bx, ax]
+      ;[ay, by] = [by, ay]
+    }
+    this.x0 = ax - l
+    this.x1 = bx + rr
+    this.y0 = Math.min(ay, by) - d
+    this.y1 = Math.max(ay, by) + u
+    // 內縮 r（之後再往外圓 r）
+    l -= r
+    rr -= r
+    d -= r
+    u -= r
+    this.box = Math.abs(bx - ax) < 1e-6 || Math.abs(by - ay) < 1e-6
+    this.cx = (this.x0 + this.x1) / 2
+    this.cy = (this.y0 + this.y1) / 2
+    this.hx = (this.x1 - this.x0) / 2 - r
+    this.hy = (this.y1 - this.y0) / 2 - r
+    // 六邊形（逆時針）：A 在左下、B 在右上，或 A 在左上、B 在右下
+    const v = this.v
+    const pts = by >= ay
+      ? [ax - l, ay - d, ax + rr, ay - d, bx + rr, by - d, bx + rr, by + u, bx - l, by + u, ax - l, ay + u]
+      : [ax - l, ay - d, bx - l, by - d, bx + rr, by - d, bx + rr, by + u, ax + rr, ay + u, ax - l, ay + u]
+    for (let k = 0; k < 12; k++) v[k] = pts[k]
+  }
+
+  /**
+   * 到外框的距離（框外面幾公尺；裡面是 0）：形狀在框裡面，所以在框外面的話 sd ≥ 這個，先用它判斷要不要算
+   * （在框裡面 sd 可能是負的，這個說不準：一定要算）
+   */
+  boxDist(x: number, y: number): number {
+    const dx = Math.max(this.x0 - x, x - this.x1, 0)
+    const dy = Math.max(this.y0 - y, y - this.y1, 0)
+    return Math.sqrt(dx * dx + dy * dy)
+  }
+
+  sd(x: number, y: number): number {
+    if (this.box) {
+      const qx = Math.abs(x - this.cx) - this.hx
+      const qy = Math.abs(y - this.cy) - this.hy
+      const ox = Math.max(qx, 0)
+      const oy = Math.max(qy, 0)
+      return Math.sqrt(ox * ox + oy * oy) + Math.min(Math.max(qx, qy), 0) - this.r
+    }
+    // 凸多邊形：裡面 = 到每條邊的直線的距離取最大（負的）；外面 = 到最近的邊
+    const v = this.v
+    let inside = -Infinity
+    let d2 = Infinity
+    for (let i = 0, j = 5; i < 6; j = i++) {
+      const vx = v[2 * i]
+      const vy = v[2 * i + 1]
+      const ex = v[2 * j] - vx
+      const ey = v[2 * j + 1] - vy
+      const wx = x - vx
+      const wy = y - vy
+      const ee = ex * ex + ey * ey
+      if (ee < 1e-12) continue
+      // 到這條邊的直線的距離（外面正）：多邊形是逆時針，e 是倒著走（i → j），外面在 e 的左邊
+      const s = (wy * ex - wx * ey) / Math.sqrt(ee)
+      if (s > inside) inside = s
+      const t = Math.max(0, Math.min(1, (wx * ex + wy * ey) / ee))
+      const bx = wx - ex * t
+      const by = wy - ey * t
+      const dd = bx * bx + by * by
+      if (dd < d2) d2 = dd
+    }
+    return (inside > 0 ? Math.sqrt(d2) : inside) - this.r
+  }
+}
+
+/** 平滑的聯集（兩塊水接起來的地方是圓的） */
+function smin(a: number, b: number, k: number): number {
+  const h = Math.max(k - Math.abs(a - b), 0) / k
+  return Math.min(a, b) - h * h * k * 0.25
+}
+
+export class CaveShape implements Shape {
+  mat = 0
+  lo = Y0
+  hi = Y1
+  /** 每一段（路線 + 支線）的「看得到的洞穴」、「核心」 */
+  private readonly vis: Sweep[] = []
+  private readonly core: Sweep[] = []
+  private readonly rooms: Sweep[] = []
+  /** 每個房間的大範圍凹凸（公尺） */
+  private readonly rough: number[] = []
+  // 這一欄附近的（column() 篩好）
+  private nv: Sweep[] = []
+  private nc: Sweep[] = []
+  private nr: Sweep[] = []
+  private ns: LevelPlan['spikes'] = []
+  private nb: LevelPlan['blobs'] = []
+  private nvol: LevelPlan['volcanoes'] = []
+  private nvent: LevelPlan['vents'] = []
+  private nrough: number[] = []
+  /** density() 用：每個房間的距離（不要每次配置） */
+  private rd = new Float64Array(64)
+  /** 這一欄碰得到的冰層（Zone.ice > 0） */
+  private nice: Zone[] = []
+
+  constructor(readonly plan: LevelPlan) {
+    for (const s of allSegs(plan)) {
+      const round = Math.min(1.2 + 2.2 * Math.min(s.padX, s.padY), 7)
+      this.vis.push(new Sweep(s.ax, s.ay, s.bx, s.by, EL + s.padX, ER + s.padX, ED + s.padY, EU + s.padY, round))
+      this.core.push(new Sweep(s.ax, s.ay, s.bx, s.by, EL, ER, ED, EU, 0))
+    }
+    for (const r of plan.rooms) {
+      this.rooms.push(new Sweep(r.x0, r.y0, r.x1, r.y0, 0, 0, 0, r.y1 - r.y0, r.r))
+      this.rough.push(r.rough)
+    }
+    this.rd = new Float64Array(Math.max(1, plan.rooms.length))
+  }
+
+  column(x: number): boolean {
+    const R = ROUGH + 6
+    const nv = this.nv
+    const nc = this.nc
+    const nr = this.nr
+    nv.length = 0
+    nc.length = 0
+    nr.length = 0
+    this.nrough.length = 0
+    let lo = Infinity
+    let hi = -Infinity
+    for (let k = 0; k < this.vis.length; k++) {
+      const s = this.vis[k]
+      if (x >= s.x0 - R && x <= s.x1 + R) {
+        nv.push(s)
+        nc.push(this.core[k])
+        lo = Math.min(lo, s.y0)
+        hi = Math.max(hi, s.y1)
+      }
+    }
+    let big = 0
+    for (let k = 0; k < this.rooms.length; k++) {
+      const r = this.rooms[k]
+      if (x >= r.x0 - R && x <= r.x1 + R) {
+        nr.push(r)
+        this.nrough.push(this.rough[k])
+        big = Math.max(big, this.rough[k])
+        lo = Math.min(lo, r.y0)
+        hi = Math.max(hi, r.y1)
+      }
+    }
+    if (nv.length === 0 && nr.length === 0) return true
+    // 離看得到的洞穴 REACH + 起伏以外一定是很深的岩石：那些列不用算
+    this.lo = lo - REACH - 10 - 1.5 * big
+    this.hi = hi + REACH + 10 + 1.5 * big
+    this.ns.length = 0
+    for (const f of this.plan.spikes) if (Math.abs(x - f.x) < f.w + Math.abs(f.bend) + REACH) this.ns.push(f)
+    this.nb.length = 0
+    for (const f of this.plan.blobs) if (Math.abs(x - f.x) < Math.max(f.rx, f.ry) + REACH) this.nb.push(f)
+    this.nvol.length = 0
+    for (const f of this.plan.volcanoes) if (x > f.x - f.halfL - REACH && x < f.x + f.halfR + REACH) this.nvol.push(f)
+    this.nvent.length = 0
+    for (const f of this.plan.vents) if (f.dir > 0 && Math.abs(x - f.x) < f.w + REACH) this.nvent.push(f)
+    this.nice.length = 0
+    for (const z of this.plan.zones) if (z.ice > 0 && x >= z.x0 - 6 && x <= z.x1 + 6) this.nice.push(z)
+    return false
+  }
+
+  density(x: number, y: number): number {
+    const seed = this.plan.seed
+    // 1. 看得到的洞穴（到水的距離：岩石裡是正的）
+    let F = 1e9
+    for (const s of this.nv) {
+      const bd = s.boxDist(x, y)
+      if (bd > 0 && bd > F + 6) continue
+      F = smin(F, s.sd(x, y), 6)
+    }
+    // 超大洞窟的牆：離這個房間最近的地方再加一層很大的凹凸。凹凸多大要慢慢變（房間的牆比別的牆近 4～12 公尺之間淡進來）：
+    // 一下有一下沒有的話密度會跳，算出一道看不見的薄牆
+    const nr = this.nr.length
+    const rd = this.rd
+    for (let k = 0; k < nr; k++) {
+      const r = this.nr[k]
+      const bd = r.boxDist(x, y)
+      rd[k] = Infinity
+      if (bd > 0 && bd > F + (this.nrough[k] > 0 ? 12 : 8)) continue
+      rd[k] = r.sd(x, y)
+      F = smin(F, rd[k], 8)
+    }
+    let big = 0
+    for (let k = 0; k < nr; k++) {
+      if (this.nrough[k] > 0 && rd[k] < F + 12) big = Math.max(big, this.nrough[k] * smoothstep(F + 12, F + 4, rd[k]))
+    }
+    // 2. 岩壁的起伏（離岩壁很遠就不用算；要慢慢淡掉，切一刀的話距離會跳，像一道看不見的牆）
+    const aw = Math.abs(F)
+    const RB = ROUGH + 1.5 * big
+    if (aw < RB) {
+      F += smoothstep(RB, RB - 8 - big, aw) *
+        (2.6 * fbm2(x / 26, y / 26, 2, seed + 71) + 2.8 * fbm2(x / 14, y / 14, 3, seed + 21) + 1.0 * fbm2(x / 4.5, y / 4.5, 2, seed + 33) +
+          big * fbm2(x / 70, y / 55, 2, seed + 83))
+    }
+    let mat: number = TMAT.ROCK
+    for (const z of this.nice) if (y > z.top - 2 && y > z.y0 && y < z.y1 + 30) mat = TMAT.ICE
+    // 3. 地形特徵
+    for (const f of this.ns) {
+      const lo = Math.min(f.base, f.tip)
+      const hi = Math.max(f.base, f.tip)
+      if (y < lo - REACH || y > hi + REACH) continue
+      const t = clamp((y - f.tip) / (f.base - f.tip), 0, 1)
+      const w = f.w * Math.min(t ** 0.75, 3 * t)
+      const cx = f.x + f.bend * (1 - t) * (1 - t)
+      let g = w - Math.abs(x - cx)
+      if (y < lo || y > hi) g = Math.min(g, -Math.abs(y < lo ? lo - y : y - hi))
+      if (g > -8 && !f.ice) g += clamp((g + 8) / 3, 0, 1) * 1.0 * fbm2(x / 3.5, y / 3.5, 2, seed + 55)
+      if (g > F) {
+        F = g
+        mat = f.ice ? TMAT.ICE : TMAT.ROCK
+      }
+    }
+    for (const f of this.nb) {
+      const dx = x - f.x
+      const dy = y - f.y
+      const qx = dx / f.rx
+      const qy = dy / f.ry
+      const k0 = Math.sqrt(qx * qx + qy * qy)
+      const k1 = Math.sqrt((qx / f.rx) ** 2 + (qy / f.ry) ** 2)
+      let g = k1 > 1e-6 ? -(k0 * (k0 - 1)) / k1 : Math.min(f.rx, f.ry)
+      g = Math.min(g, Math.max(f.rx, f.ry) - Math.sqrt(dx * dx + dy * dy))
+      // 冰比較平滑，岩石坑坑洞洞
+      if (g > -8) g += clamp((g + 8) / 3, 0, 1) * (f.ice ? 0.5 : 1.1) * fbm2(x / (f.ice ? 6 : 3.5), y / (f.ice ? 6 : 3.5), 2, seed + 57)
+      if (g > F) {
+        F = g
+        mat = f.ice ? TMAT.ICE : TMAT.ROCK
+      }
+    }
+    // 火山：兩邊的斜坡（坡度不一樣），頂上一個火山口；大的火山山坡上有一道一道的溝
+    for (const v of this.nvol) {
+      const dx = x - v.x
+      const k = dx < 0 ? v.h / v.halfL : v.h / v.halfR
+      const cr = (dx / v.crater) ** 2
+      const top = v.floor + v.h - k * Math.abs(dx) - 2.4 * Math.sqrt(v.s) * Math.exp(-cr) +
+        (0.6 + 0.4 * v.s) * fbm2(x / (3 * v.s), y / 3, 2, seed + 59)
+      // 換算成距離：兩邊都用比較陡的那邊的坡度（左右不一樣的話山頂那一欄的密度會跳，算出一道看不見的薄牆）
+      const kn = v.h / Math.min(v.halfL, v.halfR)
+      let g = (top - y) * 0.85 / Math.sqrt(1 + kn * kn * 0.5)
+      if (y < v.floor - 8) g = Math.min(g, REACH)
+      if (g > F) {
+        F = g
+        mat = TMAT.ROCK
+      }
+    }
+    // 熱泉的煙囪：細細的一根
+    for (const v of this.nvent) {
+      const t = clamp((y - v.floor + 5) / (v.y - v.floor + 5), 0, 1)
+      let g = v.w * (1.25 - 0.5 * t) - Math.abs(x - v.x)
+      if (y > v.y) g = Math.min(g, v.y - y)
+      if (g > F) {
+        F = g
+        mat = TMAT.ROCK
+      }
+    }
+    // 4. 挖出核心（平滑的 min：接的地方是圓的）
+    let C = 1e9
+    for (const s of this.nc) {
+      const bd = s.boxDist(x, y)
+      if (bd > 0 && bd > C) continue
+      C = Math.min(C, s.sd(x, y))
+    }
+    const k = 3
+    const hk = Math.max(k - Math.abs(F - C), 0) / k
+    F = Math.min(F, C) - hk * hk * k * 0.25
+    this.mat = mat
+    return F
+  }
+
+  /** 路線在 x 的那一段（沒有就 null；豎井的話是第一個碰到的） */
+  private segAt(x: number): Seg | null {
+    for (const s of this.plan.segs) if (x >= Math.min(s.ax, s.bx) && x <= Math.max(s.ax, s.bx)) return s
+    return null
+  }
+
+  centerY(x: number): number {
+    const s = this.segAt(x)
+    return (s ? yOn(s, x) : this.plan.goal.y) + (EU - ED) / 2
+  }
+
+  halfH(x: number): number {
+    const s = this.segAt(x)
+    return (EU + ED) / 2 + (s ? s.padY : 4)
+  }
+
+  pathY(x: number): number {
+    const s = this.segAt(x)
+    return s ? yOn(s, x) : this.plan.goal.y
+  }
+
+  prune(): void {
+    // 藍圖整個都在記憶體裡（幾 KB），沒有要丟的
+  }
+}

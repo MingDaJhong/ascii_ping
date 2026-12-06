@@ -1,0 +1,858 @@
+/**
+ * 精緻模式（ASCII 70 階、擴充字元、點字、方塊）整個在 GPU 上算：從世界到每格畫哪個字、什麼顏色、光暈，
+ * 全部是 shader（glsl.ts），最後交給 webgl.ts 的 drawHiTex() 畫出來（再加 CRT）。
+ *
+ * CPU 每一格還要做的：世界往前走（world.step）、探照燈的 128 條光線各走多遠（跟 CPU 版共用 aimBeam）、
+ * 把一點點資料傳上去（ping 的位置、魚和氣泡的位置、光線的長度、關卡的熱泉和火山現在怎樣，加起來幾 KB）。
+ * 不常變的東西變了才傳：地形塊（新的一塊進到畫面附近）、ping 的聲影（發 ping 的時候）、潛水艇的表（密度變了）、
+ * 字的表（換畫質）。
+ *
+ * GPU 上每一格依序：
+ *   1. echo    地形格的回波記憶（從最近幾個 ping 算，不用一格一格累積、上傳）
+ *   2. light   每一格的探照燈、關卡的霧（第二張輸出）
+ *   3. field   每個取樣點：海水、岩石、波前、潛水艇
+ *   4. sprite  海雪（位置用雜湊在 shader 裡算）、魚的回波、魚、氣泡、熔岩碎塊疊上去（深度測試留下最亮的）
+ *   5. codes   指定的字（魚、小氣泡）
+ *   6. cell    疊上關卡的霧、浮冰、四周的暗，每格挑字、上色、發多少光（同時寫三張貼圖）
+ *   7. blur    光暈模糊（橫、直各兩次）
+ *
+ * 要 WebGL2 + EXT_color_buffer_float（畫到 float 的貼圖上；現在的瀏覽器幾乎都有）。沒有的話 getGpu() 回傳 null，
+ * 精緻模式改用 CPU 版（core/render.ts + core/hifi.ts）算好再上傳。原本的畫質一律是 CPU 版
+ */
+import { SX, SY } from '../../core/field'
+import { GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
+import { aimBeam, BEAM_RAYS, envOf, makeAim, viewOf, type View } from '../../core/render'
+import { EMBERS, EnvFrame, FOG_F, NFLOE, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
+import { blipDecay, BINS, type Ping } from '../../core/sonar'
+import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
+import { SubSprite } from '../../core/sub'
+import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, Y0, type Chunk } from '../../core/terrain'
+import { vnoise2 } from '../../core/noise'
+import type { World } from '../../core/world'
+import { GLOW } from '../screen'
+import { getWebGL, type WebGLScreen } from '../webgl'
+import {
+  CELL_FRAG, CODES_FRAG, CODES_VERT, ECHO_FRAG, FIELD_FRAG, FULL_VERT, LIGHT_FRAG, BLUR_FRAG,
+  NP, NSLOT, SPRITE_FRAG, SPRITE_VERT,
+} from './glsl'
+
+const FISH_MAX = 256
+/** u_data 一列幾個（魚的回波、魚、氣泡排在一起） */
+const DATA_W = 1024
+const DATA_N = Blips.MAX + FISH_MAX + Bubbles.MAX
+const DATA_H = Math.ceil(DATA_N / DATA_W)
+const AT_BLIP = 0
+const AT_FISH = Blips.MAX
+const AT_BUBBLE = Blips.MAX + FISH_MAX
+const MAX_PAL = 40
+
+/** 一組 shader：uniform 的位置先查好 */
+class Prog {
+  readonly u = new Map<string, WebGLUniformLocation>()
+  constructor(readonly gl: WebGL2RenderingContext, readonly prog: WebGLProgram) {
+    const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS) as number
+    for (let k = 0; k < n; k++) {
+      const info = gl.getActiveUniform(prog, k)!
+      const name = info.name.replace(/\[0\]$/, '')
+      const loc = gl.getUniformLocation(prog, name)
+      if (loc) this.u.set(name, loc)
+    }
+  }
+  use(): this {
+    this.gl.useProgram(this.prog)
+    return this
+  }
+  i(name: string, v: number): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform1i(l, v)
+    return this
+  }
+  i2(name: string, a: number, b: number): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform2i(l, a, b)
+    return this
+  }
+  iv(name: string, v: Int32Array): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform1iv(l, v)
+    return this
+  }
+  f(name: string, v: number): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform1f(l, v)
+    return this
+  }
+  f2(name: string, a: number, b: number): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform2f(l, a, b)
+    return this
+  }
+  f4(name: string, a: number, b: number, c: number, d: number): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform4f(l, a, b, c, d)
+    return this
+  }
+  v3(name: string, v: Float32Array): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform3fv(l, v)
+    return this
+  }
+  v4(name: string, v: Float32Array): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform4fv(l, v)
+    return this
+  }
+}
+
+/** 一張貼圖：固定綁在自己的單元上（不跟 webgl.ts 用的 0～7 搶），格式、大小 */
+interface Tex {
+  t: WebGLTexture
+  unit: number
+  w: number
+  h: number
+  fmt: number
+  format: number
+  type: number
+  linear: boolean
+}
+
+/** 精緻模式的一格算完以後在哪幾張貼圖上（webgl.ts 的 drawHiTex() 直接拿來畫） */
+export interface GpuFrame {
+  W: number
+  H: number
+  cells: WebGLTexture
+  rgb: WebGLTexture
+  glow: WebGLTexture | null
+}
+
+export class GpuRenderer {
+  private gl: WebGL2RenderingContext
+  private gen = -1
+  private ok = false
+  private p!: {
+    echo: Prog
+    light: Prog
+    field: Prog
+    sprite: Prog
+    codes: Prog
+    cell: Prog
+    blur: Prog
+  }
+  private tex = new Map<string, Tex>()
+  private fbo = new Map<string, WebGLFramebuffer>()
+  private depth: WebGLRenderbuffer | null = null
+  private depthW = 0
+  private depthH = 0
+  private nextUnit = 8
+  // 地形塊：第幾格放的是哪一塊
+  private slotChunk: (Chunk | null)[] = new Array<Chunk | null>(NSLOT).fill(null)
+  private slotOf = new Int32Array(NSLOT)
+  private terrBuf = new Float32Array(STRIDE * ROWS * 4)
+  // ping：還在傳的 + 傳完、回波還看得到的（world.pastPings），舊的在前面
+  private pings: Ping[] = []
+  private hitsBuf = new Float32Array(BINS * NP)
+  private pingU = new Float32Array(NP * 4)
+  // 探照燈
+  private readonly aim = makeAim()
+  private beamBuf = new Float32Array(BEAM_RAYS)
+  // 魚的回波、魚、氣泡
+  private dataBuf = new Float32Array(DATA_W * DATA_H * 4)
+  // 潛水艇的表
+  private readonly sprite = new SubSprite()
+  private tabVer = -1
+  private tabBuf = new Float32Array(0)
+  // 字的表
+  private style: HiStyle | null = null
+  private fixG = new Int32Array(5)
+  private pal = new Float32Array(MAX_PAL * 3)
+  private readonly view: View = { x0: 0, y0: 0, mps: 1 }
+  // 關卡的環境（uniform 陣列，x 都換成離畫面左邊幾公尺）
+  private readonly env = new EnvFrame()
+  private readonly eu = {
+    vent: new Float32Array(NVENT * 4), vent2: new Float32Array(NVENT * 4),
+    volc: new Float32Array(NVOLC * 4), volc2: new Float32Array(NVOLC * 4), volc3: new Float32Array(NVOLC * 4),
+    volc4: new Float32Array(NVOLC * 4), volc5: new Float32Array(NVOLC * 4),
+    zone: new Float32Array(NZONE * 4), zone2: new Float32Array(NZONE * 4), zone3: new Float32Array(NZONE * 4),
+    floe: new Float32Array(NFLOE * 4), floe2: new Float32Array(NFLOE * 4),
+    veil: new Float32Array(NVEIL * 4), veil2: new Float32Array(NVEIL * 4),
+  }
+  private maxTex = 0
+  /** 一個取樣點幾公尺（儀表用） */
+  mps = 1
+  readonly out: GpuFrame = { W: 0, H: 0, cells: null!, rgb: null!, glow: null }
+  // GPU 實際花多久（EXT_disjoint_timer_query_webgl2；?debug 才量）
+  private timer: { ext: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number }; q: WebGLQuery[]; busy: boolean[]; k: number } | null = null
+  /** 要不要量 GPU 花多久（?debug） */
+  measure = false
+  /** GPU 畫一格花幾毫秒（量不到是 NaN） */
+  gpuMs = NaN
+
+  constructor(private screen: WebGLScreen) {
+    this.gl = screen.gl
+    this.init()
+  }
+
+  /** shader、貼圖都建好了（context 掉了、shader 編不過就是 false） */
+  get ready(): boolean {
+    if (this.screen.isLost) return false
+    if (this.gen !== this.screen.generation) this.init()
+    return this.ok
+  }
+
+  private init(): void {
+    const gl = this.gl
+    const sc = this.screen
+    this.gen = sc.generation
+    this.ok = false
+    this.tex.clear()
+    this.fbo.clear()
+    this.depth = null
+    this.depthW = this.depthH = 0
+    this.nextUnit = 8
+    this.slotChunk.fill(null)
+    this.pings.length = 0
+    this.style = null
+    this.tabVer = -1
+    this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
+    if (!gl.getExtension('EXT_color_buffer_float')) {
+      console.warn('GPU 畫面：沒有 EXT_color_buffer_float，精緻模式改用 CPU 算')
+      return
+    }
+    const mk = (vert: string, frag: string): Prog | null => {
+      const prog = sc.compile(vert, frag)
+      return prog ? new Prog(gl, prog) : null
+    }
+    const echo = mk(FULL_VERT, ECHO_FRAG)
+    const light = mk(FULL_VERT, LIGHT_FRAG)
+    const field = mk(FULL_VERT, FIELD_FRAG)
+    const sprite = mk(SPRITE_VERT, SPRITE_FRAG)
+    const codes = mk(CODES_VERT, CODES_FRAG)
+    const cell = mk(FULL_VERT, CELL_FRAG)
+    const blur = mk(FULL_VERT, BLUR_FRAG)
+    if (!echo || !light || !field || !sprite || !codes || !cell || !blur) return
+    this.p = { echo, light, field, sprite, codes, cell, blur }
+    // 不常變的資料
+    this.makeTex('terr', NSLOT * STRIDE, ROWS, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    this.makeTex('hits', BINS, NP, gl.R32F, gl.RED, gl.FLOAT)
+    this.makeTex('beam', BEAM_RAYS, 1, gl.R32F, gl.RED, gl.FLOAT)
+    this.makeTex('data', DATA_W, DATA_H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null
+    this.timer = timer ? { ext: timer, q: [gl.createQuery()!, gl.createQuery()!, gl.createQuery()!], busy: [false, false, false], k: 0 } : null
+    this.ok = true
+  }
+
+  /** 建一張貼圖（或改大小）：float 的不能內插，一律 NEAREST（shader 都用 texelFetch，光暈的輸出才要 LINEAR） */
+  private makeTex(name: string, w: number, h: number, fmt: number, format: number, type: number, linear = false): Tex {
+    const gl = this.gl
+    let t = this.tex.get(name)
+    if (!t) {
+      t = { t: gl.createTexture()!, unit: this.nextUnit++, w: 0, h: 0, fmt, format, type, linear }
+      this.tex.set(name, t)
+    }
+    if (t.w !== w || t.h !== h) {
+      gl.activeTexture(gl.TEXTURE0 + t.unit)
+      gl.bindTexture(gl.TEXTURE_2D, t.t)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, linear ? gl.LINEAR : gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, linear ? gl.LINEAR : gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, fmt, w, h, 0, format, type, null)
+      t.w = w
+      t.h = h
+    }
+    return t
+  }
+
+  /** 第 name 張貼圖（一定已經建好） */
+  private T(name: string): Tex {
+    return this.tex.get(name)!
+  }
+
+  private upload(name: string, x: number, y: number, w: number, h: number, data: ArrayBufferView): void {
+    const gl = this.gl
+    const t = this.T(name)
+    gl.activeTexture(gl.TEXTURE0 + t.unit)
+    gl.bindTexture(gl.TEXTURE_2D, t.t)
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, t.format, t.type, data)
+  }
+
+  /** 畫到這幾張貼圖上（第 0、1、2 個輸出） */
+  private target(key: string, names: string[], withDepth = false): void {
+    const gl = this.gl
+    let fb = this.fbo.get(key)
+    if (!fb) {
+      fb = gl.createFramebuffer()!
+      this.fbo.set(key, fb)
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
+    const first = this.T(names[0])
+    for (let k = 0; k < names.length; k++) {
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, this.T(names[k]).t, 0)
+    }
+    if (withDepth) {
+      if (!this.depth || this.depthW !== first.w || this.depthH !== first.h) {
+        this.depth ??= gl.createRenderbuffer()!
+        gl.bindRenderbuffer(gl.RENDERBUFFER, this.depth)
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, first.w, first.h)
+        this.depthW = first.w
+        this.depthH = first.h
+      }
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depth)
+    }
+    gl.drawBuffers(DRAW_BUFS[names.length - 1])
+    gl.viewport(0, 0, first.w, first.h)
+  }
+
+  /** shader 的 sampler 指到那張貼圖的單元 */
+  private bind(p: Prog, uniform: string, name: string): void {
+    p.i(uniform, this.T(name).unit)
+  }
+
+  // ── 不常變的資料 ────────────────────────────────────────────────
+  /** 畫面附近的地形塊：還沒算的現在算（跟 CPU 版查距離時一樣），新的才上傳 */
+  private syncTerrain(w: World, x0: number, x1: number, kBase: number): void {
+    const { terrain } = w
+    this.slotOf.fill(-1)
+    const k0 = Math.floor((x0 - 2) / CHUNK_M)
+    const k1 = Math.floor((x1 + 2) / CHUNK_M)
+    for (let k = k0; k <= k1; k++) {
+      const kr = k - kBase
+      if (kr < 0 || kr >= NSLOT) continue
+      const slot = ((k % NSLOT) + NSLOT) % NSLOT
+      const ch = terrain.chunk(k)
+      if (this.slotChunk[slot] !== ch) {
+        const buf = this.terrBuf
+        const { sdf, nx, ny, mat } = ch
+        for (let o = 0, n = STRIDE * ROWS; o < n; o++) {
+          buf[4 * o] = sdf[o]
+          buf[4 * o + 1] = nx[o]
+          buf[4 * o + 2] = ny[o]
+          buf[4 * o + 3] = mat[o] // 岩石的種類（冰 = 1）
+        }
+        this.upload('terr', slot * STRIDE, 0, STRIDE, ROWS, buf)
+        this.slotChunk[slot] = ch
+      }
+      this.slotOf[kr] = slot
+    }
+  }
+
+  /** 回波看得到的 ping（傳完的 + 還在傳的，最新的 NP 個）；變了才重傳聲影 */
+  private syncPings(w: World): number {
+    const list = this.pings
+    const t = w.t
+    const past = w.pastPings
+    const total = past.length + w.pings.length
+    let changed = false
+    let k = 0
+    for (let n = Math.max(0, total - NP); n < total; n++, k++) {
+      const p = n < past.length ? past[n] : w.pings[n - past.length]
+      if (list[k] !== p) {
+        list[k] = p
+        changed = true
+      }
+    }
+    if (list.length !== k) {
+      list.length = k
+      changed = true
+    }
+    if (changed) {
+      const buf = this.hitsBuf
+      list.forEach((p, k) => {
+        for (let b = 0; b < BINS; b++) {
+          const h = p.hit[b]
+          buf[k * BINS + b] = h < 1e9 ? h : 1e9 // Infinity 換成很遠（貼圖不一定存得了 Infinity）
+        }
+      })
+      this.upload('hits', 0, 0, BINS, NP, buf)
+    }
+    const u = this.pingU
+    const x0 = this.view.x0
+    for (let k = 0; k < list.length; k++) {
+      const p = list[k]
+      u[4 * k] = p.ox - x0
+      u[4 * k + 1] = p.oy
+      u[4 * k + 2] = t - p.t0
+      u[4 * k + 3] = w.pings.includes(p) ? 1 : 0
+    }
+    return list.length
+  }
+
+  /** 換了畫質（或第一次）：字的表上傳 */
+  private syncStyle(st: HiStyle): void {
+    if (this.style === st) return
+    this.style = st
+    const gl = this.gl
+    const R = st.rampG.length
+    this.makeTex('ramp', R, 1, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    const ramp = new Float32Array(R * 4)
+    for (let m = 0; m < R; m++) {
+      ramp[4 * m] = st.rampG[m]
+      ramp[4 * m + 1] = st.rampB[m]
+      ramp[4 * m + 2] = st.inkCurve[m]
+    }
+    this.upload('ramp', 0, 0, R, 1, ramp)
+    const nS = Math.max(1, st.shapeG.length)
+    this.makeTex('shape', nS, 3, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    const shape = new Float32Array(nS * 3 * 4)
+    for (let k = 0; k < st.shapeG.length; k++) {
+      for (let s = 0; s < 4; s++) {
+        shape[4 * k + s] = st.shapeD[k * 8 + s]
+        shape[4 * (nS + k) + s] = st.shapeD[k * 8 + 4 + s]
+      }
+      shape[4 * (2 * nS + k)] = st.shapeG[k]
+    }
+    this.upload('shape', 0, 0, nS, 3, shape)
+    const N = GLYPHS.length
+    this.makeTex('ink', N, 1, gl.R32F, gl.RED, gl.FLOAT)
+    this.upload('ink', 0, 0, N, 1, st.inkOf)
+    this.makeTex('pat', 256, 1, gl.R32F, gl.RED, gl.FLOAT)
+    const pat = new Float32Array(256)
+    if (st.pat) for (let p = 0; p < 256; p++) pat[p] = st.pat[p]
+    this.upload('pat', 0, 0, 256, 1, pat)
+    // 指定的字：1 = '.'、2 = 'o'、3 = '<'、4 = '>'
+    this.fixG[1] = glyphOfCode(46)
+    this.fixG[2] = glyphOfCode(111)
+    this.fixG[3] = glyphOfCode(60)
+    this.fixG[4] = glyphOfCode(62)
+  }
+
+  /** 潛水艇的表（密度、視窗大小變了才重算、重傳） */
+  private syncSub(mps: number): void {
+    const tab = this.sprite.table(mps)
+    if (tab.version === this.tabVer) return
+    this.tabVer = tab.version
+    const n = tab.nu * tab.nv
+    if (this.tabBuf.length < n * 2) this.tabBuf = new Float32Array(n * 2)
+    const buf = this.tabBuf
+    for (let k = 0; k < n; k++) {
+      buf[2 * k] = tab.val[k]
+      buf[2 * k + 1] = tab.mat[k]
+    }
+    this.makeTex('tab', tab.nu, tab.nv, this.gl.RG32F, this.gl.RG, this.gl.FLOAT)
+    this.upload('tab', 0, 0, tab.nu, tab.nv, buf.subarray(0, n * 2))
+  }
+
+  // ── 一格 ────────────────────────────────────────────────────────
+  /**
+   * 把世界畫成 W × H 格（精緻模式，st 是哪一種字）。算好的在 this.out（貼圖），畫不了回傳 false
+   * （context 掉了、shader 編不過），這時改用 CPU 版
+   */
+  render(w: World, W: number, H: number, densK: number, st: HiStyle, pal: Uint8Array, look: HiLook, glow: boolean): boolean {
+    if (!this.ready) return false
+    const gl = this.gl
+    const P = this.p
+    const v = viewOf(w, W, H, this.view)
+    const { x0, y0, mps } = v
+    this.mps = mps
+    const SW = W * SX
+    const SH = H * SY
+    // 取樣點那張圖、潛水艇的表比 GPU 最大的貼圖還大（?cols= 開很多欄）：這一格用 CPU 版
+    const tab = this.sprite.table(mps)
+    const mt = this.maxTex
+    if (SW > mt || SH > mt || tab.nu > mt || tab.nv > mt) return false
+    const viewW = SW * mps
+    const viewH = SH * mps
+    const t = w.t
+    const E = this.packEnv(w, W, H)
+    this.timeBegin()
+
+    // ── 傳資料 ──
+    const kBase = Math.floor(x0 / CHUNK_M) - 1
+    const xoff = x0 - kBase * CHUNK_M
+    this.syncTerrain(w, x0, x0 + viewW, kBase)
+    const np = this.syncPings(w)
+    this.syncStyle(st)
+    this.syncSub(mps)
+    // 探照燈的光線（CPU 走，跟 CPU 版一樣長）
+    const light = w.lamp
+    const aim = this.aim
+    if (light) {
+      aimBeam(w, aim)
+      for (let k = 0; k < BEAM_RAYS; k++) this.beamBuf[k] = aim.hit[k] < 1e9 ? aim.hit[k] : 1e9
+      this.upload('beam', 0, 0, BEAM_RAYS, 1, this.beamBuf)
+    }
+    // 魚的回波（亮度先算好）、魚、氣泡
+    const d = this.dataBuf
+    const bl = w.blips
+    for (let b = 0; b < bl.n; b++) {
+      d[4 * (AT_BLIP + b)] = bl.x[b] - x0
+      d[4 * (AT_BLIP + b) + 1] = bl.y[b]
+      d[4 * (AT_BLIP + b) + 2] = bl.a[b] * blipDecay(t - bl.t[b]) * 1.6
+    }
+    const nFish = Math.min(FISH_MAX, w.fishN)
+    for (let n = 0; n < nFish; n++) {
+      const fi = w.fish[n]
+      d[4 * (AT_FISH + n)] = fi.x - x0
+      d[4 * (AT_FISH + n) + 1] = fi.y
+      d[4 * (AT_FISH + n) + 2] = fi.dir
+    }
+    const bu = w.bubbles
+    for (let n = 0; n < bu.n; n++) {
+      d[4 * (AT_BUBBLE + n)] = bu.x[n] - x0
+      d[4 * (AT_BUBBLE + n) + 1] = bu.y[n]
+      d[4 * (AT_BUBBLE + n) + 2] = bu.r[n]
+      d[4 * (AT_BUBBLE + n) + 3] = Math.min(1, (bu.life[n] - bu.age[n]) / 0.6)
+    }
+    this.upload('data', 0, 0, DATA_W, DATA_H, d)
+
+    // ── 輸出的貼圖（大小跟著畫面） ──
+    const EW = Math.ceil(viewW / TEX) + 4
+    const EH = Math.min(ROWS, Math.ceil(viewH / TEX) + 4)
+    const e0x = Math.floor(xoff / TEX) - 1
+    const e0y = Math.max(0, Math.floor((y0 - viewH - Y0) / TEX) - 1)
+    this.makeTex('echo', EW, EH, gl.RG32F, gl.RG, gl.FLOAT)
+    this.makeTex('light', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    this.makeTex('env', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    this.makeTex('field', SW, SH, gl.RG32F, gl.RG, gl.FLOAT)
+    this.makeTex('over', SW, SH, gl.RG32F, gl.RG, gl.FLOAT)
+    this.makeTex('codes', W, H, gl.R8, gl.RED, gl.UNSIGNED_BYTE)
+    this.makeTex('cells', W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE)
+    this.makeTex('rgb', W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE)
+    this.makeTex('glowA', W, H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)
+    this.makeTex('glowB', W, H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)
+    this.makeTex('glow', W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, true)
+    gl.disable(gl.BLEND)
+    gl.disable(gl.DEPTH_TEST)
+
+    // 1. 回波記憶
+    const pe = P.echo.use()
+    this.target('echo', TG.echo)
+    this.setTerrain(pe, xoff)
+    this.setPings(pe, np)
+    pe.i2('u_e0', e0x, e0y)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    // 2. 探照燈
+    const pl = P.light.use()
+    this.target('light', TG.light)
+    pl.i('u_on', light ? 1 : 0)
+    pl.f2('u_lamp', aim.lx - x0, aim.ly)
+    pl.f2('u_dir', aim.dx, aim.dy)
+    pl.f('u_span', aim.span)
+    this.bind(pl, 'u_beamHit', 'beam')
+    pl.f('u_mps', mps).f('u_y0', y0).f('u_t', t)
+    this.setEnv(pl)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    // 3. 每個取樣點
+    const pf = P.field.use()
+    this.target('field', TG.field)
+    this.setTerrain(pf, xoff)
+    this.setPings(pf, np)
+    this.bind(pf, 'u_light', 'light')
+    this.bind(pf, 'u_echo', 'echo')
+    pf.i2('u_e0', e0x, e0y).i2('u_eN', EW, EH)
+    pf.i('u_gBase', kBase * CHUNK)
+    pf.f('u_mps', mps).f('u_y0', y0)
+    pf.f2('u_lampP', aim.lx - x0, aim.ly)
+    const n11 = x0 * 1.1
+    const n35 = x0 * 0.035
+    pf.f2('u_nb11', Math.floor(n11), n11 - Math.floor(n11))
+    pf.f2('u_nb35', Math.floor(n35), n35 - Math.floor(n35))
+    pf.f('u_wf', Math.max(0.2, 1.1 * mps))
+    const pose = w.pose()
+    pf.f2('u_sub', pose.x - x0, pose.y)
+    pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
+    this.bind(pf, 'u_tab', 'tab')
+    pf.i2('u_tabN', tab.nu, tab.nv).f('u_tabRes', tab.res)
+    pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).i('u_lightOn', pose.light ? 1 : 0)
+    pf.f('u_prop', ((pose.prop % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)).f('u_propSpeed', pose.propSpeed)
+    pf.f('u_portBurst', vnoise2(t * 0.6, 3.3, 99) > 0.62 ? 1 : 0)
+    this.setEnv(pf)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    // 4. 疊上去的小東西（越亮的留著）
+    const ps = P.sprite.use()
+    this.target('over', TG.over, true)
+    gl.clearColor(-1, 0, 0, 0)
+    gl.clearDepth(1)
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    gl.enable(gl.DEPTH_TEST)
+    gl.depthFunc(gl.LESS)
+    gl.depthMask(true)
+    this.setSprites(ps, np, SW, SH, mps, y0, t)
+    this.setEnv(ps)
+    const snowK = 0.8 + 0.3 * densK
+    this.snow(ps, w, 0, snowK, x0, y0, viewW, viewH)
+    this.snow(ps, w, 1, snowK, x0, y0, viewW, viewH)
+    ps.i('u_quads', 1).i('u_kind', 1).i('u_dataAt', AT_BLIP)
+    if (bl.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bl.n)
+    ps.i('u_quads', 0).i('u_kind', 2).i('u_dataAt', AT_FISH)
+    if (nFish > 0) gl.drawArrays(gl.POINTS, 0, nFish)
+    ps.i('u_quads', 0).i('u_kind', 4)
+    if (E.nVolc > 0) gl.drawArrays(gl.POINTS, 0, E.nVolc * EMBERS)
+    ps.i('u_quads', 1).i('u_kind', 3).i('u_dataAt', AT_BUBBLE)
+    if (bu.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bu.n)
+    this.snow(ps, w, 2, snowK, x0, y0, viewW, viewH)
+    gl.disable(gl.DEPTH_TEST)
+
+    // 5. 指定的字（魚、小氣泡）：每格留下最優先的
+    const pc = P.codes.use()
+    this.target('codes', TG.codes)
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.enable(gl.BLEND)
+    gl.blendEquation(gl.MAX)
+    this.setSprites(pc, np, SW, SH, mps, y0, t)
+    pc.i2('u_cN', W, H)
+    pc.i('u_kind', 2).i('u_dataAt', AT_FISH)
+    if (nFish > 0) gl.drawArrays(gl.POINTS, 0, nFish)
+    pc.i('u_kind', 3).i('u_dataAt', AT_BUBBLE)
+    if (bu.n > 0) gl.drawArrays(gl.POINTS, 0, bu.n)
+    gl.blendEquation(gl.FUNC_ADD)
+    gl.disable(gl.BLEND)
+
+    // 6. 每格挑字、上色
+    const pk = P.cell.use()
+    this.target('cell', TG.cell)
+    this.bind(pk, 'u_field', 'field')
+    this.bind(pk, 'u_over', 'over')
+    this.bind(pk, 'u_codes', 'codes')
+    this.bind(pk, 'u_ramp', 'ramp')
+    this.bind(pk, 'u_shape', 'shape')
+    this.bind(pk, 'u_ink', 'ink')
+    this.bind(pk, 'u_pat', 'pat')
+    pk.i('u_nShape', st.shapeG.length).i('u_pattern', st.pat ? 1 : 0).i('u_firstInk', st.firstInk)
+    pk.iv('u_fixG', this.fixG)
+    pk.i('u_look', look === 'color' ? 0 : look === 'gray' ? 1 : 2)
+    for (let k = 0; k < this.pal.length; k++) this.pal[k] = k < pal.length ? pal[k] : 0
+    pk.v3('u_pal', this.pal)
+    this.bind(pk, 'u_env', 'env')
+    pk.f('u_mps', mps).f('u_y0', y0)
+    this.setEnv(pk)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    // 7. 光暈：橫的、直的模糊，最後一次乘上強度、存成 8 位元
+    if (glow) {
+      const pb = P.blur.use()
+      pb.i2('u_size', W, H)
+      const steps = GLOW.passes * 2
+      let src = 'glowA'
+      for (let s = 0; s < steps; s++) {
+        const last = s === steps - 1
+        const dst = last ? 'glow' : src === 'glowA' ? 'glowB' : 'glowA'
+        this.target(dst, TG[dst])
+        this.bind(pb, 'u_src', src)
+        const horiz = s % 2 === 0
+        pb.i2('u_dir', horiz ? 1 : 0, horiz ? 0 : 1)
+        pb.i('u_r', horiz ? GLOW.rx : GLOW.ry)
+        pb.f('u_gain', last ? GLOW.gain : 1)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        src = dst
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    this.timeEnd()
+
+    const o = this.out
+    o.W = W
+    o.H = H
+    o.cells = this.T('cells').t
+    o.rgb = this.T('rgb').t
+    o.glow = glow ? this.T('glow').t : null
+    return true
+  }
+
+  /** 這一格的關卡環境（CPU 版用一樣的 envOf），排成 uniform 陣列 */
+  private packEnv(w: World, W: number, H: number): EnvFrame {
+    const E = envOf(w, this.view, W, H, this.env)
+    const x0 = this.view.x0
+    const u = this.eu
+    for (let k = 0; k < E.nVent; k++) {
+      const v = E.vents[k]
+      u.vent[4 * k] = v.x - x0
+      u.vent[4 * k + 1] = v.y
+      u.vent[4 * k + 2] = v.a
+      u.vent[4 * k + 3] = v.pre
+      u.vent2[4 * k] = v.smoke
+      u.vent2[4 * k + 1] = v.seed
+      u.vent2[4 * k + 2] = v.h
+      u.vent2[4 * k + 3] = v.dir * v.w
+    }
+    for (let k = 0; k < E.nVolc; k++) {
+      const c = E.volcs[k]
+      u.volc[4 * k] = c.x - x0
+      u.volc[4 * k + 1] = c.y
+      u.volc[4 * k + 2] = c.erupt
+      u.volc[4 * k + 3] = c.warn
+      u.volc2[4 * k] = c.glow
+      u.volc2[4 * k + 1] = c.te
+      u.volc2[4 * k + 2] = c.cycle
+      u.volc2[4 * k + 3] = c.seed
+      u.volc3[4 * k] = c.ashD
+      u.volc3[4 * k + 1] = c.ashR
+      u.volc3[4 * k + 2] = c.rise
+      u.volc3[4 * k + 3] = c.H
+      u.volc4[4 * k] = c.s
+      u.volc4[4 * k + 1] = c.I
+      u.volc4[4 * k + 2] = c.D
+      u.volc5[4 * k] = c.shR
+      u.volc5[4 * k + 1] = c.sh
+    }
+    for (let k = 0; k < E.nZone; k++) {
+      const z = E.zones[k]
+      u.zone[4 * k] = z.x0 - x0
+      u.zone[4 * k + 1] = z.x1 - x0
+      u.zone[4 * k + 2] = z.fog
+      u.zone[4 * k + 3] = z.ice
+      u.zone2[4 * k] = z.top
+      u.zone2[4 * k + 1] = z.y0
+      u.zone2[4 * k + 2] = z.y1
+      u.zone2[4 * k + 3] = z.cold
+      u.zone3[4 * k] = z.sx - x0
+      u.zone3[4 * k + 1] = z.sw
+      u.zone3[4 * k + 2] = z.sa
+    }
+    for (let k = 0; k < E.nFloe; k++) {
+      const f = E.floes[k]
+      u.floe[4 * k] = f.x - x0
+      u.floe[4 * k + 1] = f.y
+      u.floe[4 * k + 2] = f.hx
+      u.floe[4 * k + 3] = f.hy
+      u.floe2[4 * k] = f.seed
+      u.floe2[4 * k + 1] = f.kind
+      u.floe2[4 * k + 2] = f.fa
+    }
+    for (let k = 0; k < E.nVeil; k++) {
+      const v = E.veils[k]
+      u.veil[4 * k] = v.x - x0
+      u.veil[4 * k + 1] = v.y
+      u.veil[4 * k + 2] = v.rx
+      u.veil[4 * k + 3] = v.ry
+      u.veil2[4 * k] = v.d
+    }
+    return E
+  }
+
+  /** 關卡環境的 uniform（light、field、sprite、cell 都要；自由探索的時候 u_envOn = false，其他的不用管） */
+  private setEnv(p: Prog): void {
+    const E = this.env
+    p.i('u_envOn', E.on ? 1 : 0)
+    if (!E.on) {
+      p.i('u_nVent', 0).i('u_nVolc', 0).i('u_nZone', 0).i('u_nFloe', 0).i('u_nVeil', 0)
+      return
+    }
+    const x0 = this.view.x0
+    const u = this.eu
+    p.f('u_et', E.t).f('u_emps', E.mps)
+    p.i('u_nVent', E.nVent).v4('u_vent', u.vent).v4('u_vent2', u.vent2)
+    p.i('u_nVolc', E.nVolc).v4('u_volc', u.volc).v4('u_volc2', u.volc2).v4('u_volc3', u.volc3).v4('u_volc4', u.volc4).v4('u_volc5', u.volc5)
+    p.i('u_nZone', E.nZone).v4('u_zone', u.zone).v4('u_zone2', u.zone2).v4('u_zone3', u.zone3)
+    p.i('u_nFloe', E.nFloe).v4('u_floe', u.floe).v4('u_floe2', u.floe2)
+    p.i('u_nVeil', E.nVeil).v4('u_veil', u.veil).v4('u_veil2', u.veil2)
+    p.f2('u_eye', E.ex - x0, E.ey)
+    p.f4('u_beacon', E.bx - x0, E.by, E.bFloor, E.beacon ? 1 : 0)
+    p.f2('u_goal', E.gx - x0, E.gy)
+    // 霧、光束的雜訊座標：大的數字先在 CPU 拆成整數、小數（float 才夠準）
+    const nf = x0 * FOG_F + E.t * 0.05
+    const ns = x0 * SHAFT_F
+    const nt = (x0 - E.flow * E.t) * STREAK_F
+    p.f2('u_nbF', Math.floor(nf), nf - Math.floor(nf))
+    p.f2('u_nbS', Math.floor(ns), ns - Math.floor(ns))
+    p.f2('u_nbT', Math.floor(nt), nt - Math.floor(nt))
+  }
+
+  private setTerrain(p: Prog, xoff: number): void {
+    this.bind(p, 'u_terr', 'terr')
+    p.iv('u_slot', this.slotOf)
+    p.f('u_xoff', xoff)
+  }
+
+  private setPings(p: Prog, np: number): void {
+    this.bind(p, 'u_hits', 'hits')
+    p.v4('u_ping', this.pingU)
+    p.i('u_np', np)
+  }
+
+  private setSprites(p: Prog, np: number, SW: number, SH: number, mps: number, y0: number, t: number): void {
+    this.setPings(p, np)
+    this.bind(p, 'u_field', 'field')
+    this.bind(p, 'u_light', 'light')
+    this.bind(p, 'u_data', 'data')
+    p.i2('u_sN', SW, SH)
+    p.f('u_mps', mps).f('u_y0', y0).f('u_t', t)
+  }
+
+  /** 一層海雪（ocean.ts 的 eachSnow）：每一塊、每一顆的位置在 shader 裡用雜湊算 */
+  private snow(p: Prog, w: World, layer: number, densK: number, x0: number, y0: number, viewW: number, viewH: number): void {
+    const L = SNOW_LAYERS[layer]
+    const sx = w.cam.x * (1 - L.par)
+    const sy = w.cam.y * (1 - L.par)
+    const tx0 = Math.floor((x0 - sx) / TILE)
+    const tx1 = Math.floor((x0 + viewW - sx) / TILE)
+    const ty0 = Math.floor((y0 - viewH - sy) / TILE)
+    const ty1 = Math.floor((y0 - sy) / TILE)
+    const per = L.dens * TILE * TILE * densK
+    const maxPer = Math.floor(per) + 1
+    const ntx = tx1 - tx0 + 1
+    const n = ntx * (ty1 - ty0 + 1) * maxPer
+    p.i('u_quads', 0).i('u_kind', 0)
+    p.i2('u_tile0', tx0, ty0).i('u_ntx', ntx).i('u_maxPer', maxPer).f('u_per', per).i('u_seed', L.seed)
+    p.f2('u_snowOff', tx0 * TILE + sx - x0, ty0 * TILE + sy)
+    p.f('u_bright', L.bright).i('u_front', L.front ? 1 : 0)
+    this.gl.drawArrays(this.gl.POINTS, 0, n)
+  }
+
+  // ── GPU 計時（?debug） ─────────────────────────────────────────
+  private timeBegin(): void {
+    const tm = this.timer
+    if (!tm || !this.measure) return
+    const gl = this.gl
+    // 前幾格的結果好了就拿（GPU 是非同步的，晚一兩格才知道）
+    tm.k = -1
+    for (let k = 0; k < tm.q.length; k++) {
+      if (tm.busy[k] && gl.getQueryParameter(tm.q[k], gl.QUERY_RESULT_AVAILABLE)) {
+        tm.busy[k] = false
+        if (!gl.getParameter(tm.ext.GPU_DISJOINT_EXT)) {
+          const ms = (gl.getQueryParameter(tm.q[k], gl.QUERY_RESULT) as number) / 1e6
+          this.gpuMs = Number.isNaN(this.gpuMs) ? ms : this.gpuMs * 0.9 + ms * 0.1
+        }
+      }
+      if (!tm.busy[k] && tm.k < 0) tm.k = k
+    }
+    if (tm.k >= 0) gl.beginQuery(tm.ext.TIME_ELAPSED_EXT, tm.q[tm.k])
+  }
+
+  private timeEnd(): void {
+    const tm = this.timer
+    if (!tm || !this.measure || tm.k < 0) return
+    this.gl.endQuery(tm.ext.TIME_ELAPSED_EXT)
+    tm.busy[tm.k] = true
+  }
+
+  /** 讀回每格畫哪個字（除錯：跟 CPU 版比）。很慢（要等 GPU 畫完），只在除錯時用 */
+  readGlyphs(out: Uint16Array): void {
+    const gl = this.gl
+    const { W, H } = this.out
+    const buf = new Uint8Array(W * H * 4)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo.get('cell')!)
+    gl.readBuffer(gl.COLOR_ATTACHMENT0)
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    for (let q = 0; q < W * H; q++) out[q] = buf[4 * q] + 256 * buf[4 * q + 1]
+  }
+}
+
+/** 每一步畫到哪幾張貼圖（先建好，每一格不用再配置） */
+const TG = {
+  echo: ['echo'], light: ['light', 'env'], field: ['field'], over: ['over'], codes: ['codes'],
+  cell: ['cells', 'rgb', 'glowA'], glowA: ['glowA'], glowB: ['glowB'], glow: ['glow'],
+}
+
+const DRAW_BUFS = [
+  [WebGL2RenderingContext.COLOR_ATTACHMENT0],
+  [WebGL2RenderingContext.COLOR_ATTACHMENT0, WebGL2RenderingContext.COLOR_ATTACHMENT1],
+  [WebGL2RenderingContext.COLOR_ATTACHMENT0, WebGL2RenderingContext.COLOR_ATTACHMENT1, WebGL2RenderingContext.COLOR_ATTACHMENT2],
+]
+
+let shared: GpuRenderer | null | undefined
+
+/** 精緻模式的 GPU 畫面（第一次用到才建；沒有 WebGL2、或少了需要的功能就是 null） */
+export function getGpu(): GpuRenderer | null {
+  if (shared === undefined) {
+    const gl = getWebGL()
+    shared = gl ? new GpuRenderer(gl) : null
+    if (shared && !shared.ready) shared = null
+  }
+  return shared
+}

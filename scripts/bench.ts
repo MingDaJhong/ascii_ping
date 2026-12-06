@@ -1,7 +1,8 @@
 /**
  * 量每一格要畫多久（Node 裡，不含 WebGL）：
  *   pnpm bench [寬] [高] [格數]
- * 先跑 20 秒讓聲納掃過一輪，再連續畫幾格，印出每個步驟的平均時間。環境變數 SEED=地形、T=先跑幾秒
+ * 先跑 20 秒讓聲納掃過一輪，再連續畫幾格，印出每個步驟的平均時間。環境變數 SEED=地形、T=先跑幾秒、
+ * LEVEL=1 關卡（種子 1）、AT=250 放到路線上 250 公尺的地方（停在那裡，例如火山旁邊）
  */
 import { Classic } from '../src/core/classic'
 import { Grid } from '../src/core/grid'
@@ -9,12 +10,19 @@ import { HiFrame, HiStyle, PRESETS, procCover, GLYPHS } from '../src/core/hifi'
 import { SN } from '../src/core/field'
 import { Renderer } from '../src/core/render'
 import { World } from '../src/core/world'
+import { planLevel } from '../src/core/level/plan'
 
 const W = Number(process.argv[2] ?? 220)
 const H = Number(process.argv[3] ?? 56)
 const N = Number(process.argv[4] ?? 120)
 const dens = Number(process.env.DENS ?? Math.max(1, W / 220))
-const world = new World(Number(process.env.SEED ?? 1), 0)
+const lv = process.env.LEVEL ? Number(process.env.LEVEL) : NaN
+const world = Number.isNaN(lv) ? new World(Number(process.env.SEED ?? 1), 0) : new World(lv, 0, planLevel(lv))
+if (world.level && process.env.AT) {
+  const p = { x: 0, y: 0 }
+  world.level.pointAt(Number(process.env.AT), p)
+  world.teleport(p.x, p.y)
+}
 const r = new Renderer()
 r.render(world, W, H, dens)
 const T = Number(process.env.T ?? 20)

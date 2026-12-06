@@ -18,7 +18,7 @@ import { MAT } from './grid'
 
 export const HULL_R = 3.6
 const U_BOW = 16
-const U_STERN = -16
+export const U_STERN = -16
 const BOW0 = 8
 const STERN0 = -7
 
@@ -53,23 +53,23 @@ export function hullHalf(u: number): number {
 }
 
 // 指揮塔
-const SAIL_TOP = HULL_R + 4.4
+export const SAIL_TOP = HULL_R + 4.4
 const SAIL_U0 = -3.4 // 後緣（底）
 const SAIL_U1 = 4.8 // 前緣（底）
-const SAIL_T0 = -1.4 // 後緣（頂）
-const SAIL_T1 = 4.0 // 前緣（頂）
+export const SAIL_T0 = -1.4 // 後緣（頂）
+export const SAIL_T1 = 4.0 // 前緣（頂）
 const SAIL_ROUND = 0.9
 const PLANE_V = HULL_R + 2.4 // 指揮塔水平舵的高度
 
 /** 舷窗的位置 */
 export const PORTS = [-10.2, -7.0, -3.8, -0.6, 2.6, 5.8]
-const PORT_V = 0.55
-const PORT_R = 0.46
-const RIM_R = 0.7
+export const PORT_V = 0.55
+export const PORT_R = 0.46
+export const RIM_R = 0.7
 
-const PROP_U = -16.75
-const PROP_R = 2.6
-const BLADES = 5
+export const PROP_U = -16.75
+export const PROP_R = 2.6
+export const BLADES = 5
 
 /** 探照燈在船頭下面的位置（局部座標） */
 export const LAMP_U = 12.55
@@ -118,14 +118,14 @@ export function subBounds(p: SubPose): [number, number, number, number] {
 let building = false
 
 /** 會動、會閃的材質：查表查到這些就現算（舷窗、探照燈、航行燈、閃光燈、窗） */
-const LIVE = new Uint8Array(32)
+export const LIVE = new Uint8Array(64)
 for (const m of [MAT.PORT, MAT.LAMP, MAT.NAV_R, MAT.NAV_G, MAT.STROBE, MAT.GLASS]) LIVE[m] = 1
-const NOTHING = 255
+export const NOTHING = 255
 const STILL: SubPose = { x: 0, y: 0, pitch: 0, prop: 0, propSpeed: 0, t: 0, light: true, pingAge: Infinity }
 // 表的範圍（局部座標；船尾後面的螺旋槳會轉，不放進表裡）
-const TU0 = U_STERN + 0.05
+export const TU0 = U_STERN + 0.05
 const TU1 = 16.4
-const TV0 = -4.6
+export const TV0 = -4.6
 const TV1 = 12.4
 
 /**
@@ -161,7 +161,27 @@ export class SubSprite {
       }
     }
     building = false
+    this.version++
   }
+
+  /**
+   * 表本身（GPU 版上傳成貼圖，查一樣的表）：nu × nv 格、每 res 公尺一格，從 (TU0, TV0) 開始；
+   * mat 是 NOTHING 的不是潛水艇。version：重算一次加 1（mps 變了才重算）
+   */
+  table(mps: number): Readonly<SubTable> {
+    if (mps !== this.mps) this.build(mps)
+    const t = this.tab
+    t.nu = this.nu
+    t.nv = this.nv
+    t.res = this.res
+    t.val = this.val
+    t.mat = this.mat
+    t.version = this.version
+    return t
+  }
+
+  private version = 0
+  private readonly tab: SubTable = { nu: 0, nv: 0, res: 1, val: new Float32Array(0), mat: new Uint8Array(0), version: 0 }
 
   /** 跟 shadeSub() 一樣：(u, v) 是潛水艇的話回傳 true，亮度、材質在 HIT */
   shade(u: number, v: number, p: SubPose, mps: number): boolean {
@@ -180,8 +200,67 @@ export class SubSprite {
   }
 }
 
+/** SubSprite 的表（GPU 版上傳成貼圖） */
+export interface SubTable {
+  nu: number
+  nv: number
+  res: number
+  val: Float32Array
+  mat: Uint8Array
+  version: number
+}
+
+/**
+ * 碰撞用的圓（局部座標 u、v 和半徑）：照畫出來的樣子擺（船身、指揮塔和上面的水平舵、桅杆、潛望鏡、船尾的舵、螺旋槳、
+ * 船頭下面的探照燈）。每個圓都在輪廓裡面（最多凸出去 0.45 公尺），輪廓沒被圓蓋到的地方最多 0.45 公尺（舵的尖角），
+ * 所以畫面上的潛水艇不會陷進岩壁，也不會被看不到的東西卡住。tests/level.test.ts 會檢查這兩個數字。
+ * 這些圓是程式量輪廓、挑圓蓋滿算出來的（每個圓 = 輪廓裡的一點 + 到輪廓邊的距離），再手動補細的桅杆、水平舵
+ */
+export const HITBOX: readonly (readonly [number, number, number])[] = [
+  // 螺旋槳、船尾的舵
+  [-17.3, 2.3, 0.4], [-17.3, 0.8, 0.4], [-17.3, -2.2, 0.4], [-16.95, 1.65, 0.5], [-16.65, -0.15, 0.93],
+  [-16.65, 1.65, 0.6], [-16.65, -1.95, 0.6], [-15.4, 3.6, 0.45], [-14.55, 2.55, 1.2], [-14.55, -2.55, 1.1],
+  // 船身（後 → 前）
+  [-13.05, 0.15, 2.75], [-11.25, 0.15, 2.52], [-7.95, 0.15, 3.77], [-7.05, 0.15, 3.89], [-3.75, 0.15, 3.9],
+  [-3.15, -0.75, 3], [0.75, 1.35, 4.89], [4.65, 0.15, 3.9], [8.85, 0.15, 3.82], [11.2, 0.5, 2.95],
+  [12.45, -0.15, 2.88], [13.05, -0.15, 2.62], [14.6, 0, 1.2], [11.25, -2.85, 1.19], [12.55, -3.55, 0.45],
+  // 指揮塔、水平舵
+  [1.05, 4.65, 3.5], [1.95, 5.55, 2.6], [-1.05, 7.35, 0.7], [4.35, 5.85, 0.3], [5.0, 6.0, 0.3], [5.6, 6.0, 0.3], [6.1, 6.0, 0.3],
+  // 桅杆、潛望鏡
+  [-0.75, 9.15, 0.4], [0.5, 8.9, 0.35], [0.5, 9.9, 0.35], [0.5, 10.9, 0.35], [0.5, 11.3, 0.3], [2.5, 9.0, 0.45], [2.55, 10.35, 0.34],
+]
+
+/** 俯仰最多幾度（弧度；world.ts 限制 ±0.14，加上畫面的微微晃動）、上下浮動最多多少（公尺） */
+export const PITCH_MAX = 0.155
+export const BOB_MAX = 0.23
+
+/**
+ * 碰撞圓在所有俯仰角、上下浮動之下蓋到的範圍（相對潛水艇的原點，世界座標的方向）：[左, 右, 下, 上]。
+ * 關卡的通道照這個挖（level/plan.ts）：潛水艇的原點沿著路線走，整個框都在水裡，所以一定過得去
+ */
+export function hitEnvelope(): [number, number, number, number] {
+  let x0 = Infinity
+  let x1 = -Infinity
+  let y0 = Infinity
+  let y1 = -Infinity
+  for (let k = 0; k <= 16; k++) {
+    const a = -PITCH_MAX + (2 * PITCH_MAX * k) / 16
+    const c = Math.cos(a)
+    const s = Math.sin(a)
+    for (const [u, v, r] of HITBOX) {
+      const x = u * c - v * s
+      const y = u * s + v * c
+      x0 = Math.min(x0, x - r)
+      x1 = Math.max(x1, x + r)
+      y0 = Math.min(y0, y - r - BOB_MAX)
+      y1 = Math.max(y1, y + r + BOB_MAX)
+    }
+  }
+  return [x0, x1, y0, y1]
+}
+
 /** 閃光燈：period 秒閃一次，每次亮 on 秒（前後淡入淡出一點） */
-function blink(t: number, period: number, on: number, phase = 0): number {
+export function blink(t: number, period: number, on: number, phase = 0): number {
   const x = (((t + phase) % period) + period) % period
   if (x > on + 0.12) return 0
   if (x < on) return 1
@@ -371,7 +450,7 @@ export function shadeSub(u: number, v: number, p: SubPose, mps: number): boolean
 }
 
 /** 第 pu 個舷窗的燈：大致穩定，慢慢有一點起伏；u = -0.6 那個接觸不良，偶爾會閃 */
-function portGlow(pu: number, t: number): number {
+export function portGlow(pu: number, t: number): number {
   const k = pu * 1.37
   const base = 0.9 + 0.07 * Math.sin(t * 0.9 + k) + 0.04 * Math.sin(t * 2.3 + k * 2.1)
   if (pu === -0.6) {

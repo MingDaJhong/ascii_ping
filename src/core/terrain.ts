@@ -8,20 +8,27 @@
  *   等於一張會慢慢褪色的「聲納記憶」
  *
  * 座標：x 往右、y 往上，單位公尺。y 只算 Y0～Y1，外面都當成岩石。
+ *
+ * 地形長什麼樣子由 Shape 決定：預設是 CanyonShape（自由探索那條無限長的峽谷）；關卡用 level/cave.ts 的 CaveShape
+ * （有起點、終點，照產生的路線挖出來的洞穴）。Terrain 只管切塊、算距離和法向量、回波記憶，換一種地形不用改這裡
  */
 import { clamp, fbm1, fbm2, hash1, smoothstep } from './noise'
 
 export const TEX = 0.25 // 一格幾公尺
 export const CHUNK = 128 // 一塊幾格寬
 export const CHUNK_M = CHUNK * TEX // 一塊幾公尺寬（32）
-export const Y0 = -64
-export const Y1 = 64
-export const ROWS = Math.round((Y1 - Y0) / TEX) // 512
+/**
+ * 上下的範圍：關卡要放得下三、四層疊起來的通道（回頭路）、一百多公尺高的大洞窟。
+ * 每一欄只算形狀說的那一段（Shape.lo～hi），外面直接當成很深的岩石，所以範圍大不會變慢
+ */
+export const Y0 = -96
+export const Y1 = 96
+export const ROWS = Math.round((Y1 - Y0) / TEX) // 768
 /** sdf、法向量一列幾格：右邊多存一格（下一塊的第一格），雙線性內插才不用跨塊 */
 export const STRIDE = CHUNK + 1
 /** 回波亮多深（從岩壁表面往岩石裡，公尺） */
 export const SKIN = 1.6
-const DMAX = 16
+export const DMAX = 16
 /** 地形特徵（鐘乳石、大石頭…）每一段多寬（公尺） */
 const SEG = 36
 /** 一定過得去的通道的半徑（公尺）：潛水艇從龍骨到桅杆頂大約 17 公尺，上下各留一點 */
@@ -34,9 +41,38 @@ const REACH = DMAX + 2
 /** 岩壁的起伏只算到離岩壁多遠（公尺）；最後 7 公尺慢慢淡掉 */
 const ROUGH = DMAX + 6
 
+/** 岩石的種類（Chunk.mat）：畫面照這個上色（冰是淡藍色、探照燈照得進去比較深） */
+export const TMAT = { ROCK: 0, ICE: 1 } as const
+
+/**
+ * 地形的形狀：密度函數（正的是岩石，數值大約是到岩壁的距離）。一欄一欄算：column(x) 先把這一欄共用的東西算好
+ * （中線、附近的地形特徵…），再一格一格呼叫 density(x, y)
+ */
+export interface Shape {
+  /**
+   * 這一欄要用的東西先算好；整欄都是很深的岩石（附近沒有水）就回傳 true，不用一格一格算。
+   * 同時填 lo、hi：這一欄只有 lo～hi 之間可能不是很深的岩石（外面的密度一定 ≥ REACH），其他的列不用算
+   */
+  column(x: number): boolean
+  lo: number
+  hi: number
+  /** 密度（正的是岩石）；同時把這一點是哪一種岩石寫到 mat（TMAT） */
+  density(x: number, y: number): number
+  mat: number
+  /** 通道的中間、半高（魚群、鏡頭用） */
+  centerY(x: number): number
+  halfH(x: number): number
+  /** 一定過得去的通道的中線（自由探索的自動駕駛照這條開） */
+  pathY(x: number): number
+  /** 離 x0～x1 很遠的快取丟掉 */
+  prune(x0: number, x1: number): void
+}
+
 export class Chunk {
   /** 到岩壁的距離（公尺，岩石裡是負的），STRIDE × ROWS */
   readonly sdf = new Float32Array(STRIDE * ROWS)
+  /** 岩石的種類（TMAT），STRIDE × ROWS（跟 sdf 一樣排，GPU 版一起上傳） */
+  readonly mat = new Uint8Array(STRIDE * ROWS)
   /** 往外（岩石 → 海水）的法向量 */
   readonly nx = new Float32Array(STRIDE * ROWS)
   readonly ny = new Float32Array(STRIDE * ROWS)
@@ -53,10 +89,9 @@ export class Chunk {
  */
 interface Job {
   ch: Chunk
-  /** 附近的地形特徵 */
-  near: Feature[]
-  /** 密度的暫存（慢慢算的那一塊有自己的一份，中間有別的塊要馬上算也不會弄亂） */
+  /** 密度、岩石種類的暫存（慢慢算的那一塊有自己的一份，中間有別的塊要馬上算也不會弄亂） */
   F: Float32Array
+  M: Uint8Array
   /** 密度算到第幾欄（-1～CHUNK + 1），算完以後距離、法向量算到第幾列 */
   a: number
   b: number
@@ -73,16 +108,257 @@ type Feature =
 
 export class Terrain {
   private chunks = new Map<number, Chunk>()
-  private feats = new Map<number, Feature[]>()
   private F = new Float32Array((CHUNK + 3) * (ROWS + 2))
+  private M = new Uint8Array((CHUNK + 3) * (ROWS + 2))
   /** 慢慢算的那一塊（prefetch 每次算一點）和它的密度暫存 */
   private bg: Job | null = null
   private Fbg = new Float32Array((CHUNK + 3) * (ROWS + 2))
-  private featScratch: Feature[] = []
+  private Mbg = new Uint8Array((CHUNK + 3) * (ROWS + 2))
   /** 算一塊花了多久（毫秒，除錯用；慢慢算的話是加起來的時間） */
   msBuild = 0
+  readonly shape: Shape
 
-  constructor(readonly seed = 1) {}
+  constructor(readonly seed = 1, shape?: Shape) {
+    this.shape = shape ?? new CanyonShape(seed)
+  }
+
+  centerY(x: number): number {
+    return this.shape.centerY(x)
+  }
+
+  halfH(x: number): number {
+    return this.shape.halfH(x)
+  }
+
+  pathY(x: number): number {
+    return this.shape.pathY(x)
+  }
+
+  /** 第 k 塊（沒有就馬上算；正好在慢慢算的話，把剩下的算完） */
+  chunk(k: number): Chunk {
+    if (k === this.lastK && this.lastC) return this.lastC
+    let ch = this.chunks.get(k)
+    if (!ch) {
+      let job: Job
+      if (this.bg && this.bg.ch.k === k) {
+        job = this.bg
+        this.bg = null
+      } else job = this.begin(k, this.F, this.M)
+      while (!this.work(job)) {
+        // 一直算到好
+      }
+      ch = job.ch
+      this.chunks.set(k, ch)
+    }
+    this.lastK = k
+    this.lastC = ch
+    return ch
+  }
+
+  // 上一次查的塊（畫面一列一列往右查，通常連續好幾百次都是同一塊）
+  private lastK = NaN
+  private lastC: Chunk | null = null
+
+  has(k: number): boolean {
+    return this.chunks.has(k)
+  }
+
+  /**
+   * x0～x1 之間的地形先算好，從中間往兩邊（離潛水艇近的先算）。一次最多花大約 budget 毫秒：
+   * 一塊算不完就記著，下一次接著算（每一格畫面都花一點點，不會有哪一格突然卡住）
+   */
+  prefetch(x0: number, x1: number, budget: number): void {
+    const t0 = now()
+    const k0 = Math.floor(x0 / CHUNK_M)
+    const k1 = Math.floor(x1 / CHUNK_M)
+    const kc = Math.floor((x0 + x1) / 2 / CHUNK_M)
+    for (;;) {
+      if (!this.bg) {
+        let next = NaN
+        for (let d = 0; d <= Math.max(kc - k0, k1 - kc); d++) {
+          if (kc + d <= k1 && !this.chunks.has(kc + d)) {
+            next = kc + d
+            break
+          }
+          if (kc - d >= k0 && !this.chunks.has(kc - d)) {
+            next = kc - d
+            break
+          }
+        }
+        if (Number.isNaN(next)) return
+        this.bg = this.begin(next, this.Fbg, this.Mbg)
+      }
+      if (this.work(this.bg)) {
+        this.chunks.set(this.bg.ch.k, this.bg.ch)
+        this.bg = null
+      }
+      if (now() - t0 > budget) return
+    }
+  }
+
+  /** 離 x0～x1 很遠的塊丟掉（回波的記憶也一起丟掉；回來時地形會重算出一樣的） */
+  prune(x0: number, x1: number): void {
+    const k0 = Math.floor(x0 / CHUNK_M) - 2
+    const k1 = Math.floor(x1 / CHUNK_M) + 2
+    for (const k of this.chunks.keys()) if (k < k0 || k > k1) this.chunks.delete(k)
+    if (this.bg && (this.bg.ch.k < k0 || this.bg.ch.k > k1)) this.bg = null
+    this.lastK = NaN
+    this.lastC = null
+    this.shape.prune(x0, x1)
+  }
+
+  get size(): number {
+    return this.chunks.size
+  }
+
+  /** 開始算第 k 塊 */
+  private begin(k: number, F: Float32Array, M: Uint8Array): Job {
+    return { ch: new Chunk(k), F, M, a: -1, b: 0, ms: 0 }
+  }
+
+  /** 算一小段：密度的一欄，或距離、法向量的 16 列。整塊算完回傳 true */
+  private work(job: Job): boolean {
+    const t0 = now()
+    if (job.a <= CHUNK + 1) this.column(job)
+    else this.rows(job, 16)
+    job.ms += now() - t0
+    if (job.b < ROWS) return false
+    this.msBuild = job.ms
+    return true
+  }
+
+  /** 密度的一欄（多算一圈：左右各一欄、上下各一列，算斜率用） */
+  private column(job: Job): void {
+    const a = job.a++
+    const FW = CHUNK + 3
+    const { F, M } = job
+    const shape = this.shape
+    const x = job.ch.k * CHUNK_M + (a + 0.5) * TEX
+    if (shape.column(x)) {
+      // 整欄都是很深的岩石（關卡的路線外面）：不用一格一格算
+      for (let b = -1; b <= ROWS; b++) {
+        F[(b + 1) * FW + (a + 1)] = REACH
+        M[(b + 1) * FW + (a + 1)] = TMAT.ROCK
+      }
+      return
+    }
+    // 只算形狀說可能有水的那一段（其他的是很深的岩石，跟上面整欄都是岩石一樣填）
+    const bLo = Math.max(-1, Math.floor((shape.lo - Y0) / TEX - 0.5))
+    const bHi = Math.min(ROWS, Math.ceil((shape.hi - Y0) / TEX - 0.5))
+    for (let b = -1; b <= ROWS; b++) {
+      if (b < bLo || b > bHi) {
+        F[(b + 1) * FW + (a + 1)] = REACH
+        M[(b + 1) * FW + (a + 1)] = TMAT.ROCK
+        continue
+      }
+      const y = Y0 + (b + 0.5) * TEX
+      // 先夾在 ±REACH 以內：離岩壁很遠的地方（海水中間、岩石深處）就算密度有一點跳動，算出來的斜率也是 0，
+      // 不會因為「距離 = 密度 / 斜率」被放大成一道假的薄牆
+      F[(b + 1) * FW + (a + 1)] = clamp(shape.density(x, y), -REACH, REACH)
+      M[(b + 1) * FW + (a + 1)] = shape.mat
+    }
+  }
+
+  /** 距離、法向量：第 job.b 列開始的 n 列 */
+  private rows(job: Job, n: number): void {
+    const FW = CHUNK + 3
+    const { F, M } = job
+    const { sdf, nx, ny, mat } = job.ch
+    const inv = 1 / (2 * TEX)
+    const b1 = Math.min(ROWS, job.b + n)
+    for (let b = job.b; b < b1; b++) {
+      for (let a = 0; a <= CHUNK; a++) {
+        const q = (b + 1) * FW + (a + 1)
+        const gx = (F[q + 1] - F[q - 1]) * inv
+        const gy = (F[q + FW] - F[q - FW]) * inv
+        const g = Math.hypot(gx, gy)
+        // 距離 = 密度 / 斜率。斜率用兩邊單側斜率比較陡的那個：兩塊岩石正中間（密度的稜線）左右的斜率方向相反，
+        // 中央差分會互相抵消、算出很小的斜率，距離就會被算得太遠（往前一步就穿進岩石）
+        const sx = Math.max(Math.abs(F[q + 1] - F[q]), Math.abs(F[q] - F[q - 1]))
+        const sy = Math.max(Math.abs(F[q + FW] - F[q]), Math.abs(F[q] - F[q - FW]))
+        const gm = Math.hypot(sx, sy) / TEX
+        const o = b * STRIDE + a
+        sdf[o] = clamp(-F[q] / Math.max(gm, 0.35), -DMAX, DMAX)
+        mat[o] = M[q]
+        if (g > 1e-6) {
+          nx[o] = -gx / g
+          ny[o] = -gy / g
+        } else {
+          nx[o] = 0
+          ny[o] = 1
+        }
+      }
+    }
+    job.b = b1
+  }
+
+  /** 到岩壁的距離（公尺，岩石裡是負的；雙線性內插） */
+  sdf(x: number, y: number): number {
+    if (y <= Y0 + TEX || y >= Y1 - TEX) return -DMAX
+    let k = Math.floor(x / CHUNK_M)
+    let fx = (x - k * CHUNK_M) / TEX - 0.5
+    if (fx < 0) {
+      k--
+      fx += CHUNK
+    }
+    const ch = this.chunk(k)
+    const a = Math.min(CHUNK - 1, Math.floor(fx))
+    const tx = fx - a
+    const fy = (y - Y0) / TEX - 0.5
+    const b = Math.min(ROWS - 2, Math.floor(fy))
+    const ty = fy - b
+    const s = ch.sdf
+    const i = b * STRIDE + a
+    const top = s[i] + (s[i + 1] - s[i]) * tx
+    const bot = s[i + STRIDE] + (s[i + STRIDE + 1] - s[i + STRIDE]) * tx
+    return top + (bot - top) * ty
+  }
+
+  /** 最近一格的法向量（往外），寫到 out */
+  normal(x: number, y: number, out: { x: number; y: number }): void {
+    if (y <= Y0 + TEX || y >= Y1 - TEX) {
+      out.x = 0
+      out.y = y > 0 ? -1 : 1
+      return
+    }
+    const k = Math.floor(x / CHUNK_M)
+    const ch = this.chunk(k)
+    const a = Math.min(CHUNK, Math.max(0, Math.round((x - k * CHUNK_M) / TEX - 0.5)))
+    const b = Math.min(ROWS - 1, Math.max(0, Math.round((y - Y0) / TEX - 0.5)))
+    out.x = ch.nx[b * STRIDE + a]
+    out.y = ch.ny[b * STRIDE + a]
+  }
+
+  /**
+   * 從 (ox, oy) 往 (dx, dy)（單位向量）走，第一次碰到岩石有多遠；maxR 內都沒碰到回傳 Infinity。
+   * 照距離跨大步（sphere tracing），距離是估的，所以只跨 0.8 倍
+   */
+  march(ox: number, oy: number, dx: number, dy: number, maxR: number): number {
+    let t = 0.3
+    for (let n = 0; n < 400 && t < maxR; n++) {
+      const d = this.sdf(ox + dx * t, oy + dy * t)
+      if (d < 0.05) return t
+      t += Math.max(0.12, d * 0.8)
+    }
+    return Infinity
+  }
+}
+
+/**
+ * 自由探索的地形：一條往左右無限延伸的峽谷。天花板、地板上下起伏，有鐘乳石、石筍、海床上的大石頭、浮在中間的岩塊，
+ * 中間一定挖出一條過得去的通道（pathY）
+ */
+export class CanyonShape implements Shape {
+  mat = 0
+  lo = Y0
+  hi = Y1
+  private feats = new Map<number, Feature[]>()
+  private near: Feature[] = []
+  private c = 0
+  private h = 0
+  private p = 0
+
+  constructor(readonly seed: number) {}
 
   /** 峽谷的中線高度 */
   centerY(x: number): number {
@@ -153,7 +429,7 @@ export class Terrain {
    * 密度：正的是岩石，數值大約是到岩壁的距離（公尺）。c、h、p 是這個 x 的中線、半高、通道的中線（呼叫的人先算好，一整欄共用）。
    * feats：可能碰到這個 x 的地形特徵
    */
-  private density(x: number, y: number, c: number, h: number, p: number, feats: Feature[]): number {
+  private densityAt(x: number, y: number, c: number, h: number, p: number, feats: Feature[]): number {
     const wall = Math.max(y - (c + h), c - h - y)
     let F = wall
     // 岩壁的起伏（最多 ±4.5）：離岩壁很遠的地方不用算（一定是海水或一定是岩石）。
@@ -194,207 +470,32 @@ export class Terrain {
     return Math.min(F, tube) - hk * hk * k * 0.25
   }
 
-  /** 第 k 塊（沒有就馬上算；正好在慢慢算的話，把剩下的算完） */
-  chunk(k: number): Chunk {
-    if (k === this.lastK && this.lastC) return this.lastC
-    let ch = this.chunks.get(k)
-    if (!ch) {
-      let job: Job
-      if (this.bg && this.bg.ch.k === k) {
-        job = this.bg
-        this.bg = null
-      } else job = this.begin(k, this.F)
-      while (!this.work(job)) {
-        // 一直算到好
+  column(x: number): boolean {
+    this.c = this.centerY(x)
+    this.h = this.halfH(x)
+    this.p = this.pathY(x)
+    // 離天花板、地板 REACH + 6 公尺以外：岩壁的起伏最多 ±4.5、地形特徵比岩壁矮，密度一定 ≥ REACH
+    this.lo = this.c - this.h - REACH - 6
+    this.hi = this.c + this.h + REACH + 6
+    // 可能碰到這一欄的地形特徵（跟以前整塊先找、再一欄一欄篩出來的一樣）
+    const near = this.near
+    near.length = 0
+    const s0 = Math.floor((x - REACH) / SEG) - 2
+    const s1 = Math.floor((x + REACH) / SEG) + 1
+    for (let s = s0; s <= s1; s++) {
+      for (const f of this.featuresOf(s)) {
+        const reach = (f.kind === 'spike' ? f.w + Math.abs(f.bend) : Math.max(f.rx, f.ry)) + REACH
+        if (Math.abs(x - f.x) < reach) near.push(f)
       }
-      ch = job.ch
-      this.chunks.set(k, ch)
     }
-    this.lastK = k
-    this.lastC = ch
-    return ch
+    return false
   }
 
-  // 上一次查的塊（畫面一列一列往右查，通常連續好幾百次都是同一塊）
-  private lastK = NaN
-  private lastC: Chunk | null = null
-
-  has(k: number): boolean {
-    return this.chunks.has(k)
+  density(x: number, y: number): number {
+    return this.densityAt(x, y, this.c, this.h, this.p, this.near)
   }
 
-  /**
-   * x0～x1 之間的地形先算好，從中間往兩邊（離潛水艇近的先算）。一次最多花大約 budget 毫秒：
-   * 一塊算不完就記著，下一次接著算（每一格畫面都花一點點，不會有哪一格突然卡住）
-   */
-  prefetch(x0: number, x1: number, budget: number): void {
-    const t0 = now()
-    const k0 = Math.floor(x0 / CHUNK_M)
-    const k1 = Math.floor(x1 / CHUNK_M)
-    const kc = Math.floor((x0 + x1) / 2 / CHUNK_M)
-    for (;;) {
-      if (!this.bg) {
-        let next = NaN
-        for (let d = 0; d <= Math.max(kc - k0, k1 - kc); d++) {
-          if (kc + d <= k1 && !this.chunks.has(kc + d)) {
-            next = kc + d
-            break
-          }
-          if (kc - d >= k0 && !this.chunks.has(kc - d)) {
-            next = kc - d
-            break
-          }
-        }
-        if (Number.isNaN(next)) return
-        this.bg = this.begin(next, this.Fbg)
-      }
-      if (this.work(this.bg)) {
-        this.chunks.set(this.bg.ch.k, this.bg.ch)
-        this.bg = null
-      }
-      if (now() - t0 > budget) return
-    }
-  }
-
-  /** 離 x0～x1 很遠的塊丟掉（回波的記憶也一起丟掉；回來時地形會重算出一樣的） */
   prune(x0: number, x1: number): void {
-    const k0 = Math.floor(x0 / CHUNK_M) - 2
-    const k1 = Math.floor(x1 / CHUNK_M) + 2
-    for (const k of this.chunks.keys()) if (k < k0 || k > k1) this.chunks.delete(k)
-    if (this.bg && (this.bg.ch.k < k0 || this.bg.ch.k > k1)) this.bg = null
-    this.lastK = NaN
-    this.lastC = null
     for (const s of this.feats.keys()) if (s * SEG < x0 - 200 || s * SEG > x1 + 200) this.feats.delete(s)
-  }
-
-  get size(): number {
-    return this.chunks.size
-  }
-
-  /** 開始算第 k 塊：找出附近的地形特徵 */
-  private begin(k: number, F: Float32Array): Job {
-    const x0 = k * CHUNK_M
-    const s0 = Math.floor((x0 - REACH) / SEG) - 2
-    const s1 = Math.floor((x0 + CHUNK_M + REACH) / SEG) + 1
-    const near: Feature[] = []
-    for (let s = s0; s <= s1; s++) near.push(...this.featuresOf(s))
-    return { ch: new Chunk(k), near, F, a: -1, b: 0, ms: 0 }
-  }
-
-  /** 算一小段：密度的一欄，或距離、法向量的 16 列。整塊算完回傳 true */
-  private work(job: Job): boolean {
-    const t0 = now()
-    if (job.a <= CHUNK + 1) this.column(job)
-    else this.rows(job, 16)
-    job.ms += now() - t0
-    if (job.b < ROWS) return false
-    this.msBuild = job.ms
-    return true
-  }
-
-  /** 密度的一欄（多算一圈：左右各一欄、上下各一列，算斜率用） */
-  private column(job: Job): void {
-    const a = job.a++
-    const FW = CHUNK + 3
-    const F = job.F
-    const x = job.ch.k * CHUNK_M + (a + 0.5) * TEX
-    const c = this.centerY(x)
-    const h = this.halfH(x)
-    const p = this.pathY(x)
-    const feats = this.featScratch
-    feats.length = 0
-    for (const f of job.near) {
-      const reach = (f.kind === 'spike' ? f.w + Math.abs(f.bend) : Math.max(f.rx, f.ry)) + REACH
-      if (Math.abs(x - f.x) < reach) feats.push(f)
-    }
-    for (let b = -1; b <= ROWS; b++) {
-      const y = Y0 + (b + 0.5) * TEX
-      // 先夾在 ±REACH 以內：離岩壁很遠的地方（海水中間、岩石深處）就算密度有一點跳動，算出來的斜率也是 0，
-      // 不會因為「距離 = 密度 / 斜率」被放大成一道假的薄牆
-      F[(b + 1) * FW + (a + 1)] = clamp(this.density(x, y, c, h, p, feats), -REACH, REACH)
-    }
-  }
-
-  /** 距離、法向量：第 job.b 列開始的 n 列 */
-  private rows(job: Job, n: number): void {
-    const FW = CHUNK + 3
-    const F = job.F
-    const { sdf, nx, ny } = job.ch
-    const inv = 1 / (2 * TEX)
-    const b1 = Math.min(ROWS, job.b + n)
-    for (let b = job.b; b < b1; b++) {
-      for (let a = 0; a <= CHUNK; a++) {
-        const q = (b + 1) * FW + (a + 1)
-        const gx = (F[q + 1] - F[q - 1]) * inv
-        const gy = (F[q + FW] - F[q - FW]) * inv
-        const g = Math.hypot(gx, gy)
-        // 距離 = 密度 / 斜率。斜率用兩邊單側斜率比較陡的那個：兩塊岩石正中間（密度的稜線）左右的斜率方向相反，
-        // 中央差分會互相抵消、算出很小的斜率，距離就會被算得太遠（往前一步就穿進岩石）
-        const sx = Math.max(Math.abs(F[q + 1] - F[q]), Math.abs(F[q] - F[q - 1]))
-        const sy = Math.max(Math.abs(F[q + FW] - F[q]), Math.abs(F[q] - F[q - FW]))
-        const gm = Math.hypot(sx, sy) / TEX
-        const o = b * STRIDE + a
-        sdf[o] = clamp(-F[q] / Math.max(gm, 0.35), -DMAX, DMAX)
-        if (g > 1e-6) {
-          nx[o] = -gx / g
-          ny[o] = -gy / g
-        } else {
-          nx[o] = 0
-          ny[o] = 1
-        }
-      }
-    }
-    job.b = b1
-  }
-
-  /** 到岩壁的距離（公尺，岩石裡是負的；雙線性內插） */
-  sdf(x: number, y: number): number {
-    if (y <= Y0 + TEX || y >= Y1 - TEX) return -DMAX
-    let k = Math.floor(x / CHUNK_M)
-    let fx = (x - k * CHUNK_M) / TEX - 0.5
-    if (fx < 0) {
-      k--
-      fx += CHUNK
-    }
-    const ch = this.chunk(k)
-    const a = Math.min(CHUNK - 1, Math.floor(fx))
-    const tx = fx - a
-    const fy = (y - Y0) / TEX - 0.5
-    const b = Math.min(ROWS - 2, Math.floor(fy))
-    const ty = fy - b
-    const s = ch.sdf
-    const i = b * STRIDE + a
-    const top = s[i] + (s[i + 1] - s[i]) * tx
-    const bot = s[i + STRIDE] + (s[i + STRIDE + 1] - s[i + STRIDE]) * tx
-    return top + (bot - top) * ty
-  }
-
-  /** 最近一格的法向量（往外），寫到 out */
-  normal(x: number, y: number, out: { x: number; y: number }): void {
-    if (y <= Y0 + TEX || y >= Y1 - TEX) {
-      out.x = 0
-      out.y = y > 0 ? -1 : 1
-      return
-    }
-    const k = Math.floor(x / CHUNK_M)
-    const ch = this.chunk(k)
-    const a = Math.min(CHUNK, Math.max(0, Math.round((x - k * CHUNK_M) / TEX - 0.5)))
-    const b = Math.min(ROWS - 1, Math.max(0, Math.round((y - Y0) / TEX - 0.5)))
-    out.x = ch.nx[b * STRIDE + a]
-    out.y = ch.ny[b * STRIDE + a]
-  }
-
-  /**
-   * 從 (ox, oy) 往 (dx, dy)（單位向量）走，第一次碰到岩石有多遠；maxR 內都沒碰到回傳 Infinity。
-   * 照距離跨大步（sphere tracing），距離是估的，所以只跨 0.8 倍
-   */
-  march(ox: number, oy: number, dx: number, dy: number, maxR: number): number {
-    let t = 0.3
-    for (let n = 0; n < 400 && t < maxR; n++) {
-      const d = this.sdf(ox + dx * t, oy + dy * t)
-      if (d < 0.05) return t
-      t += Math.max(0.12, d * 0.8)
-    }
-    return Infinity
   }
 }

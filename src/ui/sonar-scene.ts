@@ -1,28 +1,43 @@
 /**
  * 潛水艇聲納的畫面：ASCII 畫面 + 疊在上面的儀表（深度、航速、聲納、小聲納螢幕 scope.ts）+ 下面的控制列。
  *
- *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
+ * 兩種模式（控制列的「模式」按鈕）：
+ *   自由探索  一直往右的峽谷，放著不管會自動駕駛
+ *   關卡      core/level/：照種子產生的洞穴，從起點開到信標（目的地）。路上有熱泉、火山、冰層、混濁的水；
+ *             儀表多一塊「目的地」（還有多遠、方向、時間），附近有危險的時候畫面上出現警告。R 重來、N 換一個地形
+ *
+ *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
  *         M 聲音 開／關（預設關，platform/audio.ts）、
  *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT）
  *   觸控  下面的按鈕（方向按住不放）
  *
  * 畫質、密度跟 ../ascii_baseball 一樣：
  *   畫質  原本 = 16 個亮度字 + 描邊的字（core/classic.ts）；其他是精緻模式（core/hifi.ts，要 WebGL）：
- *         ASCII 70 階、擴充字元、點字、方塊，每格 2 × 4 個取樣點挑形狀最像的字
+ *         ASCII 70 階、擴充字元、點字、方塊，每格 2 × 4 個取樣點挑形狀最像的字。預設 ASCII 70 階（沒有 WebGL 就是原本的）
  *   密度  格子的欄數、列數乘 1、1.5、2、2.5 倍：看到的範圍一樣，字變小、取樣點變小，
- *         所以波前、岩壁的輪廓變細，潛水艇的污漬、鉚釘畫得出來（core/render.ts、core/sub.ts 照取樣點大小決定畫多細）
+ *         所以波前、岩壁的輪廓變細，潛水艇的污漬、鉚釘畫得出來（core/render.ts、core/sub.ts 照取樣點大小決定畫多細）。
+ *         預設 2.5×；沒有 WebGL（Canvas 2D 一格一格畫，格子多會很卡）預設 1×
+ *
+ * 精緻模式能用 GPU 的話整個在 GPU 上算（platform/gpu/：光、回波、波前、潛水艇、海雪、挑字、光暈都是 shader），
+ * CPU 只走世界、傳幾 KB 的資料；不能用（沒有 EXT_color_buffer_float、?gpu=0）就用 CPU 版（core/render.ts + core/hifi.ts）
+ * 算好再上傳。原本的畫質一律是 CPU 版。
  *
  * 網址參數（除錯、截圖用）：?hi=ascii 畫質（orig ascii ext braille octant）、?dens=2 密度、?cols=100 最多幾欄、
- * ?seed=3 地形、?x=500 從哪裡出發、?t=12 先跑幾秒、?pause 暫停、?noping 不自動發聲納、?dark 關探照燈、?debug 顯示每格花多久
+ * ?seed=3 地形、?x=500 從哪裡出發、?t=12 先跑幾秒、?pause 暫停、?noping 不自動發聲納、?dark 關探照燈、?debug 顯示每格花多久、
+ * ?gpu=0 精緻模式也用 CPU 算（比對、找問題用）。?debug 的時候按 K 把這一格 GPU、CPU 挑的字比一次（結果在畫面左下、console）。
+ * 關卡：?level 第 1 個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）
  */
 import { Classic } from '../core/classic'
 import { EDGE_GLYPHS } from '../core/edge'
-import { CHARS, Grid } from '../core/grid'
-import { HiFrame, HiStyle, PRESETS, presetByKey, type HiKey } from '../core/hifi'
+import { CHARS, Grid, MAT } from '../core/grid'
+import { GLYPHS as HI_GLYPHS, HiFrame, HiStyle, PRESETS, presetByKey, type HiKey } from '../core/hifi'
 import { Renderer } from '../core/render'
 import { echoNotes, RANGE, SPEED } from '../core/sonar'
 import { World } from '../core/world'
+import { RouteBot } from '../core/level/level'
+import { BODY_MID, LEVEL_1, planLevel } from '../core/level/plan'
 import { Sound } from '../platform/audio'
+import { getGpu } from '../platform/gpu/renderer'
 import { glyphCovers } from '../platform/hifi-atlas'
 import { bindButton, inputMode, onInputMode } from '../platform/input'
 import { cycleLook, display, LOOK_NAME, onDisplay, toggleCrt, toggleGlow } from '../platform/settings'
@@ -30,6 +45,9 @@ import { getWebGL } from '../platform/webgl'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
 
+/** 材質的名字（除錯用） */
+const MAT_NAME: string[] = []
+for (const [k, v] of Object.entries(MAT)) MAT_NAME[v] = k
 const GLYPHS = CHARS + "()/\\_|'`,<>o.·" + EDGE_GLYPHS
 /** 密度：格子的欄數、列數乘幾倍（字跟著變小） */
 const DENSITIES = [1, 1.5, 2, 2.5]
@@ -39,19 +57,42 @@ const QUALITY_NAME = (q: Quality): string => (q === 'orig' ? '原本' : presetBy
 /** 畫面上的深度 = 這個減掉世界座標的 y（地形在 y = 0 附近上下起伏） */
 const DEPTH0 = 420
 const STEER: Record<string, [number, number]> = { left: [-1, 0], right: [1, 0], up: [0, 1], down: [0, -1] }
+/** 信標在哪個方向（右邊開始逆時針，每 45° 一個） */
+const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
+/** 秒 → 分:秒.十分之一秒 */
+const clock = (t: number): string => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`
 
 export class SonarScene {
   readonly root: HTMLElement
   private maxCols = 220
-  private density = 0 // DENSITIES 的第幾個
+  /** DENSITIES 的第幾個：預設 2.5×（沒有 WebGL 的話建構的時候改成 1×） */
+  private density = DENSITIES.indexOf(2.5)
   private stage = new Stage(GLYPHS, () => {
     const d = DENSITIES[this.density]
     return { maxCols: Math.round(this.maxCols * d), maxRows: Math.round(90 * d), minCell: 5 / d }
   }, { ramp: CHARS })
-  private quality: Quality = 'orig'
+  /** 預設 ASCII 70 階（沒有 WebGL 的話建構的時候改成原本的） */
+  private quality: Quality = 'ascii'
+  /** 精緻模式可以用 GPU 算（?gpu=0 關掉） */
+  private gpuOn = true
+  /** 上一格是哪一種算的（儀表用） */
+  private path: 'GPU' | 'CPU' = 'CPU'
+  private mps = 1
+  private cmp: string | null = null
   private styles = new Map<HiKey, HiStyle>()
   private classic: Classic | null = null
   private world: World
+  /** 自由探索的地形、出發點（?seed、?x） */
+  private seed = 1
+  private startX = 0
+  /** 關卡模式的地形（null = 自由探索）；上一次玩的關卡（切回關卡模式用） */
+  private levelSeed: number | null = null
+  private lastLevel = 1
+  /** ?bot：照路線開的自動駕駛 */
+  private botOn = false
+  private bot: RouteBot | null = null
+  /** 路線上走到哪裡了（公尺） */
+  private prog = 0
   private renderer = new Renderer()
   // 畫好的格子兩個輪流用：WebGL 看「是不是同一個」決定要不要重傳，同一個就不傳了
   private grids: (Grid | null)[] = [null, null]
@@ -80,6 +121,18 @@ export class SonarScene {
   private front = h('span', { class: 'v' })
   private pingLamp = h('div', { class: 'ping-lamp' }, 'PING')
   private hint = h('div', { class: 'hint' })
+  // 關卡
+  private goalLeft = h('span', { class: 'v' })
+  private goalArrow = h('span', { class: 'arrow' })
+  private goalTime = h('span', { class: 'v' })
+  private goalProg = h('span', { class: 'v' })
+  private goalTitle = h('span', {})
+  private goalPanel: HTMLElement
+  private warnEl = h('div', { class: 'warn' })
+  private banner = h('div', { class: 'banner' })
+  private modeBtn = h('button', { class: 'btn small', title: '自由探索／關卡' })
+  private restartBtn = h('button', { class: 'btn small', title: 'R：重來' }, '重來')
+  private newBtn = h('button', { class: 'btn small', title: 'N：換一個地形' }, '換地形')
   private perf = h('div', { class: 'perf' })
   private pingBtn = h('button', { class: 'btn ping', title: '空白鍵：發聲納' }, 'PING')
   private autoBtn = h('button', { class: 'btn small', title: 'P：自動聲納' })
@@ -96,14 +149,32 @@ export class SonarScene {
   constructor() {
     const q = new URLSearchParams(location.search)
     this.debug = q.has('debug')
+    // 除錯時可以從 console 叫它（例如 __sonar.compare()）
+    if (this.debug) (globalThis as unknown as { __sonar?: SonarScene }).__sonar = this
     if (q.has('cols')) this.maxCols = Math.max(40, Number(q.get('cols')) || 220)
     const hq = q.get('hi') as Quality | null
     if (hq && QUALITIES.includes(hq)) this.quality = hq
+    this.gpuOn = q.get('gpu') !== '0'
+    // 沒有 WebGL：Canvas 2D 一格一格畫，2.5× 的格子數（6 倍多）會很卡，先用 1×（還是可以自己調）
+    if (!getWebGL()) this.density = 0
     if (q.has('dens')) {
       const k = DENSITIES.indexOf(Number(q.get('dens')))
       if (k >= 0) this.density = k
     }
-    this.world = new World(Number(q.get('seed')) || 1, Number(q.get('x')) || 0)
+    this.seed = Number(q.get('seed')) || 1
+    this.startX = Number(q.get('x')) || 0
+    const lv = q.get('level')
+    if (lv !== null) this.levelSeed = this.lastLevel = Math.max(1, Math.floor(Number(lv)) || 1)
+    this.botOn = q.has('bot')
+    this.world = this.newWorld()
+    if (this.world.level && q.has('at')) {
+      const s = Math.max(0, Number(q.get('at')) || 0)
+      const p = { x: 0, y: 0 }
+      this.world.level.pointAt(s, p)
+      this.world.teleport(p.x, p.y)
+      this.prog = s
+      if (this.bot) this.bot.s = s
+    }
     if (q.has('noping')) this.world.autoPing = false
     if (q.has('dark')) this.world.sub.light = false
     if (q.has('pause')) this.playing = false
@@ -111,7 +182,10 @@ export class SonarScene {
     if (warm > 0) {
       // 先跑一段（鏡頭往前看多少要知道畫面多寬：先當成 16 : 9）
       this.world.viewW = 104
-      while (this.world.t < warm - 1e-9) this.world.step(Math.min(1 / 60, warm - this.world.t))
+      while (this.world.t < warm - 1e-9) {
+        this.bot?.drive(this.world)
+        this.world.step(Math.min(1 / 60, warm - this.world.t))
+      }
     }
     this.heard = this.world.pingCount
 
@@ -125,14 +199,18 @@ export class SonarScene {
     const controls = h('div', { class: 'controls' },
       h('div', { class: 'row' },
         h('div', { class: 'group' }, pad, this.pingBtn, this.autoBtn, this.lightBtn, this.soundBtn),
+        h('div', { class: 'group' }, this.modeBtn, this.restartBtn, this.newBtn),
         h('div', { class: 'group display' }, this.qualityBtn, this.densityBtn, this.lookBtn, this.glowBtn, this.crtBtn)))
     const row = (label: string, v: HTMLElement): HTMLElement => h('div', { class: 'gauge' }, h('span', { class: 'k' }, label), v)
+    this.goalPanel = h('div', { class: 'panel goal' }, h('div', { class: 'title' }, this.goalTitle, this.goalArrow),
+      row('還有', this.goalLeft), row('進度', this.goalProg), row('時間', this.goalTime))
     const hud = h('div', { class: 'hud' },
       h('div', { class: 'top' },
         h('div', { class: 'panel nav' }, row('深度', this.depth), row('航速', this.speed), row('駕駛', this.helm)),
+        this.goalPanel,
         h('div', { class: 'panel sonar' }, h('div', { class: 'title' }, '主動聲納', this.pingLamp),
           row('模式', this.sonarMode), row('ping', this.pingNo), row('波前', this.front), this.scope.el)),
-      this.hint, this.perf)
+      this.warnEl, this.banner, this.hint, this.perf)
     this.root = h('div', { class: 'scene' }, h('div', { class: 'view' }, this.stage.el, hud), controls)
 
     bindButton(this.pingBtn, () => this.world.ping())
@@ -144,6 +222,9 @@ export class SonarScene {
     bindButton(this.lookBtn, () => cycleLook())
     bindButton(this.glowBtn, () => toggleGlow())
     bindButton(this.crtBtn, () => toggleCrt())
+    bindButton(this.modeBtn, () => this.toggleMode())
+    bindButton(this.restartBtn, () => this.restart())
+    bindButton(this.newBtn, () => this.nextLevel())
     if (!getWebGL()) {
       this.crtBtn.remove()
       this.qualityBtn.remove() // 精緻模式只能用 WebGL 畫
@@ -153,6 +234,46 @@ export class SonarScene {
     this.offInput = onInputMode(() => this.syncHint())
     this.syncButtons()
     this.syncHint()
+  }
+
+  /** 照現在的模式建一個新的世界（自由探索：?seed、?x；關卡：levelSeed） */
+  private newWorld(): World {
+    this.prog = 0
+    if (this.levelSeed === null) {
+      this.bot = null
+      return new World(this.seed, this.startX)
+    }
+    const w = new World(this.levelSeed, 0, planLevel(this.levelSeed))
+    this.bot = this.botOn ? new RouteBot(w.level!) : null
+    return w
+  }
+
+  /** 重來：同一個模式、同一個地形從頭開始（自動聲納、探照燈照現在的設定） */
+  private restart(): void {
+    const old = this.world
+    const w = this.newWorld()
+    w.autoPing = old.autoPing
+    w.sub.light = old.sub.light
+    this.world = w
+    this.heard = w.pingCount
+    this.notes.length = 0
+    this.scope.reset()
+    this.steer()
+    this.syncButtons()
+    this.syncHint()
+  }
+
+  /** 換模式：自由探索 ↔ 關卡（回到上一次玩的地形） */
+  private toggleMode(): void {
+    this.levelSeed = this.levelSeed === null ? this.lastLevel : null
+    this.restart()
+  }
+
+  /** 關卡換下一個地形（種子 + 1；畫面上看得到種子，?level=種子 可以再玩一次同一個） */
+  private nextLevel(): void {
+    if (this.levelSeed === null) return
+    this.levelSeed = this.lastLevel = this.levelSeed + 1
+    this.restart()
   }
 
   /** 方向按鈕：按住的時候算有按著那個方向鍵 */
@@ -200,11 +321,22 @@ export class SonarScene {
     setText(this.lookBtn, LOOK_NAME[display.look])
     setText(this.glowBtn, display.glow ? '光暈 開' : '光暈 關')
     setText(this.crtBtn, display.crt ? 'CRT 開' : 'CRT 關')
+    const lv = this.levelSeed !== null
+    setText(this.modeBtn, lv ? '模式 關卡' : '模式 自由探索')
+    this.restartBtn.classList.toggle('empty', !lv)
+    this.newBtn.classList.toggle('empty', !lv)
+    this.goalPanel.classList.toggle('empty', !lv)
+    setText(this.goalTitle, lv ? `信標　地形 #${this.levelSeed}` : null)
+    if (!lv) {
+      setText(this.warnEl, null)
+      setText(this.banner, null)
+    }
   }
 
   private syncHint(): void {
     setText(this.hint, inputMode() === 'keyboard'
-      ? '空白鍵 發聲納　方向鍵 駕駛　P 自動聲納　L 探照燈　M 聲音　Q 畫質　D 密度'
+      ? '空白鍵 發聲納　方向鍵 駕駛　P 自動聲納　L 探照燈　M 聲音　Q 畫質　D 密度' +
+        (this.levelSeed !== null ? '　R 重來　N 換地形' : '')
       : null)
   }
 
@@ -291,7 +423,10 @@ export class SonarScene {
     else if (name === 'c') cycleLook()
     else if (name === 'g') toggleGlow()
     else if (name === 'v' && getWebGL()) toggleCrt()
+    else if (name === 'r') this.restart()
+    else if (name === 'n' && this.levelSeed !== null) this.nextLevel()
     else if (name === 'enter' && this.debug) this.playing = !this.playing
+    else if (name === 'k' && this.debug) this.compare()
     else return false
     return true
   }
@@ -315,6 +450,7 @@ export class SonarScene {
       // 一步最多 1/30 秒（卡一下的時候分幾步走，碰撞才準）
       while (dt > 1e-6) {
         const s = Math.min(dt, 1 / 30)
+        this.bot?.drive(w)
         w.step(s)
         dt -= s
       }
@@ -325,7 +461,25 @@ export class SonarScene {
     this.stage.update()
     const { cols, rows } = this.stage.screen
     if (cols === 0 || rows === 0) return
-    const f = this.renderer.render(w, cols, rows, DENSITIES[this.density])
+    const densK = DENSITIES[this.density]
+    // 精緻模式：能用 GPU 就整個在 GPU 上算（這裡只送指令、傳一點資料），畫面直接拿 GPU 上的貼圖畫
+    const hq = this.quality
+    const gpu = hq !== 'orig' && this.gpuOn ? getGpu() : null
+    if (gpu && hq !== 'orig') {
+      gpu.measure = this.debug
+      const pal = this.stage.screen.palette
+      if (gpu.render(w, cols, rows, densK, this.styleOf(hq), pal, display.look, display.glow)) {
+        const t2 = performance.now()
+        this.stage.drawGpu(gpu.out)
+        this.mps = gpu.mps
+        this.path = 'GPU'
+        this.timing(t0, t1, t2, performance.now(), cols, rows)
+        return
+      }
+    }
+    const f = this.renderer.render(w, cols, rows, densK)
+    this.mps = this.renderer.mps
+    this.path = 'CPU'
     const t2 = performance.now()
     this.turn ^= 1
     const k = this.turn
@@ -341,14 +495,62 @@ export class SonarScene {
       this.classicOf().toGrid(f, tone, g)
       this.stage.draw(g)
     }
-    const t3 = performance.now()
+    this.timing(t0, t1, t2, performance.now(), cols, rows)
+  }
+
+  /** 這一格各花多久（CPU 的時間：GPU 版的「畫」是送指令、傳資料的時間，GPU 實際算多久另外量） */
+  private timing(t0: number, t1: number, t2: number, t3: number, cols: number, rows: number): void {
     const a = 0.1
     this.msStep += (t1 - t0 - this.msStep) * a
     this.msRender += (t2 - t1 - this.msRender) * a
     this.msPaint += (t3 - t2 - this.msPaint) * a
     this.ms += (t3 - t0 - this.ms) * a
     this.hud(cols, rows)
-    this.scope.update(w)
+    this.scope.update(this.world)
+  }
+
+  /**
+   * 除錯（?debug 按 K）：同一格用 GPU、CPU 各算一次，比每格挑的字一樣的有幾成。
+   * 兩邊的公式一樣，但浮點數的精度、回波記憶的算法（GPU 從最近幾個 ping 直接算，CPU 是一格一格累積的）、
+   * 形狀比對的快取（CPU 把形狀量化成 32 階記下來）不同，所以邊界上會有一點點不一樣
+   */
+  compare(): string {
+    const hq = this.quality
+    const gpu = hq !== 'orig' ? getGpu() : null
+    const { cols, rows } = this.stage.screen
+    if (!gpu || hq === 'orig' || cols === 0) return (this.cmp = '比對：要精緻模式、能用 GPU')
+    const w = this.world
+    const densK = DENSITIES[this.density]
+    const st = this.styleOf(hq)
+    const pal = this.stage.screen.palette
+    if (!gpu.render(w, cols, rows, densK, st, pal, display.look, display.glow)) return (this.cmp = '比對：GPU 畫不了')
+    const g = new Uint16Array(cols * rows)
+    gpu.readGlyphs(g)
+    const f = this.renderer.render(w, cols, rows, densK)
+    const hf = new HiFrame(cols, rows)
+    st.paint(f, pal, display.look, hf)
+    let same = 0
+    let blank = 0
+    const byMat = new Map<number, number>()
+    const where: string[] = []
+    for (let q = 0; q < g.length; q++) {
+      if (g[q] === hf.glyph[q]) {
+        same++
+        continue
+      }
+      if (g[q] === 0 || hf.glyph[q] === 0) blank++
+      byMat.set(f.mat[q], (byMat.get(f.mat[q]) ?? 0) + 1)
+      if (where.length < 12) {
+        where.push(`(${q % cols},${Math.floor(q / cols)}) GPU「${HI_GLYPHS[g[q]]?.ch}」CPU「${HI_GLYPHS[hf.glyph[q]].ch}」` +
+          ` 亮度 ${f.val[q].toFixed(3)} ${f.edge[q] ? '細分' : ''}`)
+      }
+    }
+    const n = g.length
+    this.cmp = `GPU／CPU 挑的字 ${((100 * same) / n).toFixed(2)}% 一樣（${n - same} / ${n} 格不同，其中 ${blank} 格是一邊空白）`
+    const mats = [...byMat].sort((a, b) => b[1] - a[1]).map(([m, c]) => `${MAT_NAME[m] ?? m} ${c}`).join('、')
+    console.log(`${this.cmp}\n不同的格子（材質：格數）${mats}\n${where.join('\n')}`)
+    this.stage.drawGpu(gpu.out)
+    return this.cmp
   }
 
   private hud(cols: number, rows: number): void {
@@ -363,11 +565,41 @@ export class SonarScene {
     const R = p ? p.radius(w.t) : Infinity
     setText(this.front, R <= RANGE ? `${R.toFixed(0)} / ${RANGE} m` : '—')
     this.pingLamp.classList.toggle('on', w.t - w.lastPing < 0.35)
+    this.levelHud()
+    const gpu = this.path === 'GPU' ? getGpu() : null
+    const gms = gpu && !Number.isNaN(gpu.gpuMs) ? `  GPU 算 ${gpu.gpuMs.toFixed(2)} ms` : ''
     setText(this.perf, this.debug
-      ? `${cols}×${rows}  ${this.ms.toFixed(1)} ms（模擬 ${this.msStep.toFixed(1)} + 畫 ${this.msRender.toFixed(1)} + 挑字 ${this.msPaint.toFixed(1)}）` +
-        `\nt=${w.t.toFixed(2)} 寬 ${w.viewW.toFixed(0)} m  取樣點 ${(this.renderer.mps * 100).toFixed(1)} cm  ping ${w.pings.length}  地形塊 ${w.terrain.size}` +
-        `  聲速 ${SPEED} m/s`
+      ? (this.path === 'GPU'
+        ? `${cols}×${rows}  GPU  CPU ${this.ms.toFixed(1)} ms（模擬 ${this.msStep.toFixed(1)} + 送指令 ${this.msRender.toFixed(1)} + 畫上去 ${this.msPaint.toFixed(1)}）${gms}`
+        : `${cols}×${rows}  CPU  ${this.ms.toFixed(1)} ms（模擬 ${this.msStep.toFixed(1)} + 畫 ${this.msRender.toFixed(1)} + 挑字 ${this.msPaint.toFixed(1)}）`) +
+        `\nt=${w.t.toFixed(2)} 寬 ${w.viewW.toFixed(0)} m  取樣點 ${(this.mps * 100).toFixed(1)} cm  ping ${w.pings.length}  地形塊 ${w.terrain.size}` +
+        `  聲速 ${SPEED} m/s` + (this.cmp ? `\n${this.cmp}` : '')
       : null)
+  }
+
+  /** 關卡的儀表：還有多遠、信標在哪個方向、時間、警告、開始和抵達的說明 */
+  private levelHud(): void {
+    const w = this.world
+    const lv = w.level
+    if (!lv) return
+    const s = w.sub
+    this.prog = lv.progress(s.x, s.y, this.prog)
+    const b = lv.plan.beacon
+    const a = Math.atan2(b.y - (s.y + BODY_MID), b.x - s.x)
+    setText(this.goalArrow, ARROWS[(((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8)])
+    setText(this.goalLeft, lv.done ? '到了' : `${Math.max(0, lv.length - this.prog).toFixed(0)} m`)
+    setText(this.goalProg, `${Math.min(100, (100 * this.prog) / lv.length).toFixed(0)}%`)
+    setText(this.goalTime, clock(lv.done ? lv.doneAt : w.t))
+    setText(this.warnEl, lv.done ? null : lv.warning(w))
+    if (lv.done) {
+      setText(this.banner, `抵達信標！\n用時 ${clock(lv.doneAt)}　地形 #${this.levelSeed}\n` +
+        (inputMode() === 'keyboard' ? 'R 再玩一次　N 換一個地形' : '「重來」再玩一次　「換地形」換一個'))
+    } else if (w.t < 10 && this.prog < 40) {
+      setText(this.banner, `${LEVEL_1.name}　地形 #${this.levelSeed}\n` +
+        '把潛水艇開到信標（粉紅色、一閃一閃的燈；右上的聲納螢幕指出方向）\n' +
+        '熱泉、火山噴發會把船往上推　冰、混濁的水擋住視線的時候，發聲納看地形')
+    } else setText(this.banner, null)
+    this.banner.classList.toggle('done', lv.done)
   }
 
   destroy(): void {

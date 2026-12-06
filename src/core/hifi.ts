@@ -255,8 +255,8 @@ export function putHi(f: HiFrame, j: number, i: number, text: string, rgb: reado
 export type HiLook = 'color' | 'gray' | 'mono'
 
 // 亮度 → 第幾階：跟 grid.ts 的灰階一樣，查表
-const RES = 1024
-const VMAX = 1.25
+export const RES = 1024
+export const VMAX = 1.25
 /** 墨水量差不到這麼多（最濃 = 1）就維持原本的順序（跟 platform/calibrate.ts 的 INK_TOL 一樣） */
 const INK_TOL = 0.03
 /** 形狀比對的對比加強（Alex Harri 的 global contrast）：取樣點除以最亮的那個、取這個次方、再乘回去 */
@@ -270,26 +270,27 @@ export const edgeTone = (v: number): number => {
   return v < 0.2 ? (e * Math.max(0, v)) / 0.2 : e
 }
 // 4 × 4 的 Bayer 抖色（點字、方塊）
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+export const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
 /** 點字、方塊：亮度乘這個再跟抖色的門檻比（點字的點很小，亮一點才看得出形狀） */
-const PATTERN_GAIN = 1.15
+export const PATTERN_GAIN = 1.15
 
 /**
- * 一種畫質（選好的字、量好的形狀）。比對的結果會記下來（同樣的形狀不用再比一次），換畫質、換字型才重建
+ * 一種畫質（選好的字、量好的形狀）。比對的結果會記下來（同樣的形狀不用再比一次），換畫質、換字型才重建。
+ * 下面幾張表 GPU 版（platform/gpu/）也上傳成貼圖，在 shader 裡照一樣的方法挑字
  */
 export class HiStyle {
   readonly preset: Preset
   // 亮度字：第 m 級亮度畫哪個字、乘多少亮度
-  private rampG: Uint16Array
-  private rampB: Float32Array
-  private firstInk = 0 // 最淡的那個字（實心的東西再暗也畫這個）
-  private inkOf: Float32Array // 每個字的墨水量（最濃的亮度字 = 1）
+  readonly rampG: Uint16Array
+  readonly rampB: Float32Array
+  readonly firstInk: number = 0 // 最淡的那個字（實心的東西再暗也畫這個）
+  readonly inkOf: Float32Array // 每個字的墨水量（最濃的亮度字 = 1）
   // 形狀比對
-  private shapeG: Uint16Array
-  private shapeD: Float32Array // 每個字 SN 個區域的墨水量（最濃的亮度字整格平均 = 1）
+  readonly shapeG: Uint16Array
+  readonly shapeD: Float32Array // 每個字 SN 個區域的墨水量（最濃的亮度字整格平均 = 1）
   private cache = new Map<number, number>()
-  private inkCurve: Float32Array // 亮度 → 整格一樣的話該有多少墨水（照亮度字的表）
-  private pat: Uint16Array | null = null
+  readonly inkCurve: Float32Array // 亮度 → 整格一樣的話該有多少墨水（照亮度字的表）
+  readonly pat: Uint16Array | null = null
   // 每格的暫存
   private t = new Float32Array(SN)
   private v = new Float32Array(SN)

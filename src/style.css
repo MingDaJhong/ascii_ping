@@ -187,6 +187,70 @@ body {
   text-shadow: 0 0 5px rgba(255, 200, 80, 0.6);
 }
 
+.scope .goal {
+  color: #ff60d6;
+  text-shadow: 0 0 6px rgba(255, 96, 214, 0.75);
+}
+
+/* ── 關卡（ui/sonar-scene.ts）：目的地、警告、開始和抵達的說明 ───────────── */
+.panel.goal {
+  align-self: flex-start;
+  margin: 0 auto;
+  border-left: 1px solid var(--line);
+  border-top: 3px solid #ff60d6;
+}
+
+.panel.goal .title {
+  color: #ff8fe2;
+}
+
+.panel.goal .arrow {
+  color: #ff8fe2;
+  font-weight: bold;
+}
+
+.warn {
+  position: absolute;
+  left: 50%;
+  top: 22%;
+  transform: translateX(-50%);
+  padding: 0.25em 0.9em;
+  border: 1px solid rgba(255, 196, 100, 0.5);
+  background: rgba(30, 14, 0, 0.72);
+  color: var(--warm);
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  animation: warn-blink 1s steps(2, jump-none) infinite;
+}
+
+@keyframes warn-blink {
+  50% {
+    border-color: rgba(255, 196, 100, 0.15);
+  }
+}
+
+.banner {
+  /* 畫面下方（潛水艇在畫面中間，不要擋住它） */
+  position: absolute;
+  left: 50%;
+  bottom: 16%;
+  transform: translateX(-50%);
+  max-width: min(36em, 90%);
+  padding: 0.8em 1.4em;
+  background: rgba(0, 8, 10, 0.8);
+  border: 1px solid var(--line);
+  border-top: 3px solid #ff60d6;
+  text-align: center;
+  white-space: pre-line;
+  line-height: 1.6;
+}
+
+.banner.done {
+  border-top-color: var(--accent);
+  color: var(--accent);
+  font-size: 1.15em;
+}
+
 /* 發 ping 的那一下亮起來，再慢慢暗掉 */
 .ping-lamp {
   padding: 0 0.45em;

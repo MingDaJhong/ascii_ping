@@ -27,7 +27,7 @@ export const SNOW_LAYERS: SnowLayer[] = [
   { par: 1.0, dens: 0.013, bright: 0.32, seed: 23, front: false },
   { par: 1.45, dens: 0.0035, bright: 0.3, seed: 37, front: true },
 ]
-const TILE = 10
+export const TILE = 10
 
 /**
  * 這一層在畫面範圍（世界座標 x0～x1、y0～y1）裡的每一顆海雪：cb(x, y, 亮度, 發光的強度)。
@@ -72,7 +72,8 @@ const mod = (a: number, b: number): number => ((a % b) + b) % b
 
 // ── 氣泡 ─────────────────────────────────────────────────────────
 export class Bubbles {
-  static readonly MAX = 400
+  /** 熱泉、火山噴發的時候一下子冒很多（GPU 版的資料貼圖照這個大小） */
+  static readonly MAX = 700
   readonly x = new Float32Array(Bubbles.MAX)
   readonly y = new Float32Array(Bubbles.MAX)
   readonly vx = new Float32Array(Bubbles.MAX)

@@ -50,7 +50,9 @@ describe('聲納', () => {
       prev = v
     }
     expect(echoDecay(0.5)).toBeLessThan(echoDecay(0) * 0.6)
-    expect(echoDecay(8)).toBeGreaterThan(0.05) // 兩次 ping 之間還看得到殘影
+    expect(echoDecay(1.5)).toBeGreaterThan(0.2) // 掃過以後一兩秒還看得清楚
+    expect(echoDecay(5)).toBeLessThan(0.1) // 到下一次自動 ping（5 秒）只剩一點點
+    expect(echoDecay(10)).toBeLessThan(0.03) // 10 秒就看不到了：要知道附近長怎樣得再發 ping
   })
 
   it('聲音的回波：一面牆響一聲，照時間排，時間跟波前掃到那面牆最近的地方一樣', () => {
