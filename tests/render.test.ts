@@ -7,7 +7,7 @@ import { Renderer, viewWidth, VIEW_MAX, VIEW_MIN } from '../src/core/render'
 import { HIT, HULL_R, shadeSub, SubSprite, type SubPose } from '../src/core/sub'
 import { World } from '../src/core/world'
 
-const POSE: SubPose = { x: 0, y: 0, pitch: 0, prop: 0.3, propSpeed: 4, t: 1, light: true, pingAge: Infinity }
+const POSE: SubPose = { x: 0, y: 0, pitch: 0, k: 1, prop: 0.3, propSpeed: 4, t: 1, light: true, pingAge: Infinity }
 
 /** 自己畫的字（點字、方塊）算形狀；字型的字在 Node 裡量不到，描邊的字用近似的形狀 */
 function covers(): Float32Array {

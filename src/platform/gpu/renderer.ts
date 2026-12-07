@@ -25,7 +25,7 @@ import { aimBeam, BEAM_RAYS, envOf, makeAim, viewOf, type View } from '../../cor
 import { EMBERS, EnvFrame, FOG_F, NFLOE, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
-import { SubSprite } from '../../core/sub'
+import { kDiv, SubSprite } from '../../core/sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, Y0, type Chunk } from '../../core/terrain'
 import { vnoise2 } from '../../core/noise'
 import type { World } from '../../core/world'
@@ -553,6 +553,7 @@ export class GpuRenderer {
     const pose = w.pose()
     pf.f2('u_sub', pose.x - x0, pose.y)
     pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
+    pf.f('u_subIK', 1 / kDiv(pose.k))
     this.bind(pf, 'u_tab', 'tab')
     pf.i2('u_tabN', tab.nu, tab.nv).f('u_tabRes', tab.res)
     pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).i('u_lightOn', pose.light ? 1 : 0)

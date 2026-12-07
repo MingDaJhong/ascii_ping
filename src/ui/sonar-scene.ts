@@ -171,7 +171,7 @@ export class SonarScene {
       const s = Math.max(0, Number(q.get('at')) || 0)
       const p = { x: 0, y: 0 }
       this.world.level.pointAt(s, p)
-      this.world.teleport(p.x, p.y)
+      this.world.teleport(p.x, p.y, this.world.level.faceAt(s))
       this.prog = s
       if (this.bot) this.bot.s = s
     }
@@ -557,7 +557,8 @@ export class SonarScene {
     const w = this.world
     const s = w.sub
     setText(this.depth, `${(DEPTH0 - s.y).toFixed(1)} m`)
-    setText(this.speed, `${(s.vx * 1.944).toFixed(1)} 節`)
+    // 往船頭的速度（倒車是負的）
+    setText(this.speed, `${(s.vx * s.face * 1.944).toFixed(1)} 節`)
     setText(this.helm, w.autopilot ? '自動駕駛' : '手動')
     setText(this.sonarMode, w.autoPing ? `自動 ${Math.max(0, w.nextPing - w.t).toFixed(1)} 秒` : '手動')
     setText(this.pingNo, `#${w.pingCount}`)

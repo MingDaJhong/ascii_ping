@@ -58,9 +58,13 @@ interface VEv {
 }
 const vev: VEv = { on: false, start: 0, warn: 0, dur: 0, I: 0 }
 
-/** 熱泉第 n 格的事件（照種類：一陣一陣的、一下一下很短的、很久才噴一次但很大的） */
+/**
+ * 熱泉第 n 格的事件（照種類：一陣一陣的、一下一下很短的、很久才噴一次但很大的）。
+ * 一串連在一起的熱泉（ev）用同一個雜湊：每一格噴不噴、噴多久都一樣，只差 phase，看起來像一陣浪沿著地板傳過去
+ */
 function ventEvent(v: Vent, n: number, o: VEv): VEv {
-  const h = (k: number): number => hash2(n, k, v.seed * 13 + 7)
+  const sd = v.ev ?? v.seed
+  const h = (k: number): number => hash2(n, k, sd * 13 + 7)
   let skip: number
   if (v.kind === CHATTER) {
     skip = 0.3
@@ -79,6 +83,8 @@ function ventEvent(v: Vent, n: number, o: VEv): VEv {
     o.I = 0.6 + 0.5 * h(3)
   }
   o.on = h(0) >= skip
+  // 一輪裡一定放得下：警告 + 噴 + 安靜的空檔（噴太久的話縮短）
+  o.dur = Math.min(o.dur, Math.max(0.3, v.period - o.warn - QUIET_V))
   o.start = h(4) * Math.max(0, v.period - o.warn - o.dur - QUIET_V)
   return o
 }
@@ -132,11 +138,13 @@ export function ventSway(v: VentNow, hp: number, t: number): number {
 // ── 火山 ─────────────────────────────────────────────────────────
 /** 噴發柱多高（大小 1 的火山）、推潛水艇多強、衝擊波多強；熔岩碎塊幾顆 */
 export const PLUME_H = 42
-export const VOLC_ACC = 15
-export const SHOCK_ACC = 55
+export const VOLC_ACC = 18
+export const SHOCK_ACC = 70
 export const EMBERS = 56
 /** 每一格最後至少安靜多久（秒） */
 export const QUIET_C = 3.5
+/** 火山的時間軸（volcU）最多快慢多少 */
+const WARP = 0.35
 /** 噴發的種類：沒有、只有地震（虛驚一場）、突然的爆發、很久的噴發、連著兩次 */
 export const NONE = 0
 export const TREMOR = 1
@@ -198,26 +206,26 @@ function volcEvent(c: Volcano, n: number, o: CEv): CEv {
   const r = h(0)
   o.b1 = 0
   o.gap = 0
-  if (r < 0.1) {
+  if (r < 0.08) {
     o.type = NONE
     o.warn = 0
     o.dur = 0
     o.I = 0
-  } else if (r < 0.22) {
+  } else if (r < 0.2) {
     o.type = TREMOR
     o.warn = 2 + 2 * h(1)
     o.dur = 0
     o.I = 0
-  } else if (r < 0.5) {
+  } else if (r < 0.48) {
     o.type = BURST
     o.warn = 0.6 + 1.0 * h(1)
     o.dur = 1.6 + 1.6 * h(2)
     o.I = 1.15 + 0.35 * h(3)
-  } else if (r < 0.76) {
+  } else if (r < 0.74) {
     o.type = LONG
     o.warn = 2 + 2 * h(1)
-    o.dur = 8 + 5 * h(2)
-    o.I = 0.65 + 0.25 * h(3)
+    o.dur = 8 + 6 * h(2)
+    o.I = 0.75 + 0.3 * h(3)
   } else {
     o.type = DOUBLE
     o.warn = 1 + 1.5 * h(1)
@@ -226,7 +234,11 @@ function volcEvent(c: Volcano, n: number, o: CEv): CEv {
     o.dur = o.b1 + o.gap + 1.5 + 1.5 * h(6)
     o.I = 1.0 + 0.3 * h(3)
   }
-  o.start = h(4) * Math.max(0, c.period - o.warn - o.dur - QUIET_C)
+  // 安靜的空檔照「拉長、壓短過的時間」算：真的時間最快快 WARP 倍，所以多留一點，真的時間還是至少 QUIET_C 秒。
+  // 一輪裡一定放得下：警告 + 噴 + 安靜的空檔（噴很久的那種太長的話縮短）
+  const quiet = QUIET_C * (1 + WARP)
+  o.dur = Math.min(o.dur, Math.max(1, c.period - o.warn - quiet))
+  o.start = h(4) * Math.max(0, c.period - o.warn - o.dur - quiet)
   return o
 }
 
@@ -259,8 +271,17 @@ function shockOf(ev: CEv, e: number, o: VolcNow): void {
   o.shR = 3 + ts * SHOCK_V * Math.sqrt(o.s)
 }
 
+/**
+ * 火山的時間軸慢慢拉長、壓短（雜訊，幾輪才變一次）：每一輪的長度都不一樣，
+ * 就算剛好每一輪都噴，下一次什麼時候噴也猜不準
+ */
+function volcU(c: Volcano, t: number): number {
+  // 斜率最多 0.3 × 3.75 / 3.4 ≈ 0.33 < WARP（vnoise1 的斜率最多 3.75）
+  return t + c.phase + 0.3 * c.period * vnoise1(t / (3.4 * c.period), c.seed + 17)
+}
+
 export function volcNow(c: Volcano, t: number, o: VolcNow): VolcNow {
-  const u = t + c.phase
+  const u = volcU(c, t)
   const n = Math.floor(u / c.period)
   const tau = u - n * c.period
   o.x = c.x
@@ -502,9 +523,12 @@ export function shakeAt(plan: LevelPlan, x: number, t: number): number {
 }
 
 // ── 每一格的環境 ───────────────────────────────────────────────────
-/** 畫面上最多幾個熱泉、火山、水域、浮冰、一團團的泥沙（GPU 版的 uniform 陣列一樣大） */
-export const NVENT = 8
-export const NVOLC = 2
+/**
+ * 畫面上最多幾個熱泉、火山、水域、浮冰、一團團的泥沙（GPU 版的 uniform 陣列一樣大）。
+ * 熱泉、火山比這個多的時候挑離潛水艇最近的（一整片地熱的地方畫面上常常有十幾個）
+ */
+export const NVENT = 16
+export const NVOLC = 3
 export const NZONE = 6
 export const NFLOE = 6
 export const NVEIL = 4
@@ -611,6 +635,26 @@ export class FloeCells {
 }
 
 const zTmp: SurgeNow = { x: 0, w: 20, a: 0, dir: 1 }
+// 挑最近的熱泉、火山用（先配好）：plan 裡第幾個、離潛水艇多遠（平方），照距離排好
+const nearV = new Int32Array(NVENT)
+const nearVD = new Float64Array(NVENT)
+const nearC = new Int32Array(NVOLC)
+const nearCD = new Float64Array(NVOLC)
+
+/** 把 (i, d) 插進照距離排好的 idx、dist（n 個，最多 N 個；比最遠的還遠就不要）：回傳新的個數 */
+function nearest(idx: Int32Array, dist: Float64Array, n: number, i: number, d: number): number {
+  const N = idx.length
+  if (n === N && d >= dist[N - 1]) return n
+  let k = n < N ? n++ : N - 1
+  while (k > 0 && dist[k - 1] > d) {
+    idx[k] = idx[k - 1]
+    dist[k] = dist[k - 1]
+    k--
+  }
+  idx[k] = i
+  dist[k] = d
+  return n
+}
 
 /**
  * 這一格的環境：畫面（x0～x1、yb～yt，鏡頭在 camX、camY）附近的東西現在的狀態；潛水艇（船身中間）在 (ex, ey)。
@@ -631,19 +675,26 @@ export function frameEnv(
   E.swY.fill(NaN)
   E.wxAt = NaN
   if (!plan) return E
-  for (const v of plan.vents) {
-    if (E.nVent >= NVENT || v.x < x0 - 30 || v.x > x1 + 30) continue
+  let nv = 0
+  for (let i = 0; i < plan.vents.length; i++) {
+    const v = plan.vents[i]
+    if (v.x < x0 - 30 || v.x > x1 + 30) continue
     const lo = v.dir > 0 ? v.y - 4 : v.y - v.h - 4
     const hi = v.dir > 0 ? v.y + v.h + 30 : v.y + 4
     if (hi < yb - 10 || lo > yt + 10) continue
-    ventNow(v, t, E.vents[E.nVent++])
+    const dy = Math.max(0, lo - ey, ey - hi)
+    nv = nearest(nearV, nearVD, nv, i, (v.x - ex) * (v.x - ex) + dy * dy)
   }
-  for (const c of plan.volcanoes) {
+  for (let k = 0; k < nv; k++) ventNow(plan.vents[nearV[k]], t, E.vents[E.nVent++])
+  let nc = 0
+  for (let i = 0; i < plan.volcanoes.length; i++) {
+    const c = plan.volcanoes[i]
     const R = 50 + 50 * c.s
-    if (E.nVolc >= NVOLC || c.x < x0 - R || c.x > x1 + R) continue
+    if (c.x < x0 - R || c.x > x1 + R) continue
     if (c.floor - R > yt || c.y + PLUME_H * c.s * 1.2 + 40 < yb) continue
-    volcNow(c, t, E.volcs[E.nVolc++])
+    nc = nearest(nearC, nearCD, nc, i, (c.x - ex) * (c.x - ex) + (c.y - ey) * (c.y - ey))
   }
+  for (let k = 0; k < nc; k++) volcNow(plan.volcanoes[nearC[k]], t, E.volcs[E.nVolc++])
   let fw = 0
   for (const z of plan.zones) {
     // 潛水艇那裡的水往哪邊流（泥沙的紋路照這個飄；沒有在任何水域就是 0）

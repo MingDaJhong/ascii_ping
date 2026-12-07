@@ -86,6 +86,8 @@ export class Scope {
   private readonly recent: Ping[] = []
   private readonly at = { x: 0, y: 0 }
   private ro: ResizeObserver | null = null
+  /** 迷你聲納上的潛水艇是照哪個左右比例畫的 */
+  private subK = 1
 
   constructor() {
     this.el.className = 'scope'
@@ -130,10 +132,16 @@ export class Scope {
       plot(f, CX, CY - this.ry * u)
     }
     this.base.flush(this.codes)
-    // 中間的潛水艇（聲納罩在船頭，所以船身往左邊畫）：船身一條線 + 指揮塔
+    this.drawSub(this.subK)
+  }
+
+  /** 中間的潛水艇（聲納罩在船頭，所以船身往船尾那邊畫）：船身一條線 + 指揮塔。k 是船身左右的比例（朝左是負的） */
+  private drawSub(k: number): void {
+    this.subK = k
+    if (this.rx === 0) return
     const sb = this.sub.dots
     sb.fill(0)
-    const kx = this.rx / RANGE
+    const kx = (this.rx / RANGE) * k
     const ky = this.ry / RANGE
     for (let u = -33; u <= 0; u += 2) plot(sb, CX + u * kx, CY)
     plot(sb, CX - 14 * kx, CY - 7 * ky)
@@ -146,6 +154,9 @@ export class Scope {
     for (const p of w.pings) if (!rec.includes(p)) rec.push(p)
     while (rec.length > 0 && t - rec[0].t0 > RANGE / SPEED + KEEP) rec.shift()
     if (this.rx === 0) return
+    // 轉身：船身跟著變（差一點點就不重畫）
+    const k = Math.round(w.sub.k * 10) / 10
+    if (k !== this.subK) this.drawSub(k)
     const wave = this.wave.dots
     const echo = this.echo.dots
     const fish = this.fish.dots

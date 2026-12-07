@@ -4,6 +4,7 @@
  * 環境變數：SEED=地形的種子、X=潛水艇從哪裡出發、DENS=密度（海雪多寡）、
  *   SHOW=mat 印材質（每種東西一個字母）、SHOW=obj 印海水／岩石／潛水艇、NOPING=1 不發聲納、NOLIGHT=1 關探照燈
  *   LEVEL=7 關卡（種子 7）：照路線開的自動駕駛（RouteBot）開到第幾秒；AT=400 直接放到路線上 400 公尺的地方；HOLD=1 停在原地
+ *   FACE=-1 船頭朝左（配 HOLD=1：停在原地看朝左的樣子）
  */
 import { Classic } from '../src/core/classic'
 import { Grid, MAT } from '../src/core/grid'
@@ -24,9 +25,10 @@ const bot = world.level ? new RouteBot(world.level) : null
 if (world.level && process.env.AT) {
   const p = { x: 0, y: 0 }
   world.level.pointAt(Number(process.env.AT), p)
-  world.teleport(p.x, p.y)
+  world.teleport(p.x, p.y, world.level.faceAt(Number(process.env.AT)))
   bot!.s = Number(process.env.AT)
 }
+if (process.env.FACE) world.teleport(world.sub.x, world.sub.y, Number(process.env.FACE))
 if (process.env.NOPING) world.autoPing = false
 if (process.env.NOLIGHT) world.sub.light = false
 const r = new Renderer()

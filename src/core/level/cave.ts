@@ -4,16 +4,18 @@
  * 密度（正的是岩石，大約是到岩壁的距離）一層一層疊：
  *   1. 看得到的洞穴：路線、支線（死路、假路、分岔、煙囪）每一段「碰撞框 + padX、padY 沿著那一段掃過去」的圓角形狀、
  *      洞窟和死路盡頭的房間，平滑地接在一起（smin）
- *   2. 岩壁的起伏：大的鼓起、凹進去，加上小的坑坑洞洞（只在岩壁附近算）；超大洞窟的牆再加一層很大的凹凸
+ *   2. 岩壁的起伏：大的鼓起、凹進去，加上小的坑坑洞洞（只在岩壁附近算）；超大洞窟的牆再加一層很大的凹凸。
+ *      每個環境的岩壁長得不一樣（Zone.style，邊上慢慢變，密度不會跳）：火山是尖尖的脊、冰很平滑、
+ *      濁水的泥沙大大軟軟地鼓起來、地熱是一顆一顆的硬殼
  *   3. 地形特徵：鐘乳石、石筍、大石頭、冰脊、冰柱、火山（兩邊坡度、火山口寬窄都不一樣）、熱泉的煙囪
  *      （取比較大的：疊上去的岩石）
  *   4. 最後挖出核心（碰撞框沿著路線、支線掃過去 + CORE_PAD）：上面疊了什麼都挖掉，所以一定過得去
  *
  * 冰層：冰的區域（Zone.ice，一塊長方形）裡，冰層底（top - 2）以上的岩石都是冰；冰脊、冰柱也是冰（TMAT.ICE，畫面是淡藍色）
  */
-import { clamp, fbm2, smoothstep } from '../noise'
+import { clamp, fbm2, hash1, smoothstep } from '../noise'
 import { DMAX, TMAT, Y0, Y1, type Shape } from '../terrain'
-import { allSegs, ED, EL, ER, EU, type LevelPlan, type Seg, type Zone, yOn } from './plan'
+import { allSegs, ED, EL, ER, EU, type LevelPlan, type Seg, STYLE, type Zone, yOn } from './plan'
 
 /** 地形特徵影響多遠（跟 terrain.ts 的 REACH 一樣：距離記到 DMAX 為止） */
 const REACH = DMAX + 2
@@ -115,6 +117,8 @@ function smin(a: number, b: number, k: number): number {
 
 export class CaveShape implements Shape {
   mat = 0
+  /** 這一點到岩石至少多遠：在核心裡面的話是到核心邊緣的距離（核心一定是水） */
+  clear = 0
   lo = Y0
   hi = Y1
   /** 每一段（路線 + 支線）的「看得到的洞穴」、「核心」 */
@@ -136,6 +140,11 @@ export class CaveShape implements Shape {
   private rd = new Float64Array(64)
   /** 這一欄碰得到的冰層（Zone.ice > 0） */
   private nice: Zone[] = []
+  /** 這一欄碰得到的岩壁樣子（Zone.style）、在這一欄左右的權重 */
+  private nsty: Zone[] = []
+  private nstyW: number[] = []
+  /** 魚群用：每一欄有哪幾段路線、支線（隨便挑一段，魚會在每一層出現） */
+  private readonly flat: Seg[]
 
   constructor(readonly plan: LevelPlan) {
     for (const s of allSegs(plan)) {
@@ -148,6 +157,7 @@ export class CaveShape implements Shape {
       this.rough.push(r.rough)
     }
     this.rd = new Float64Array(Math.max(1, plan.rooms.length))
+    this.flat = allSegs(plan).filter((s) => s.ax !== s.bx)
   }
 
   column(x: number): boolean {
@@ -190,11 +200,18 @@ export class CaveShape implements Shape {
     this.nb.length = 0
     for (const f of this.plan.blobs) if (Math.abs(x - f.x) < Math.max(f.rx, f.ry) + REACH) this.nb.push(f)
     this.nvol.length = 0
-    for (const f of this.plan.volcanoes) if (x > f.x - f.halfL - REACH && x < f.x + f.halfR + REACH) this.nvol.push(f)
+    for (const f of this.plan.volcanoes) if (Math.abs(x - f.x) < Math.max(f.halfL, f.halfR) + 2 + REACH) this.nvol.push(f)
     this.nvent.length = 0
-    for (const f of this.plan.vents) if (f.dir > 0 && Math.abs(x - f.x) < f.w + REACH) this.nvent.push(f)
+    for (const f of this.plan.vents) if (f.dir > 0 && Math.abs(x - f.x) < 1.25 * f.w + REACH) this.nvent.push(f)
     this.nice.length = 0
     for (const z of this.plan.zones) if (z.ice > 0 && x >= z.x0 - 6 && x <= z.x1 + 6) this.nice.push(z)
+    this.nsty.length = 0
+    this.nstyW.length = 0
+    for (const z of this.plan.zones) {
+      if (!z.style || x < z.x0 - 15 || x > z.x1 + 15) continue
+      this.nsty.push(z)
+      this.nstyW.push(smoothstep(z.x0 - 15, z.x0 + 15, x) * smoothstep(z.x1 + 15, z.x1 - 15, x))
+    }
     return false
   }
 
@@ -227,9 +244,34 @@ export class CaveShape implements Shape {
     const aw = Math.abs(F)
     const RB = ROUGH + 1.5 * big
     if (aw < RB) {
-      F += smoothstep(RB, RB - 8 - big, aw) *
-        (2.6 * fbm2(x / 26, y / 26, 2, seed + 71) + 2.8 * fbm2(x / 14, y / 14, 3, seed + 21) + 1.0 * fbm2(x / 4.5, y / 4.5, 2, seed + 33) +
-          big * fbm2(x / 70, y / 55, 2, seed + 83))
+      // 岩壁的樣子：每一種取最大的權重（邊上 15 公尺、上下 10 公尺慢慢變）
+      let wv = 0
+      let wi = 0
+      let wsl = 0
+      let wc = 0
+      for (let k = 0; k < this.nsty.length; k++) {
+        const z = this.nsty[k]
+        const w = this.nstyW[k] * smoothstep(z.y0 - 10, z.y0 + 10, y) * smoothstep(z.y1 + 10, z.y1 - 10, y)
+        if (w <= 0) continue
+        if (z.style === STYLE.VOLCANIC) wv = Math.max(wv, w)
+        else if (z.style === STYLE.ICE) wi = Math.max(wi, w)
+        else if (z.style === STYLE.SILT) wsl = Math.max(wsl, w)
+        else if (z.style === STYLE.CRUST) wc = Math.max(wc, w)
+      }
+      let g = 2.6 * fbm2(x / 26, y / 26, 2, seed + 71) + 2.8 * fbm2(x / 14, y / 14, 3, seed + 21) +
+        (1.0 - 0.75 * wi) * fbm2(x / 4.5, y / 4.5, 2, seed + 33) + big * fbm2(x / 70, y / 55, 2, seed + 83)
+      // 濁水：大大軟軟的泥沙鼓起來（小的坑洞被泥蓋住）
+      if (wsl > 0) g += wsl * 3 * fbm2(x / 38, y / 16, 2, seed + 93)
+      F += smoothstep(RB, RB - 8 - big, aw) * g
+      // 細的紋路只加在岩壁表面附近（已經加上大的起伏以後，離岩壁 5 公尺以內）：加在水的中間的話，
+      // 「距離 = 密度 / 斜率」的斜率被雜訊放大，水裡會算出一道看不見的牆
+      const near = wv + wc > 0 ? smoothstep(5, 1.5, Math.abs(F)) : 0
+      if (near > 0) {
+        // 火山：尖尖的脊（雜訊取絕對值翻過來）
+        if (wv > 0) F += near * wv * 2.2 * (0.3 - Math.abs(fbm2(x / 9, y / 7, 2, seed + 91)))
+        // 地熱：一顆一顆的硬殼
+        if (wc > 0) F += near * wc * 0.8 * fbm2(x / 2.6, y / 2.6, 2, seed + 97)
+      }
     }
     let mat: number = TMAT.ROCK
     for (const z of this.nice) if (y > z.top - 2 && y > z.y0 && y < z.y1 + 30) mat = TMAT.ICE
@@ -275,7 +317,12 @@ export class CaveShape implements Shape {
       // 換算成距離：兩邊都用比較陡的那邊的坡度（左右不一樣的話山頂那一欄的密度會跳，算出一道看不見的薄牆）
       const kn = v.h / Math.min(v.halfL, v.halfR)
       let g = (top - y) * 0.85 / Math.sqrt(1 + kn * kn * 0.5)
-      if (y < v.floor - 8) g = Math.min(g, REACH)
+      // 山腳下面只算 4 公尺（底是平的；再下面本來就是盆地底下的岩石）：斜坡往下延伸會越來越寬，
+      // 一路算下去的話會填到旁邊的豎井、下面那一層的洞穴
+      g = Math.min(g, y - (v.floor - 4))
+      // 離山腳越遠一定越小：column() 只在山腳外 REACH 公尺以內算火山，那裡一定要已經比 -REACH 小，
+      // 不然很緩的山坡在那一欄突然算進來，密度會跳（一道看不見的牆）
+      g = Math.min(g, Math.max(v.halfL, v.halfR) + 2 - Math.abs(dx))
       if (g > F) {
         F = g
         mat = TMAT.ROCK
@@ -286,6 +333,8 @@ export class CaveShape implements Shape {
       const t = clamp((y - v.floor + 5) / (v.y - v.floor + 5), 0, 1)
       let g = v.w * (1.25 - 0.5 * t) - Math.abs(x - v.x)
       if (y > v.y) g = Math.min(g, v.y - y)
+      // 插進地板 6 公尺就好（下面可能還有一層洞穴）
+      g = Math.min(g, y - (v.floor - 6))
       if (g > F) {
         F = g
         mat = TMAT.ROCK
@@ -302,12 +351,20 @@ export class CaveShape implements Shape {
     const hk = Math.max(k - Math.abs(F - C), 0) / k
     F = Math.min(F, C) - hk * hk * k * 0.25
     this.mat = mat
+    this.clear = C < 0 ? -C : 0
     return F
   }
 
-  /** 路線在 x 的那一段（沒有就 null；豎井的話是第一個碰到的） */
+  /**
+   * 路線（或支線）在 x 的一段：好幾層都有的話照 x 所在的那 70 公尺（魚群一群一格）用雜湊挑一層，
+   * 魚才會出現在每一層，不是只在最先蓋的那一條（沒有就 null）
+   */
   private segAt(x: number): Seg | null {
-    for (const s of this.plan.segs) if (x >= Math.min(s.ax, s.bx) && x <= Math.max(s.ax, s.bx)) return s
+    let n = 0
+    for (const s of this.flat) if (x >= Math.min(s.ax, s.bx) && x <= Math.max(s.ax, s.bx)) n++
+    if (n === 0) return null
+    let k = Math.floor(hash1(Math.floor(x / 70), this.plan.seed + 7) * n)
+    for (const s of this.flat) if (x >= Math.min(s.ax, s.bx) && x <= Math.max(s.ax, s.bx) && k-- === 0) return s
     return null
   }
 

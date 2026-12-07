@@ -8,13 +8,14 @@ import { planLevel } from '../src/core/level/plan'
 import { hash1 } from '../src/core/noise'
 import { World } from '../src/core/world'
 
-/** 關卡的世界，岩壁拿掉（只看鏡頭怎麼跟） */
+/** 關卡的世界，岩壁拿掉（只看鏡頭怎麼跟）；船頭朝右（關卡一開始朝哪邊照路線，不一定） */
 const open = (vw = 101, vh = 63): World => {
   const w = new World(1, 0, planLevel(1))
   w.terrain.sdf = () => 100
   w.autoPing = false
   w.viewW = vw
   w.viewH = vh
+  w.teleport(w.sub.x, w.sub.y, 1)
   return w
 }
 
@@ -57,16 +58,18 @@ function tapper(seed: number): (w: World) => void {
 const goal = { x: 0, y: 0 }
 /** 鏡頭離「潛水艇該在的固定位置」多遠（公尺） */
 const offAnchor = (w: World): number => {
-  Camera.anchor(w.sub.x, w.sub.y, w.viewW, w.viewH, goal)
+  Camera.anchor(w.sub.x, w.sub.y, w.viewW, w.viewH, goal, w.sub.k)
   return Math.hypot(w.cam.x - goal.x, w.cam.y - goal.y)
 }
 
-/** 整艘潛水艇（船尾 -19.6、船頭 16.4、龍骨 -4.6、桅杆頂 12.4，俯仰再上下 3 公尺）在畫面裡 */
+/** 整艘潛水艇（船尾 -19.6、船頭 16.4、龍骨 -4.6、桅杆頂 12.4，俯仰再上下 3 公尺；朝左、轉身照 k 翻過來）在畫面裡 */
 const inView = (w: World): boolean => {
   const s = w.sub
   const hw = w.viewW / 2
   const hh = w.viewH / 2
-  return s.x - 19.6 >= w.cam.x - hw && s.x + 16.4 <= w.cam.x + hw && s.y - 7.6 >= w.cam.y - hh && s.y + 15.4 <= w.cam.y + hh
+  const l = s.x + Math.min(-19.6 * s.k, 16.4 * s.k)
+  const r = s.x + Math.max(-19.6 * s.k, 16.4 * s.k)
+  return l >= w.cam.x - hw && r <= w.cam.x + hw && s.y - 7.6 >= w.cam.y - hh && s.y + 15.4 <= w.cam.y + hh
 }
 
 /** 跑到第 secs 秒，回傳最遠、平均離固定位置多遠，跑出畫面幾步 */
@@ -89,7 +92,7 @@ function track(w: World, secs: number, drive: (w: World) => void, dt = 1 / 60): 
 }
 
 describe('鏡頭：潛水艇固定在畫面中間附近', () => {
-  it('船身的中間在畫面中間（左右稍微往前一點，因為船頭朝右）', () => {
+  it('船身的中間在畫面中間（左右稍微往船頭那邊一點）', () => {
     const w = open()
     w.step(1 / 60)
     const sx = (w.sub.x + MID_U - w.cam.x) / w.viewW + 0.5
@@ -100,8 +103,27 @@ describe('鏡頭：潛水艇固定在畫面中間附近', () => {
 
   it('全速往前、全速倒車、再全速往前快速切換（上下也是）：潛水艇在畫面上的位置幾乎不動（10 公分以內）', () => {
     for (const period of [0.6, 1.5, 3]) {
-      const r = track(open(), 60, flip(period))
+      const w = open()
+      // 只看倒車（按著反方向久了會轉身，見下一個）
+      w.input.face = 1
+      const r = track(w, 60, flip(period))
       expect(r.max, `每 ${period} 秒換方向`).toBeLessThan(0.1)
+      expect(r.out).toBe(0)
+    }
+  })
+
+  it('一直轉身（按著反方向久了會轉過去）：潛水艇平順地滑到畫面的另一邊（離該在的位置最多 0.3 公尺），整艘一直在畫面裡', () => {
+    for (const [vw, vh] of [[101, 63], [44, 176]]) {
+      let turns = 0
+      let face = 1
+      const drive = flip(1.5)
+      const r = track(open(vw, vh), 60, (w) => {
+        drive(w)
+        if (w.sub.face !== face) turns++
+        face = w.sub.face
+      })
+      expect(turns, `${vw} × ${vh}`).toBeGreaterThanOrEqual(8)
+      expect(r.max, `${vw} × ${vh}`).toBeLessThan(0.3)
       expect(r.out).toBe(0)
     }
   })
@@ -178,7 +200,7 @@ describe('鏡頭：潛水艇固定在畫面中間附近', () => {
     let max = 0
     while (w.t < 10) {
       w.step(1 / 60)
-      Camera.anchor(w.sub.x, w.sub.y, w.viewW, w.viewH, goal)
+      Camera.anchor(w.sub.x, w.sub.y, w.viewW, w.viewH, goal, w.sub.k)
       const e = w.cam.x - goal.x
       max = Math.max(max, Math.abs(e))
       const g = Math.abs(e) < 0.001 ? 0 : Math.sign(e)
@@ -210,7 +232,9 @@ describe('鏡頭：潛水艇固定在畫面中間附近', () => {
   })
 
   it('畫面很窄（手機直拿，44 公尺寬）：全速前後切換，整艘潛水艇也一直在畫面裡', () => {
-    const r = track(open(44, 176), 40, flip(1))
+    const w = open(44, 176)
+    w.input.face = 1
+    const r = track(w, 40, flip(1))
     expect(r.out).toBe(0)
     expect(r.max).toBeLessThan(0.1)
   })

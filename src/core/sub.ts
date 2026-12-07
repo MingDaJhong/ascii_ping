@@ -2,7 +2,8 @@
  * 潛水艇（側面，船頭朝右）。不是畫好的 ASCII 圖，而是一個用形狀組出來的模型：每個取樣點問「這裡是潛水艇的哪裡、多亮」，
  * 再跟畫面其他東西一起挑字。所以密度、畫質調高，潛水艇也跟著變細（鉚釘、焊縫、窗框在密的時候才看得到）。
  *
- * 局部座標：u 沿著船身往船頭（右）、v 往上，單位公尺，原點在船身軸線的中間。
+ * 局部座標：u 沿著船身往船頭、v 往上，單位公尺，原點在船身軸線的中間。船頭朝右的時候 u 就是世界的右；
+ * 會轉身（SubPose.k：1 朝右、-1 朝左，轉身的時候在中間，側面看是船身變短再反過來），世界座標 = 轉俯仰角(k × u, v)。
  *
  * - 船身：旋轉體（截面是圓），船頭是鈍的橢圓、中段是圓柱、船尾收成錐形接到螺旋槳。
  *   打光照旋轉體的法向量算：上面亮、下面暗，邊緣有一圈輪廓光（暗的海裡才看得出外形），頂上一條金屬的高光
@@ -26,8 +27,10 @@ const STERN0 = -7
 export interface SubPose {
   x: number
   y: number
-  /** 俯仰角（弧度，正的是船頭往上） */
+  /** 俯仰角（弧度，逆時針；朝右的時候正的是船頭往上，朝左的時候負的是船頭往上） */
   pitch: number
+  /** 船身左右的比例：1 朝右、-1 朝左，轉身的時候從一邊慢慢變到另一邊 */
+  k: number
   /** 螺旋槳轉到哪裡（弧度）、轉多快（弧度／秒） */
   prop: number
   propSpeed: number
@@ -94,18 +97,27 @@ export const HIT = { v: 0, m: 0 }
 export function toWorld(p: SubPose, u: number, v: number, out: { x: number; y: number }): void {
   const c = Math.cos(p.pitch)
   const s = Math.sin(p.pitch)
-  out.x = p.x + u * c - v * s
-  out.y = p.y + u * s + v * c
+  const ku = p.k * u
+  out.x = p.x + ku * c - v * s
+  out.y = p.y + ku * s + v * c
+}
+
+/**
+ * 世界座標 → 局部的 u 要除的比例：k 本身，但轉身轉到一半（|k| 很小）的時候不要除到 0
+ * （船身最窄也有原本的 6%：正面、背面看的樣子）
+ */
+export function kDiv(k: number): number {
+  return k < 0 ? Math.min(k, -0.06) : Math.max(k, 0.06)
 }
 
 /** 潛水艇在世界座標裡的範圍（畫的時候只看這個框裡的取樣點） */
 export function subBounds(p: SubPose): [number, number, number, number] {
   const c = Math.abs(Math.cos(p.pitch))
   const s = Math.abs(Math.sin(p.pitch))
-  // 局部的框：u -19.6～16.4，v -4.6～12.4（中心 u -1.6、v 3.9，半寬 18、半高 8.5）
-  const cu = -1.6
+  // 局部的框：u -19.6～16.4，v -4.6～12.4（中心 u -1.6、v 3.9，半寬 18、半高 8.5）；左右照 k 縮放、翻過來
+  const cu = -1.6 * p.k
   const cv = 3.9
-  const hu = 18
+  const hu = 18 * Math.max(Math.abs(p.k), 0.06)
   const hv = 8.5
   const cx = p.x + cu * Math.cos(p.pitch) - cv * Math.sin(p.pitch)
   const cy = p.y + cu * Math.sin(p.pitch) + cv * Math.cos(p.pitch)
@@ -121,7 +133,7 @@ let building = false
 export const LIVE = new Uint8Array(64)
 for (const m of [MAT.PORT, MAT.LAMP, MAT.NAV_R, MAT.NAV_G, MAT.STROBE, MAT.GLASS]) LIVE[m] = 1
 export const NOTHING = 255
-const STILL: SubPose = { x: 0, y: 0, pitch: 0, prop: 0, propSpeed: 0, t: 0, light: true, pingAge: Infinity }
+const STILL: SubPose = { x: 0, y: 0, pitch: 0, k: 1, prop: 0, propSpeed: 0, t: 0, light: true, pingAge: Infinity }
 // 表的範圍（局部座標；船尾後面的螺旋槳會轉，不放進表裡）
 export const TU0 = U_STERN + 0.05
 const TU1 = 16.4
@@ -235,8 +247,9 @@ export const PITCH_MAX = 0.155
 export const BOB_MAX = 0.23
 
 /**
- * 碰撞圓在所有俯仰角、上下浮動之下蓋到的範圍（相對潛水艇的原點，世界座標的方向）：[左, 右, 下, 上]。
- * 關卡的通道照這個挖（level/plan.ts）：潛水艇的原點沿著路線走，整個框都在水裡，所以一定過得去
+ * 碰撞圓在所有俯仰角、上下浮動、朝左朝右之下蓋到的範圍（相對潛水艇的原點，世界座標的方向）：[左, 右, 下, 上]。
+ * 關卡的通道照這個挖（level/plan.ts）：潛水艇的原點沿著路線走，整個框都在水裡，所以一定過得去；
+ * 潛水艇會轉身，所以左右一樣寬（船尾比船頭長的那一邊）。轉身的時候船身變短，只會更小
  */
 export function hitEnvelope(): [number, number, number, number] {
   let x0 = Infinity
@@ -247,13 +260,15 @@ export function hitEnvelope(): [number, number, number, number] {
     const a = -PITCH_MAX + (2 * PITCH_MAX * k) / 16
     const c = Math.cos(a)
     const s = Math.sin(a)
-    for (const [u, v, r] of HITBOX) {
-      const x = u * c - v * s
-      const y = u * s + v * c
-      x0 = Math.min(x0, x - r)
-      x1 = Math.max(x1, x + r)
-      y0 = Math.min(y0, y - r - BOB_MAX)
-      y1 = Math.max(y1, y + r + BOB_MAX)
+    for (const [u0, v, r] of HITBOX) {
+      for (const u of [u0, -u0]) {
+        const x = u * c - v * s
+        const y = u * s + v * c
+        x0 = Math.min(x0, x - r)
+        x1 = Math.max(x1, x + r)
+        y0 = Math.min(y0, y - r - BOB_MAX)
+        y1 = Math.max(y1, y + r + BOB_MAX)
+      }
     }
   }
   return [x0, x1, y0, y1]

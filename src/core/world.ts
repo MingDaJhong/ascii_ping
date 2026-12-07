@@ -34,15 +34,19 @@ export interface Sub {
   pitch: number
   prop: number
   propSpeed: number
-  /** 油門（-1～1，正的往船頭） */
+  /** 油門（-1～1，正的往右：跟方向鍵一樣，不管船頭朝哪邊） */
   throttle: number
   light: boolean
+  /** 船頭朝哪邊（1 右、-1 左；轉身的時候已經是要轉過去的那一邊） */
+  face: number
+  /** 畫面、碰撞用的船身左右比例（SubPose.k）：轉身的時候從一邊慢慢變到另一邊 */
+  k: number
 }
 
 /**
  * 推進器：加速度 = 油門 × THRUST − 水的阻力（DRAG1 × 速度 + DRAG2 × 速度²）。
- * 全速大約 6.9 m/s（13 節多），自動駕駛巡航（油門 CRUISE）大約 4.6 m/s（9 節）。
- * 最高速度一樣的話，推力、阻力都大一點，速度就比較快跟上油門（全速附近不到 1 秒）：手感才不會黏黏的
+ * 全速大約 13 m/s，自動駕駛巡航（油門 CRUISE）大約 9 m/s。
+ * 最高速度一樣的話，推力、阻力都大一點，速度就比較快跟上油門：手感才不會黏黏的
  */
 const THRUST = 16
 const DRAG1 = 0.45
@@ -51,7 +55,7 @@ const DRAG2 = 0.06
 const CRUISE = 0.55
 /** 油門多快跟上操作（每秒）：太慢的話，按下去要等一下才開始加速 */
 const THROTTLE_RATE = 6
-/** 壓艙水（升降）：按著最快 LIFT / VDRAG（約 2.2 m/s），不到 1 秒就追上 */
+/** 壓艙水（升降）：按著最快 LIFT / VDRAG（約 7 m/s），不到 1 秒就追上 */
 const LIFT = 8.6
 const VDRAG = 1.2
 /**
@@ -65,6 +69,14 @@ const BRAKE_Y = 1.6
  * 船尾被後面比較高的地板刮到（16 個種子各開 1800 公尺試過：14 公尺都不會碰到岩壁，22 公尺會）
  */
 const SIGHT = 14
+/**
+ * 轉身：按著反方向超過 TURN_HOLD 秒（而且往船頭的速度比 TURN_V 慢：開很快的時候先煞車）就轉過去，轉 TURN_T 秒。
+ * 短短按一下反方向還是倒車（對準、震冰：全速前後切換不會轉身）。轉身的時候船身變短再反過來（側面看就是這樣），
+ * 碰撞框跟著變（只會比朝左、朝右的時候小）
+ */
+export const TURN_HOLD = 0.45
+export const TURN_V = 2.5
+export const TURN_T = 1.3
 /** 船身加指揮塔、桅杆的上下中間（局部座標 v；龍骨 -4.6，桅杆頂 12.4） */
 const BODY_MID = 3.9
 /**
@@ -78,6 +90,20 @@ const MELT = 0.5
 const THAW = 0.035
 /** 碰撞最多陷進去多少（公尺） */
 const MAX_PEN = 0.2
+/**
+ * 卡死的保險：按著方向鍵、碰著岩壁、WEDGE_T 秒都沒移動超過 WEDGE_D 公尺，而且往哪個方向動一點都只會陷得更深
+ * （真的動不了，不是單純頂著牆），就搬到附近（3 公尺內）最空的地方
+ */
+const WEDGE_T = 1.2
+const WEDGE_D = 0.5
+const WEDGE_R = [0.75, 1.5, 3]
+/** depenetrate 找位置：16 個方向、搬「多陷的那一段」的幾倍遠 */
+const DEPEN_STEP = [1, 2, 4]
+const DEPEN_DIR = new Float64Array(32)
+for (let a = 0; a < 16; a++) {
+  DEPEN_DIR[2 * a] = Math.cos((a / 16) * Math.PI * 2)
+  DEPEN_DIR[2 * a + 1] = Math.sin((a / 16) * Math.PI * 2)
+}
 /** 引擎熄火的時候推力剩多少 */
 export const STALL_K = 0.3
 /** 全速前後切換一次震掉多少冰、隔幾秒才能再震 */
@@ -108,13 +134,20 @@ export class World {
   readonly fish: Fish[] = []
   fishN = 0
   /** 玩家的操作（-1～1，x 往右、y 往上）；放開超過 MANUAL_HOLD 秒就回到自動駕駛 */
-  readonly input = { x: 0, y: 0 }
+  /** 方向鍵（-1～1）；face：要船頭朝哪邊（0 = 照方向鍵自動轉身，RouteBot 直接指定，倒車的時候不會轉身） */
+  readonly input = { x: 0, y: 0, face: 0 }
   manualUntil = -Infinity
   /** 畫面看得到多寬、多高（公尺，render.ts 的 viewOf 每一格填）：鏡頭照這個決定潛水艇放在畫面的哪裡（整艘都看得到） */
   viewW = 110
   viewH = 56
   /** 剛剛有沒有撞到岩壁（畫面可以晃一下、HUD 顯示） */
   bump = 0
+  /** 卡死被搬出來幾次（測試看的） */
+  unstuck = 0
+  /** 這一步有沒有碰到岩壁；卡住多久、從哪裡開始算 */
+  private touching = false
+  private wedgeT = 0
+  private readonly wedgeAt = { x: 0, y: 0 }
   /** 關卡（自由探索是 null） */
   readonly level: Level | null
   /** 畫面晃動（公尺，加在鏡頭上；火山噴發） */
@@ -136,7 +169,14 @@ export class World {
   private bubbleAcc = 0
   private readonly tmp = { x: 0, y: 0 }
   private readonly nrm = { x: 0, y: 0 }
-  private readonly poseOut: SubPose = { x: 0, y: 0, pitch: 0, prop: 0, propSpeed: 0, t: 0, light: true, pingAge: Infinity }
+  /** 這一步碰到岩石的圓的法向量（collide 用；先配好，每一步不配置） */
+  private readonly contact = new Float64Array(HITBOX.length * 2)
+  private readonly contactPen = new Float64Array(HITBOX.length)
+  private readonly poseOut: SubPose = { x: 0, y: 0, pitch: 0, k: 1, prop: 0, propSpeed: 0, t: 0, light: true, pingAge: Infinity }
+  /** 轉身：從哪一邊轉過來、轉到哪裡了（0～1，1 = 沒在轉）、反方向按了多久 */
+  private turnFrom = 1
+  private turnP = 1
+  private holdOpp = 0
 
   constructor(seed = 1, x = 0, plan?: LevelPlan) {
     this.level = plan ? new Level(plan) : null
@@ -144,14 +184,18 @@ export class World {
     if (this.level) {
       this.terrain = new Terrain(seed, this.level.shape)
       const st = this.level.plan.start
-      this.sub = { x: st.x, y: st.y, vx: 0, vy: 0, pitch: 0, prop: 0, propSpeed: 1.2, throttle: 0, light: true }
+      // 船頭朝路線一開始往的那一邊
+      const r = this.level.plan.route
+      const face = r.length > 1 && r[1].x < r[0].x - 1 ? -1 : 1
+      this.sub = { x: st.x, y: st.y, vx: 0, vy: 0, pitch: 0, prop: 0, propSpeed: 1.2, throttle: 0, light: true, face, k: face }
+      this.turnFrom = face
       // 關卡沒有自動駕駛：放開就停在原地
       this.manualUntil = Infinity
       x = st.x
     } else {
       this.terrain = new Terrain(seed)
       const y = this.terrain.pathY(x) - BODY_MID
-      this.sub = { x, y, vx: 4.5, vy: 0, pitch: 0, prop: 0, propSpeed: 7, throttle: CRUISE, light: true }
+      this.sub = { x, y, vx: 4.5, vy: 0, pitch: 0, prop: 0, propSpeed: 7, throttle: CRUISE, light: true, face: 1, k: 1 }
     }
     this.terrain.prefetch(x - 180, x + 200, Infinity)
   }
@@ -166,6 +210,7 @@ export class World {
     p.x = s.x
     p.y = s.y + 0.16 * Math.sin(t * 0.8) + 0.06 * Math.sin(t * 1.9 + 1)
     p.pitch = s.pitch + 0.012 * Math.sin(t * 0.55)
+    p.k = s.k
     p.prop = s.prop
     p.propSpeed = s.propSpeed
     p.t = t
@@ -175,12 +220,16 @@ export class World {
   }
 
   /** 把潛水艇搬到 (x, y)、停住，鏡頭直接跳過去（除錯、pnpm frame 用） */
-  teleport(x: number, y: number): void {
+  teleport(x: number, y: number, face = this.sub.face): void {
     const s = this.sub
     s.x = x
     s.y = y
     s.vx = s.vy = 0
     s.throttle = 0
+    s.face = s.k = this.turnFrom = face < 0 ? -1 : 1
+    this.turnP = 1
+    this.holdOpp = 0
+    this.wedgeT = 0
     this.icing = 0
     this.stall = 0
     this.camera.reset()
@@ -199,9 +248,9 @@ export class World {
     return true
   }
 
-  /** 探照燈現在亮不亮：引擎熄火的時候電壓不穩，一閃一閃 */
+  /** 探照燈現在亮不亮：引擎熄火的時候電壓不穩，一閃一閃；轉身轉到一半（燈朝著鏡頭或背對鏡頭）看不到光錐 */
   get lamp(): boolean {
-    if (!this.sub.light) return false
+    if (!this.sub.light || Math.abs(this.sub.k) < 0.35) return false
     return this.stall <= 0 || hash1(Math.floor(this.t * 11), 977) > 0.45
   }
 
@@ -236,6 +285,7 @@ export class World {
       if (lift === 0) brakeY = BRAKE_Y
     }
     s.throttle += (throttle - s.throttle) * Math.min(1, dt * THROTTLE_RATE)
+    this.steer(dt)
     const H = this.haz
     if (this.level) this.environment(dt)
     // 阻力照相對水的速度算（有海流的話放開就被帶著走）
@@ -248,10 +298,12 @@ export class World {
     s.x += s.vx * dt
     s.y += s.vy * dt
     this.collide(dt)
-    const pitch = Math.max(-0.14, Math.min(0.14, s.vy * 0.06))
+    this.unwedge(dt)
+    // 往上的時候船頭抬起來（朝左的話船頭在左邊：逆時針的俯仰角是負的；轉身轉到一半是平的）
+    const pitch = s.k * Math.max(-0.14, Math.min(0.14, s.vy * 0.06))
     s.pitch += (pitch - s.pitch) * Math.min(1, dt * 1.2)
-    // 結冰、熄火的時候螺旋槳轉得慢（看得出來）
-    const spin = (1.2 + 11 * s.throttle) * (1 - 0.7 * this.icing) * (this.stall > 0 ? 0.35 : 1)
+    // 結冰、熄火的時候螺旋槳轉得慢（看得出來）；油門是往右的，朝左的時候往右 = 倒轉
+    const spin = (1.2 + 11 * s.throttle * s.face) * (1 - 0.7 * this.icing) * (this.stall > 0 ? 0.35 : 1)
     s.propSpeed += (spin - s.propSpeed) * Math.min(1, dt * 3)
     s.prop += s.propSpeed * dt
 
@@ -310,6 +362,38 @@ export class World {
   }
 
   /**
+   * 轉身：要朝哪邊（自由探索的自動駕駛往右；RouteBot 直接指定；玩家按著反方向一陣子就轉），轉的時候 k 從一邊慢慢變到另一邊
+   */
+  private steer(dt: number): void {
+    const s = this.sub
+    const input = this.input
+    let want = 0
+    if (this.autopilot) want = 1
+    else if (input.face !== 0) want = Math.sign(input.face)
+    else {
+      if (input.x * s.face < -0.5 && s.vx * s.face < TURN_V) this.holdOpp += dt
+      else this.holdOpp = 0
+      if (this.holdOpp > TURN_HOLD) want = -s.face
+    }
+    if (want !== 0 && want !== s.face && this.turnP >= 1) {
+      this.turnFrom = s.face
+      s.face = want
+      this.turnP = 0
+      this.holdOpp = 0
+    }
+    if (this.turnP < 1) {
+      this.turnP = Math.min(1, this.turnP + dt / TURN_T)
+      const e = this.turnP * this.turnP * (3 - 2 * this.turnP)
+      s.k = this.turnFrom * Math.cos(Math.PI * e)
+    } else s.k = s.face
+  }
+
+  /** 是不是正在轉身 */
+  get turning(): boolean {
+    return this.turnP < 1
+  }
+
+  /**
    * 關卡的環境（level/env.ts 的 hazardAt）：外力、海流、阻力寫在 this.haz；
    * 螺旋槳結冰、化冰；被衝擊波打到的話引擎熄火
    */
@@ -364,45 +448,144 @@ export class World {
   private collide(dt: number): void {
     const s = this.sub
     const pose = this.pose()
+    const cn = this.contact
+    const cp = this.contactPen
     let px = 0
     let py = 0
-    let nx = 0
-    let ny = 0
-    let hit = false
+    let n = 0
     let deep = 0
     for (const [u, v, r] of HITBOX) {
       toWorld(pose, u, v, this.tmp)
       const d = this.terrain.sdf(this.tmp.x, this.tmp.y)
       const pen = r - d
       if (pen <= 0) continue
-      deep = Math.max(deep, pen)
       this.terrain.normal(this.tmp.x, this.tmp.y, this.nrm)
       px += this.nrm.x * pen
       py += this.nrm.y * pen
-      nx += this.nrm.x
-      ny += this.nrm.y
-      hit = true
+      cn[2 * n] = this.nrm.x
+      cn[2 * n + 1] = this.nrm.y
+      cp[n] = pen
+      n++
+      deep = Math.max(deep, pen)
     }
-    if (!hit) {
+    this.touching = n > 0
+    if (n === 0) {
       this.bump = Math.max(0, this.bump - dt * 2)
       return
     }
-    s.x += px * 0.5
-    s.y += py * 0.5
-    const n = Math.hypot(nx, ny) || 1
-    nx /= n
-    ny /= n
-    // 被很大的力（熱泉、衝擊波）壓在岩壁上：陷進去超過 MAX_PEN 的部分直接推出來（平常輕輕碰到還是軟軟的）
-    if (deep > MAX_PEN) {
-      s.x += nx * (deep - MAX_PEN)
-      s.y += ny * (deep - MAX_PEN)
+    // 推出來：方向是每個碰到的圓「陷多深 × 法向量」加起來，距離是順著這個方向陷最深的那個的一半（軟軟的，輕輕碰到不會彈）。
+    // 不能把每個圓的推力直接加起來：整排圓貼著地板的時候會推好幾倍遠，彈開又撞回來；夾在窄縫裡上下來回彈
+    const pl = Math.hypot(px, py)
+    if (pl > 1e-9) {
+      const dx = px / pl
+      const dy = py / pl
+      let a = 0
+      for (let k = 0; k < n; k++) a = Math.max(a, cp[k] * (cn[2 * k] * dx + cn[2 * k + 1] * dy))
+      s.x += dx * a * 0.5
+      s.y += dy * a * 0.5
     }
-    const vn = s.vx * nx + s.vy * ny
-    if (vn < 0) {
-      s.vx -= nx * vn * 1.15
-      s.vy -= ny * vn * 1.15
-      this.bump = Math.min(1, this.bump + Math.min(1, -vn * 0.5))
+    // 陷得很深（被熱泉、衝擊波壓在岩壁上，或擠進比船還窄的縫、兩面的牆從上下夾住）：
+    // 不能照「法向量的平均」推——夾住的時候上下的法向量互相抵銷，平均出來的方向是亂的，每一步往亂的方向推、
+    // 速度也往亂的方向擋，船就卡死在那裡。改成在附近找一個陷得最淺的位置搬過去
+    if (deep > MAX_PEN) this.depenetrate()
+    // 速度：每個碰到的地方各自擋掉往牆裡的那一部分（夾在兩面牆中間的時候，沿著縫的速度留著，退得出來）
+    let hitV = 0
+    for (let k = 0; k < n; k++) {
+      const nx = cn[2 * k]
+      const ny = cn[2 * k + 1]
+      const vn = s.vx * nx + s.vy * ny
+      if (vn < 0) {
+        s.vx -= nx * vn * 1.15
+        s.vy -= ny * vn * 1.15
+        hitV = Math.max(hitV, -vn)
+      }
     }
+    if (hitV > 0) this.bump = Math.min(1, this.bump + Math.min(1, hitV * 0.5))
+  }
+
+  /** 潛水艇原點在 (x, y)（俯仰、左右照現在的）的時候，碰撞框最多陷進岩石多深（負的 = 離岩石還有多遠） */
+  private penAt(x: number, y: number): number {
+    const p = this.pose()
+    const c = Math.cos(p.pitch)
+    const sn = Math.sin(p.pitch)
+    const dy = p.y - this.sub.y
+    let m = -Infinity
+    for (const [u0, v, r] of HITBOX) {
+      const u = p.k * u0
+      const pen = r - this.terrain.sdf(x + u * c - v * sn, y + dy + u * sn + v * c)
+      if (pen > m) m = pen
+    }
+    return m
+  }
+
+  /** 卡死的保險（見 WEDGE_T） */
+  private unwedge(dt: number): void {
+    const s = this.sub
+    const a = this.wedgeAt
+    const held = this.input.x !== 0 || this.input.y !== 0
+    if (this.autopilot || !held || !this.touching || Math.hypot(s.x - a.x, s.y - a.y) > WEDGE_D) {
+      this.wedgeT = 0
+      a.x = s.x
+      a.y = s.y
+      return
+    }
+    this.wedgeT += dt
+    if (this.wedgeT < WEDGE_T) return
+    this.wedgeT = 0
+    // 往哪邊動一點會比較鬆（或一樣）：只是頂著牆，不用管
+    const cur = Math.max(this.penAt(s.x, s.y), MAX_PEN) + 0.02
+    for (let k = 0; k < 16; k++) {
+      if (this.penAt(s.x + 0.5 * DEPEN_DIR[2 * k], s.y + 0.5 * DEPEN_DIR[2 * k + 1]) <= cur) return
+    }
+    // 找比現在鬆一點以上的地方（都沒有的話不動）
+    let best = this.penAt(s.x, s.y) - 0.05
+    let bx = s.x
+    let by = s.y
+    for (const r of WEDGE_R) {
+      for (let k = 0; k < 16; k++) {
+        const x = s.x + r * DEPEN_DIR[2 * k]
+        const y = s.y + r * DEPEN_DIR[2 * k + 1]
+        const p = this.penAt(x, y)
+        if (p < best) {
+          best = p
+          bx = x
+          by = y
+        }
+      }
+    }
+    if (bx === s.x && by === s.y) return
+    s.x = bx
+    s.y = by
+    s.vx = s.vy = 0
+    this.unstuck++
+  }
+
+  /**
+   * 陷得太深：在附近（16 個方向 × 幾種距離）找一個陷得最淺的位置，搬過去（只搬到陷 MAX_PEN 為止那麼遠就好，
+   * 找不到更好的就不動）。很少發生（平常輕輕碰到不會到這裡），所以多算幾次 sdf 沒關係
+   */
+  private depenetrate(): void {
+    const s = this.sub
+    let best = this.penAt(s.x, s.y)
+    if (best <= MAX_PEN) return
+    let bx = s.x
+    let by = s.y
+    for (const k of DEPEN_STEP) {
+      const r = Math.min(4, (best - MAX_PEN + 0.05) * k)
+      for (let a = 0; a < 16; a++) {
+        const x = s.x + r * DEPEN_DIR[2 * a]
+        const y = s.y + r * DEPEN_DIR[2 * a + 1]
+        const p = this.penAt(x, y)
+        if (p < best - 1e-3) {
+          best = p
+          bx = x
+          by = y
+        }
+      }
+      if (best <= MAX_PEN) break
+    }
+    s.x = bx
+    s.y = by
   }
 
   /**

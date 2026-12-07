@@ -21,7 +21,7 @@ const world = Number.isNaN(lv) ? new World(Number(process.env.SEED ?? 1), 0) : n
 if (world.level && process.env.AT) {
   const p = { x: 0, y: 0 }
   world.level.pointAt(Number(process.env.AT), p)
-  world.teleport(p.x, p.y)
+  world.teleport(p.x, p.y, world.level.faceAt(Number(process.env.AT)))
 }
 const r = new Renderer()
 r.render(world, W, H, dens)

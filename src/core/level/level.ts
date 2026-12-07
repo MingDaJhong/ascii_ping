@@ -80,6 +80,23 @@ export class Level {
     out.y = a.y + (b.y - a.y) * t
   }
 
+  /**
+   * 路線在 s 公尺的地方往哪邊走（1 右、-1 左）：看前面 30 公尺左右差多少（豎井往上、往下的時候看更前面；
+   * 都是直的就照 dflt）。放潛水艇（?at=）、RouteBot 轉身用
+   */
+  faceAt(s: number, dflt = 1): number {
+    const a = this.fa
+    const b = this.fb
+    this.pointAt(s, a)
+    for (let d = 30; d <= 120; d += 30) {
+      this.pointAt(s + d, b)
+      if (Math.abs(b.x - a.x) > 6) return b.x > a.x ? 1 : -1
+    }
+    return dflt
+  }
+  private readonly fa = { x: 0, y: 0 }
+  private readonly fb = { x: 0, y: 0 }
+
   /** 潛水艇（原點 x, y）到目的地那一圈的中心多遠 */
   goalDist(x: number, y: number): number {
     const g = this.plan.goal
@@ -142,11 +159,14 @@ export class Level {
 /**
  * 照路線開的自動駕駛（測試、?bot）：對準路線上前面一點的點，速度照距離調；轉彎（像豎井的井口）的地方先開到轉角、
  * 停好再轉，不抄近路（抄近路的話碰撞框會撞到轉角）。
+ * 只有很急的轉彎（超過 40°）、或窄的地方（豎井、窄縫）的轉彎才停；普通的彎順著開過去。
  * 跟玩家一樣看情況：前面的路上有熱泉、火山正在噴（或快要噴）、濁流經過的話，停下來等，安靜了再過去；
  * 停的地方等一下也會被噴到的話先往回退；已經被噴到了就全速往前衝（不管被推離路線多遠）。等多久記在 waited。
- * 平常離路線越遠開得越慢（先回到路線上再往前，大洞窟、海流裡不會斜斜地撞上出口旁邊的牆）；
+ * 一直等了 12 秒還沒有空檔（一整片地熱）的話，不等了，衝過去 6 秒。
+ * 離路線 2.5 公尺以上的話先開回路線上最近的那一點（往前一點），再往前（大洞窟、海流裡不會斜斜地撞上出口旁邊的牆）；
  * 卡住（2.5 秒沒前進）就往回退一點、對準路線再試。
- * 螺旋槳結冰超過 45%、旁邊沒有危險的時候，全速前進接全速倒車把冰震掉（4 秒一次）
+ * 螺旋槳結冰超過 45%、旁邊沒有危險的時候，全速前進接全速倒車把冰震掉（4 秒一次）。
+ * 船頭朝路線往的那一邊（input.face；往回退、等的時候不轉）
  */
 export class RouteBot {
   /** 走到路線的哪裡了（公尺） */
@@ -161,6 +181,9 @@ export class RouteBot {
   private bestS = 0
   private bestT = 0
   private backUntil = -Infinity
+  /** 連續等了幾秒、不等了衝到什麼時候 */
+  private waitRun = 0
+  private goUntil = -Infinity
   private shakeAt = -Infinity
   /** 震冰震了幾次 */
   shakes = 0
@@ -194,8 +217,10 @@ export class RouteBot {
     let corner = r.length - 1
     const segs = L.plan.segs
     for (let j = k; j < r.length - 1; j++) {
+      const sa = segs[j - 1]
+      const sb = segs[j]
       // 超大洞窟裡的轉彎不用停準（四周都很空）
-      if (segs[j - 1]?.kind === 'vast' && segs[j]?.kind === 'vast') continue
+      if (sa?.kind === 'vast' && sb?.kind === 'vast') continue
       const a = r[j - 1]
       const b = r[j]
       const c = r[j + 1]
@@ -203,42 +228,54 @@ export class RouteBot {
       const a2 = Math.atan2(c.y - b.y, c.x - b.x)
       let da = Math.abs(a2 - a1)
       if (da > Math.PI) da = 2 * Math.PI - da
-      if (da > 0.26) {
+      const tight = !sa || !sb || sa.kind === 'shaft' || sb.kind === 'shaft' || sa.kind === 'squeeze' || sb.kind === 'squeeze' ||
+        Math.min(sa.padY, sb.padY) < 2.6 || Math.min(sa.padX, sb.padX) < 2.5
+      if ((da > 0.26 && tight) || da > 0.7) {
         corner = j
         break
       }
     }
     const cp = r[corner]
-    if (Math.hypot(cp.x - x, cp.y - y) < 1.2 && corner < r.length - 1) this.s = Math.max(this.s, L.at(corner) + 0.05)
+    if (Math.hypot(cp.x - x, cp.y - y) < 1.6 && corner < r.length - 1) this.s = Math.max(this.s, L.at(corner) + 0.05)
     // 被噴到了：衝出去。前面有危險：停下來等（這裡等一下也會被噴到的話往回退）
     const t = w.t
     const rush = this.hot(x, y, t)
-    this.waiting = !rush && this.blocked(t)
+    // 等太久了（一整片地熱，一直沒有空檔）：不等了，衝過去
+    const go = t < this.goUntil
+    this.waiting = !rush && !go && this.blocked(t)
     const retreat = this.waiting && (this.hot(x, y, t + 1.5) || this.hot(x, y, t + 3))
-    if (this.waiting) this.waited += dt
-    // 卡住了：往回退一點再試
+    if (this.waiting) {
+      this.waited += dt
+      this.waitRun += dt
+      if (this.waitRun > 12) {
+        this.goUntil = t + 6
+        this.waitRun = 0
+      }
+    } else if (!go) this.waitRun = 0
+    // 卡住了：往回退一點再試（退完以後有 2.5 秒往前開）
     if (this.s > this.bestS + 1 || this.waiting || rush) {
       this.bestS = Math.max(this.bestS, this.s)
       this.bestT = t
     }
-    if (t - this.bestT > 2.5 && t > this.backUntil + 1) {
+    if (t - this.bestT > 2.5 && t > this.backUntil) {
       this.backUntil = t + 1.5
-      this.bestT = t
+      this.bestT = this.backUntil
     }
     const back = t < this.backUntil
-    const look = retreat ? this.s - 15 : back ? this.s - 8 : this.waiting ? this.s : Math.min(this.s + 10, L.at(corner))
-    L.pointAt(look, this.tgt)
-    // 離路線多遠（到路線上最近的點；被海流沖回去的話不是到 this.s）：遠的話往前的速度放慢（先回到路線上）；被噴到的時候不管
+    // 離路線多遠（到路線上最近的點；被海流沖回去的話不是到 this.s）：遠的話先開回路線上（最近的那一點再往前 3 公尺）
     L.pointAt(here, this.on)
     const off = Math.hypot(this.on.x - x, this.on.y - y)
-    const kOff = rush ? 1 : Math.max(0.2, Math.min(1, 1.6 - off / 3))
+    const ahead = off > 2.5 && !rush ? Math.min(here + 3, this.s + 10) : this.s + 10
+    const look = retreat ? this.s - 15 : back ? this.s - 8 : this.waiting ? this.s : Math.min(ahead, L.at(corner))
+    L.pointAt(look, this.tgt)
     const ex = this.tgt.x - x
     const ey = this.tgt.y - y
-    const flat = Math.abs(ex) > Math.abs(ey)
-    const vxDes = Math.max(-6.5, Math.min(6.5, 0.5 * ex)) * (flat ? kOff : 1)
-    const vyDes = Math.max(-3, Math.min(3, 0.6 * ey)) * (flat ? 1 : kOff)
+    // 速度照距離（越近越慢），但留一點最低速度：螺旋槳結冰推力小的時候，只照距離的話會停在差一兩公尺的地方
+    const vxDes = Math.max(-6.5, Math.min(6.5, 0.5 * ex + 0.4 * Math.sign(ex) * Math.min(1, Math.abs(ex))))
+    const vyDes = Math.max(-3, Math.min(3, 0.6 * ey + 0.5 * Math.sign(ey) * Math.min(1, Math.abs(ey))))
     w.input.x = Math.max(-1, Math.min(1, (vxDes - vx) * 0.9 + vxDes * 0.145)) || 1e-4
     w.input.y = Math.max(-1, Math.min(1, (vyDes - vy) * 1.2 + vyDes * 0.14)) || 1e-4
+    if (!back && !retreat) w.input.face = L.faceAt(this.s, w.sub.face)
     // 震冰：0.35 秒全速前進、0.45 秒全速倒車
     if (w.icing > 0.45 && !rush && !this.waiting && t > this.shakeAt + 4) {
       this.shakeAt = t

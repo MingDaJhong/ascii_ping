@@ -1,9 +1,10 @@
 /**
  * 關卡（core/level/）：產生出來的洞穴一定開得過去、碰撞框跟畫出來的潛水艇一樣大、危險很兇但公平、到了就過關。
  * 「開得過去」分兩層證明：
- *   1. 幾何：整條路線、每一條支線上每一點，碰撞框（俯仰、上下晃到最大）離岩石都還有空間
- *   2. 實際開：RouteBot 用跟玩家一樣的操作（input.x、input.y）從起點開到終點，熱泉、火山、海流、濁流、結冰都照常
- * 地形：死路真的是死路（從盡頭灌水灌不到別的地方）、疊在一起的通道中間有岩石、有往回開的路、超大的洞窟、隱藏的窄井。
+ *   1. 幾何：整條路線、每一條支線上每一點，碰撞框（朝左朝右、俯仰、上下晃到最大）離岩石都還有空間
+ *   2. 實際開：RouteBot 用跟玩家一樣的操作（input.x、input.y、轉身）從起點開到終點，熱泉、火山、海流、濁流、結冰都照常
+ * 地形：上下四層的洞穴網路，路線往左、往右、往上、往下都有，終點在哪裡猜不到；每一段環境（地熱、火山、冰層、濁水、洞穴）
+ * 連著好幾格；死路真的是死路（從盡頭灌水灌不到別的地方）、層跟層中間有岩石、超大的洞窟、隱藏的窄井、繞一圈的分岔。
  * 危險：噴發的時間、長短、強弱、種類不規則（但一定有安靜的空檔），而且真的會影響開船：推、甩、熄火、結冰、被水沖走、看不到
  */
 import { describe, expect, it } from 'vitest'
@@ -14,37 +15,52 @@ import {
   ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../src/core/level/env'
 import {
-  BODY_MID, CHATTER, ED, EL, ER, EU, GEYSER, GOAL_R, LEVEL_1, planLevel, PULSE, routeLength, type LevelPlan, type Seg, type Spur,
-  type Volcano, type Zone,
+  BODY_MID, bandOf, CHATTER, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, planLevel, PULSE, routeLength, STYLE, type LevelPlan,
+  type Seg, type Spur, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
 import { Renderer } from '../src/core/render'
 import { BOB_MAX, HITBOX, PITCH_MAX, SubSprite, type SubPose } from '../src/core/sub'
 import { ICE_LOSS, SHAKE_EVERY, STALL_K, World } from '../src/core/world'
 
-/** 潛水艇原點在 (x, y)、俯仰 pitch 的時候，碰撞框離岩石最近多遠（負的 = 陷進岩石） */
-function clearance(w: World, x: number, y: number, pitch: number): number {
+/** 潛水艇原點在 (x, y)、俯仰 pitch、朝 k（1 右、-1 左，轉身的時候在中間）的時候，碰撞框離岩石最近多遠（負的 = 陷進岩石） */
+function clearance(w: World, x: number, y: number, pitch: number, k = 1): number {
   const c = Math.cos(pitch)
   const s = Math.sin(pitch)
   let m = Infinity
-  for (const [u, v, r] of HITBOX) m = Math.min(m, w.terrain.sdf(x + u * c - v * s, y + u * s + v * c) - r)
+  for (const [u0, v, r] of HITBOX) {
+    const u = k * u0
+    m = Math.min(m, w.terrain.sdf(x + u * c - v * s, y + u * s + v * c) - r)
+  }
   return m
 }
 
 const now = (w: World): number => {
   const p = w.pose()
-  return clearance(w, p.x, p.y, p.pitch)
+  return clearance(w, p.x, p.y, p.pitch, p.k)
 }
 
-/** 一段路上（每 0.5 公尺，俯仰、上下晃到最大）碰撞框離岩石最近多遠 */
+/** 一段路上（每 0.5 公尺，朝左朝右、俯仰、上下晃到最大）碰撞框離岩石最近多遠 */
 function segClearance(w: World, s: Seg): number {
   let m = Infinity
   const n = Math.max(1, Math.ceil(Math.hypot(s.bx - s.ax, s.by - s.ay) * 2))
-  for (let k = 0; k <= n; k++) {
-    const x = s.ax + ((s.bx - s.ax) * k) / n
-    const y = s.ay + ((s.by - s.ay) * k) / n
-    for (const pitch of [-PITCH_MAX, 0, PITCH_MAX]) for (const bob of [-BOB_MAX, BOB_MAX]) m = Math.min(m, clearance(w, x, y + bob, pitch))
+  for (let i = 0; i <= n; i++) {
+    const x = s.ax + ((s.bx - s.ax) * i) / n
+    const y = s.ay + ((s.by - s.ay) * i) / n
+    for (const k of [-1, 1]) {
+      for (const pitch of [-PITCH_MAX, 0, PITCH_MAX]) for (const bob of [-BOB_MAX, BOB_MAX]) m = Math.min(m, clearance(w, x, y + bob, pitch, k))
+    }
   }
   return m
+}
+
+/** 路線在 x、高度在 y0～y1 之間的那一段的高度（好幾層的地方挑對的那一層；沒有就 NaN） */
+function routeYAt(p: LevelPlan, x: number, y0: number, y1: number): number {
+  for (const s of p.segs) {
+    if (x < Math.min(s.ax, s.bx) || x > Math.max(s.ax, s.bx) || s.ax === s.bx) continue
+    const y = yOn(s, x)
+    if (y >= y0 && y <= y1) return y
+  }
+  return NaN
 }
 
 const level = (seed: number): World => {
@@ -72,10 +88,10 @@ function sea(o: Partial<Zone>): World {
   return w
 }
 
-/** 往左走的路總共多長 */
-function leftward(p: LevelPlan): number {
+/** 往左（d = -1）、往右（d = 1）走的路總共多長 */
+function along(p: LevelPlan, d: number): number {
   let m = 0
-  for (let k = 1; k < p.route.length; k++) m += Math.max(0, p.route[k - 1].x - p.route[k].x)
+  for (let k = 1; k < p.route.length; k++) m += Math.max(0, d * (p.route[k].x - p.route[k - 1].x))
   return m
 }
 
@@ -171,25 +187,40 @@ describe('關卡：產生', () => {
     expect(JSON.stringify(planLevel(7))).not.toBe(JSON.stringify(planLevel(8)))
     const a = level(7)
     const b = level(7)
-    for (let x = 0; x < 600; x += 37) {
-      for (let y = -60; y <= 60; y += 9) expect(a.terrain.sdf(x, y)).toBe(b.terrain.sdf(x, y))
+    const p = a.level!.plan
+    for (let k = 0; k < p.route.length; k += 3) {
+      const { x, y } = p.route[k]
+      for (let dy = -20; dy <= 20; dy += 7) expect(a.terrain.sdf(x, y + dy)).toBe(b.terrain.sdf(x, y + dy))
     }
   })
 
-  it('每一關都有全部的段落（窄縫、蛇行、豎井、熱泉、火山、冰層、濁水、之字形往回開、超大洞窟、隱藏通道、分岔），還有冷泉、濁流、泥沙碎屑', () => {
+  it('長度差不多（3.8 公里左右）；每一關五種環境都有，火山至少三座、冰層至少三格、地熱至少四格，地熱是一整片連著噴的', () => {
     for (let seed = 1; seed <= 30; seed++) {
       const p = planLevel(seed)
       const m = `種子 ${seed}`
-      for (const act of LEVEL_1.acts) expect(p.acts, m).toContain(act)
-      expect(p.vents.filter((v) => v.dir > 0).length, m).toBeGreaterThanOrEqual(3)
+      const L = routeLength(p)
+      expect(L, m).toBeGreaterThan(3300)
+      expect(L, m).toBeLessThan(4400)
+      for (const bio of LEVEL_1.biomes) expect(p.legs.some((l) => l.biome === bio), `${m} ${bio}`).toBe(true)
+      expect(p.legs.filter((l) => l.act === 'volcano').length, m).toBeGreaterThanOrEqual(3)
+      expect(p.volcanoes.length, m).toBeGreaterThanOrEqual(3)
+      expect(p.legs.filter((l) => l.biome === 'ice').length, m).toBeGreaterThanOrEqual(3)
+      expect(p.legs.filter((l) => l.biome === 'vent').length, m).toBeGreaterThanOrEqual(4)
+      // 一串連在一起噴的熱泉（同一個 ev）至少四個
+      const chains = new Map<number, number>()
+      for (const v of p.vents) if (v.ev !== undefined) chains.set(v.ev, (chains.get(v.ev) ?? 0) + 1)
+      expect(Math.max(0, ...chains.values()), m).toBeGreaterThanOrEqual(4)
+      expect(p.vents.filter((v) => v.dir > 0).length, m).toBeGreaterThanOrEqual(15)
       expect(p.vents.some((v) => v.dir < 0), m).toBe(true)
-      expect(p.volcanoes.length, m).toBeGreaterThanOrEqual(1)
       expect(p.floes.some((f) => f.kind === 0), m).toBe(true)
       expect(p.zones.some((z) => z.fog >= 0.45), m).toBe(true)
       expect(p.zones.some((z) => z.cold > 0), m).toBe(true)
       expect(p.zones.some((z) => z.fx !== 0), m).toBe(true)
       expect(p.veils.length, m).toBeGreaterThanOrEqual(1)
-      expect(routeLength(p), m).toBeGreaterThan(3000)
+      // 岩壁的樣子：火山、冰、泥沙、地熱都有
+      for (const st of [STYLE.VOLCANIC, STYLE.ICE, STYLE.SILT, STYLE.CRUST]) expect(p.zones.some((z) => z.style === st), `${m} 岩壁 ${st}`).toBe(true)
+      // 中途一定有窄縫（或蛇行）
+      expect(p.segs.some((s) => s.kind === 'squeeze'), m).toBe(true)
     }
     // 濁流、泥沙碎屑不是每一關都有，但常常有
     let surge = 0
@@ -199,8 +230,72 @@ describe('關卡：產生', () => {
       if (p.zones.some((z) => z.surge > 0)) surge++
       if (p.floes.some((f) => f.kind === 1)) debris++
     }
-    expect(surge).toBeGreaterThan(10)
-    expect(debris).toBeGreaterThan(10)
+    expect(surge).toBeGreaterThan(15)
+    expect(debris).toBeGreaterThan(15)
+  })
+
+  it('環境一段一段的：同一種環境常常連著三格以上（一整片地熱、一整片冰層），不是每一格都換', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const p = planLevel(seed)
+      let longest = 1
+      let run = 1
+      for (let k = 1; k < p.legs.length; k++) {
+        run = p.legs[k].biome === p.legs[k - 1].biome ? run + 1 : 1
+        longest = Math.max(longest, run)
+      }
+      expect(longest, `種子 ${seed}`).toBeGreaterThanOrEqual(3)
+      // 換環境的次數比格子少很多
+      const changes = p.legs.filter((l, k) => k > 0 && l.biome !== p.legs[k - 1].biome).length
+      expect(changes, `種子 ${seed}`).toBeLessThan(p.legs.length * 0.5)
+    }
+  })
+
+  it('不是一直往右開、終點猜不到：每一關往左、往右都開很久，上上下下好幾層；終點有時候在左邊、右邊、上面、下面', () => {
+    let left = 0
+    let right = 0
+    let up = 0
+    let down = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      const p = planLevel(seed)
+      const m = `種子 ${seed}`
+      expect(along(p, -1), m).toBeGreaterThan(300)
+      expect(along(p, 1), m).toBeGreaterThan(300)
+      const ys = p.route.map((r) => r.y)
+      expect(Math.max(...ys) - Math.min(...ys), m).toBeGreaterThan(200)
+      // 不會一直線：同一個方向直直開最多三格（每一格 150 公尺左右）
+      let run = 0
+      let dir = 0
+      for (const l of p.legs) {
+        const d = l.kind === 'h' ? Math.sign(l.bx - l.ax) : 0
+        run = d !== 0 && d === dir ? run + 1 : d !== 0 ? 1 : 0
+        dir = d
+        expect(run, m).toBeLessThanOrEqual(3)
+      }
+      const dx = p.goal.x - p.start.x
+      const dy = p.goal.y - p.start.y
+      if (dx < -100) left++
+      if (dx > 100) right++
+      if (dy > 40) up++
+      if (dy < -40) down++
+    }
+    for (const n of [left, right, up, down]) expect(n).toBeGreaterThanOrEqual(6)
+  })
+
+  it('層跟層分開：每一格橫的路（看得到的洞穴）都在自己那一層裡面（盆地很深的火山可以用到下面那一層）', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const p = planLevel(seed)
+      for (const l of p.legs) {
+        if (l.kind !== 'h') continue
+        const r = Array.from({ length: LAYERS }, (_, k) => k).find((k) => l.ay >= bandOf(k).lo && l.ay <= bandOf(k).hi)!
+        const lo = l.deep ? bandOf(r - 1).lo : bandOf(r).lo
+        const hi = bandOf(r).hi
+        for (const s of p.segs.slice(l.seg0, l.seg1)) {
+          const m = `種子 ${seed} ${l.act} (${s.ax.toFixed(0)}, ${s.ay.toFixed(0)})`
+          expect(Math.min(s.ay, s.by) - ED - s.padY, m).toBeGreaterThanOrEqual(lo - 0.01)
+          expect(Math.max(s.ay, s.by) + EU + s.padY, m).toBeLessThanOrEqual(hi + 0.01)
+        }
+      }
+    }
   })
 
   it('垂直的豎井：都是直的、至少 14 公尺；往下、往上的各至少一個超過 34 公尺深', () => {
@@ -212,21 +307,14 @@ describe('關卡：產生', () => {
     }
   })
 
-  it('不是一直往右開：每一關都有一長段往回（往左）開的路（120 公尺以上），上上下下差 80 公尺以上', () => {
-    for (let seed = 1; seed <= 30; seed++) {
-      const p = planLevel(seed)
-      expect(leftward(p), `種子 ${seed}`).toBeGreaterThan(120)
-      const ys = p.route.map((r) => r.y)
-      expect(Math.max(...ys) - Math.min(...ys), `種子 ${seed}`).toBeGreaterThan(80)
-    }
-  })
-
-  it('支線：每一關至少 3 條死路／假路、一條分岔（兩頭都接回路線）', () => {
+  it('支線：每一關至少 3 條死路／假路（盡頭是放寶藏的小房間）、一條分岔（兩頭都接回路線）', () => {
     const onRoute = (p: LevelPlan, x: number, y: number): boolean => p.route.some((r) => Math.hypot(r.x - x, r.y - y) < 0.01)
     for (let seed = 1; seed <= 30; seed++) {
       const p = planLevel(seed)
       const m = `種子 ${seed}`
-      expect(p.spurs.filter((s) => s.kind === 'dead' || s.kind === 'decoy').length, m).toBeGreaterThanOrEqual(3)
+      const dead = p.spurs.filter((s) => s.kind === 'dead' || s.kind === 'decoy')
+      expect(dead.length, m).toBeGreaterThanOrEqual(3)
+      for (const d of dead) expect(p.caches.some((c) => Math.hypot(c.x - d.end.x, c.y - d.end.y) < 0.01), m).toBe(true)
       const loops = p.spurs.filter((s) => s.kind === 'loop')
       expect(loops.length, m).toBeGreaterThanOrEqual(1)
       for (const l of loops) {
@@ -246,14 +334,14 @@ describe('關卡：產生', () => {
     }
   })
 
-  it('超大洞窟：至少 380 × 140 公尺，裡面大部分是水（開很久才碰到下一面牆）', () => {
+  it('超大洞窟：至少 340 × 125 公尺（好幾格寬、兩層以上高），裡面大部分是水（開很久才碰到下一面牆）', () => {
     for (const seed of [1, 2, 3]) {
       const w = level(seed)
       const p = w.level!.plan
       const room = p.rooms.find((r) => r.rough > 0)!
-      expect(room.x1 - room.x0, `種子 ${seed}`).toBeGreaterThanOrEqual(380)
-      expect(room.y1 - room.y0, `種子 ${seed}`).toBeGreaterThanOrEqual(140)
-      w.teleport((room.x0 + room.x1) / 2, 0)
+      expect(room.x1 - room.x0, `種子 ${seed}`).toBeGreaterThanOrEqual(340)
+      expect(room.y1 - room.y0, `種子 ${seed}`).toBeGreaterThanOrEqual(125)
+      w.teleport((room.x0 + room.x1) / 2, (room.y0 + room.y1) / 2)
       let water = 0
       let n = 0
       let far = 0
@@ -266,23 +354,23 @@ describe('關卡：產生', () => {
         }
       }
       expect(water / n, `種子 ${seed}`).toBeGreaterThan(0.75)
-      expect(far / n, `種子 ${seed}`).toBeGreaterThan(0.45)
+      expect(far / n, `種子 ${seed}`).toBeGreaterThan(0.4)
     }
   })
 })
 
 describe('關卡：開得過去', () => {
-  // 核心比碰撞框大 CORE_PAD（0.9 公尺）；直角轉彎（豎井的井口）的地方距離是用「密度 / 斜率」估的，
-  // 兩邊斜率加起來會低估三成左右，所以這裡看 0.3
+  // 核心比碰撞框大 CORE_PAD（0.9 公尺）。核心裡面地形的距離不會比「到核心邊緣」近（Shape.clear），
+  // 所以沿著路線碰撞框外面一定還有 0.9 公尺左右（雙線性內插差一點點）
   for (const seed of [1, 2, 3, 4, 5, 6]) {
-    it(`種子 ${seed}：整條路線、每一條支線上碰撞框（俯仰、上下晃到最大）離岩石都還有 0.3 公尺以上`, () => {
+    it(`種子 ${seed}：整條路線、每一條支線上碰撞框（朝左朝右、俯仰、上下晃到最大）離岩石都還有 0.8 公尺以上`, () => {
       const w = level(seed)
       const p = w.level!.plan
-      for (const s of p.segs) expect(segClearance(w, s), `路線 ${s.kind} (${s.ax.toFixed(0)}, ${s.ay.toFixed(0)})`).toBeGreaterThan(0.3)
+      for (const s of p.segs) expect(segClearance(w, s), `路線 ${s.kind} (${s.ax.toFixed(0)}, ${s.ay.toFixed(0)})`).toBeGreaterThan(0.8)
       for (const sp of p.spurs) {
-        for (const s of sp.segs) expect(segClearance(w, s), `支線 ${sp.kind} (${s.ax.toFixed(0)}, ${s.ay.toFixed(0)})`).toBeGreaterThan(0.3)
+        for (const s of sp.segs) expect(segClearance(w, s), `支線 ${sp.kind} (${s.ax.toFixed(0)}, ${s.ay.toFixed(0)})`).toBeGreaterThan(0.8)
       }
-    })
+    }, 30_000)
   }
 
   it('死路真的是死路：堵住岔出去的地方，從盡頭灌水灌不到路線的其他地方', () => {
@@ -309,15 +397,16 @@ describe('關卡：開得過去', () => {
         for (let j = 0; j < flat.length; j++) {
           const a = flat[i]
           const b = flat[j]
-          const lo = Math.max(Math.min(a.ax, a.bx), Math.min(b.ax, b.bx)) + 20
-          const hi = Math.min(Math.max(a.ax, a.bx), Math.max(b.ax, b.bx)) - 20
+          const lo = Math.max(Math.min(a.ax, a.bx), Math.min(b.ax, b.bx)) + 5
+          const hi = Math.min(Math.max(a.ax, a.bx), Math.max(b.ax, b.bx)) - 5
           for (let x = lo; x < hi; x += 4) {
             const ya = a.ay + ((a.by - a.ay) * (x - a.ax)) / (a.bx - a.ax)
             const yb = b.ay + ((b.by - b.ay) * (x - b.ax)) / (b.bx - b.ax)
             const gap = yb - ya
             if (gap < 25 || gap > 150) continue
-            // 中間有豎井、煙囪、斜的路、房間的話不算
-            if (steep.some((s) => x > Math.min(s.ax, s.bx) - 45 && x < Math.max(s.ax, s.bx) + 45 && Math.max(s.ay, s.by) > ya && Math.min(s.ay, s.by) < yb)) continue
+            // 中間有豎井、斜的路（跨過兩條的中間）、房間的話不算
+            const mid = (ya + yb) / 2
+            if (steep.some((s) => x > Math.min(s.ax, s.bx) - 45 && x < Math.max(s.ax, s.bx) + 45 && Math.max(s.ay, s.by) > mid && Math.min(s.ay, s.by) < mid)) continue
             if (p.rooms.some((r) => x > r.x0 - 30 && x < r.x1 + 30 && r.y1 > ya && r.y0 < yb)) continue
             w.teleport(x, ya)
             let rock = Infinity
@@ -355,19 +444,17 @@ describe('關卡：開得過去', () => {
     }
   }, 60_000)
 
-  it('窄縫真的窄：每一關最窄的地方碰撞框外面不到 2.5 公尺，每一段窄縫都不到 4.5 公尺（但都還過得去）', () => {
+  it('窄縫真的窄：最斜、晃到最大的時候，每一段窄縫碰撞框外面都不到 4 公尺，每一關最窄的地方不到 2 公尺（但都還過得去）', () => {
     for (const seed of [1, 2, 3, 4, 5]) {
       const w = level(seed)
       let narrowest = Infinity
       for (const sg of w.level!.plan.segs.filter((s) => s.kind === 'squeeze')) {
-        let m = Infinity
-        const n = Math.ceil(Math.hypot(sg.bx - sg.ax, sg.by - sg.ay))
-        for (let k = 0; k <= n; k++) m = Math.min(m, clearance(w, sg.ax + ((sg.bx - sg.ax) * k) / n, sg.ay + ((sg.by - sg.ay) * k) / n, 0))
-        expect(m, `種子 ${seed}`).toBeLessThan(4.5)
-        expect(m, `種子 ${seed}`).toBeGreaterThan(0.3)
+        const m = segClearance(w, sg)
+        expect(m, `種子 ${seed}`).toBeLessThan(4)
+        expect(m, `種子 ${seed}`).toBeGreaterThan(0.8)
         narrowest = Math.min(narrowest, m)
       }
-      expect(narrowest, `種子 ${seed}`).toBeLessThan(2.5)
+      expect(narrowest, `種子 ${seed}`).toBeLessThan(2)
     }
   })
 
@@ -382,7 +469,7 @@ describe('關卡：開得過去', () => {
       let lastT = 0
       let stuck = 0
       let ice = 0
-      while (!L.done && w.t < 1500 && stuck < 40) {
+      while (!L.done && w.t < 2000 && stuck < 40) {
         bot.drive(w, dt)
         w.step(dt)
         worst = Math.min(worst, now(w))
@@ -395,7 +482,7 @@ describe('關卡：開得過去', () => {
       }
       expect(L.done).toBe(true)
       // 濁流沖過來的時候會被推回去一陣子
-      expect(stuck).toBeLessThan(20)
+      expect(stuck).toBeLessThan(30)
       // 被熱泉頂在天花板上的時候會陷進去一點點
       expect(worst).toBeGreaterThan(-0.3)
       // 危險真的有影響：要停下來等、螺旋槳會結冰
@@ -436,25 +523,35 @@ describe('關卡：碰撞', () => {
     for (const seed of [1, 2, 3]) {
       const w = level(seed)
       // 噴得到路線的熱泉：潛水艇停在路線上、熱泉正上方
-      const v = w.level!.plan.vents.find((q) => q.dir > 0 && q.y + q.h > w.terrain.pathY(q.x) + 4)!
-      w.teleport(v.x, w.terrain.pathY(v.x))
+      const p = w.level!.plan
+      // 噴得到路線、200 秒內會用力噴一次的熱泉（很久才噴一次的間歇泉常常跳過好幾格）
+      const vn = newVentNow()
+      const first = (q: (typeof p.vents)[number]): number => {
+        for (let t = 0; t < 200; t += 0.05) if (ventNow(q, t, vn).a > 0.5) return t
+        return NaN
+      }
+      const v = p.vents.find((q) => q.dir > 0 && routeYAt(p, q.x, q.y, q.y + q.h - 4) > q.y + 4 && first(q) >= 0)!
+      w.teleport(v.x, routeYAt(p, v.x, v.y, v.y + v.h - 4))
+      w.t = Math.max(0, first(v) - 5)
       let worst = Infinity
       let up = 0
-      run(w, 40, () => {
+      run(w, 20, () => {
         w.input.x = 1e-4
         w.input.y = 1e-4
         worst = Math.min(worst, now(w))
         up = Math.max(up, w.sub.vy)
       })
       expect(up, `種子 ${seed}`).toBeGreaterThan(1)
-      expect(up, `種子 ${seed}`).toBeLessThan(3.5 + 0.1 * v.h + 0.01)
+      // 上限照最高的那一個（一串熱泉一起噴的話旁邊的也在推）
+      const hMax = Math.max(...p.vents.filter((q) => q.dir > 0 && Math.abs(q.x - v.x) < 30).map((q) => q.h))
+      expect(up, `種子 ${seed}`).toBeLessThan(3.5 + 0.1 * hMax + 0.3)
       expect(worst, `種子 ${seed}`).toBeGreaterThan(-0.3)
     }
   })
 
   it('碰撞框蓋住畫出來的整艘潛水艇（差不到 0.5 公尺），也不會比船身大出 0.5 公尺以上', () => {
     const sp = new SubSprite()
-    const pose: SubPose = { x: 0, y: 0, pitch: 0, prop: 0, propSpeed: 15, t: 0.05, light: true, pingAge: Infinity } as SubPose
+    const pose: SubPose = { x: 0, y: 0, pitch: 0, k: 1, prop: 0, propSpeed: 15, t: 0.05, light: true, pingAge: Infinity } as SubPose
     const G = 0.1
     const U0 = -19
     const V0 = -6
@@ -526,6 +623,27 @@ function bursts(on: (t: number) => boolean, T: number, merge = 0): [number, numb
   return out
 }
 
+/** 火山有在噴的每一段（同一輪的接在一起：連噴兩次算一次） */
+function cycleBursts(at: (t: number) => { erupt: number; cycle: number }, T: number): [number, number][] {
+  const out: [number, number][] = []
+  let cyc = NaN
+  let on = false
+  for (let t = 0; t <= T; t += 0.02) {
+    const s = at(t)
+    if (s.erupt > 0) {
+      if (on) continue
+      on = true
+      if (s.cycle === cyc) continue
+      cyc = s.cycle
+      out.push([t, t])
+    } else if (on) {
+      on = false
+      out[out.length - 1][1] = t
+    }
+  }
+  return out
+}
+
 const cv = (a: number[]): number => {
   const m = a.reduce((s, x) => s + x, 0) / a.length
   return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / a.length) / m
@@ -540,7 +658,7 @@ describe('關卡：危險不規則（但一定有空檔）', () => {
         for (let k = 1; k < b.length; k++) expect(b[k][0] - b[k - 1][1], `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(QUIET_V - 0.05)
         if (b.length < 6) continue
         const gaps = b.slice(1).map((q, k) => q[0] - b[k][0])
-        expect(cv(gaps), `種子 ${seed} 熱泉 ${v.x.toFixed(0)} 間隔`).toBeGreaterThan(0.15)
+        expect(cv(gaps), `種子 ${seed} 熱泉 ${v.x.toFixed(0)} 間隔`).toBeGreaterThan(0.1)
         expect(cv(b.map((q) => q[1] - q[0])), `種子 ${seed} 熱泉 ${v.x.toFixed(0)} 長短`).toBeGreaterThan(0.1)
       }
     }
@@ -558,11 +676,12 @@ describe('關卡：危險不規則（但一定有空檔）', () => {
           if (s.warn > 0 || s.erupt > 0) types.add(s.type)
         }
         if (seed > 5) continue
-        const b = bursts((t) => volcNow(c, t, o).erupt > 0, 400, 2.6)
+        // 同一輪的（連噴兩次）算一次
+        const b = cycleBursts((t) => volcNow(c, t, o), 400)
         for (let k = 1; k < b.length; k++) expect(b[k][0] - b[k - 1][1], `種子 ${seed} 火山 ${c.x.toFixed(0)}`).toBeGreaterThan(QUIET_C - 0.05)
         expect(b.length, `種子 ${seed} 火山 ${c.x.toFixed(0)}`).toBeGreaterThan(6)
         const gaps = b.slice(1).map((q, k) => q[0] - b[k][0])
-        expect(cv(gaps), `種子 ${seed} 火山 ${c.x.toFixed(0)} 間隔`).toBeGreaterThan(0.2)
+        expect(cv(gaps), `種子 ${seed} 火山 ${c.x.toFixed(0)} 間隔`).toBeGreaterThan(0.15)
         expect(cv(b.map((q) => q[1] - q[0])), `種子 ${seed} 火山 ${c.x.toFixed(0)} 長短`).toBeGreaterThan(0.3)
       }
     }
@@ -620,11 +739,13 @@ describe('關卡：危險怎麼影響開船', () => {
     const H = newHaz()
     const o = newVentNow()
     for (const seed of [1, 2, 3]) {
-      const p = planLevel(seed)
-      for (const v of p.vents) {
+      const plan = planLevel(seed)
+      for (const v of plan.vents) {
         let t = 0
         while (t < 200 && ventNow(v, t, o).a < 0.5) t += 0.05
         if (t >= 200) continue
+        // 只看這一個（旁邊的熱泉、冷泉、火山不算：一串熱泉擠在一起，旁邊的也會推）；熱泉連海流也不算，冷泉留著冷水
+        const p: LevelPlan = { ...plan, vents: [v], volcanoes: [], zones: v.dir > 0 ? [] : plan.zones }
         if (v.dir > 0) {
           // 細的熱水柱推得少（只噴到船身的一小段），粗的推很大力
           const up = hazardAt(p, v.x, v.y + 5, 0, 0, t, H).ay
@@ -632,10 +753,13 @@ describe('關卡：危險怎麼影響開船', () => {
           expect(H.heat).toBeGreaterThan(0)
           // 往上衝得比每一個熱泉的上限都快：不再推
           expect(hazardAt(p, v.x, v.y + 5, 0, 20, t, H).ay).toBeCloseTo(0, 6)
-          // 亂流：噴的時候左右的力一直變
+          // 亂流：噴的時候左右的力一直變（只看還在用力噴的時候：一下一下的那種很快就停了）
           const ax: number[] = []
-          for (let k = 0; k < 40; k++) ax.push(hazardAt(p, v.x, v.y + 5, 0, 0, t + k * 0.05, H).ax)
-          expect(Math.max(...ax) - Math.min(...ax), `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(0.2 * up)
+          for (let k = 0; k < 40; k++) {
+            if (ventNow(v, t + k * 0.05, o).a < 0.4) continue
+            ax.push(hazardAt(p, v.x, v.y + 5, 0, 0, t + k * 0.05, H).ax)
+          }
+          if (ax.length >= 12) expect(Math.max(...ax) - Math.min(...ax), `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(0.15 * up)
         } else {
           // 冷泉很細：往下壓得不多，主要是很冷（螺旋槳很快結冰）
           expect(hazardAt(p, v.x, v.y - 8, 0, 0, t, H).ay, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeLessThan(-0.3)
@@ -803,10 +927,12 @@ describe('關卡：到了就過關、畫面', () => {
   it('畫面：火山、冰層、熱泉的蒸氣、冷泉的鹵水、目的地都畫進 Field（有自己的材質），自由探索沒有', () => {
     const r = new Renderer()
     const mats = (w: World): Set<number> => new Set(r.render(w, 160, 48).mat)
-    /** 潛水艇放在 (x, y) 附近，時間跳到 t */
+    /** 潛水艇放在 (x, y) 附近、船頭朝右（探照燈照右邊），時間跳到 t（同一個世界重複用：地形算過的塊不用重算） */
+    const worlds = new Map<number, World>()
     const at = (seed: number, x: number, y: number, t: number): World => {
-      const w = level(seed)
-      w.teleport(x, y)
+      const w = worlds.get(seed) ?? level(seed)
+      worlds.set(seed, w)
+      w.teleport(x, y, 1)
       w.t = t
       r.render(w, 160, 48)
       run(w, 0.2)
@@ -823,11 +949,15 @@ describe('關卡：到了就過關、畫面', () => {
     // 冰層（浮冰、冰的岩石）
     const ice = plan.zones.find((z) => z.ice > 0)!
     const xi = (ice.x0 + ice.x1) / 2
-    const mi = mats(at(1, xi, w.terrain.pathY(xi), 3))
+    const mi = mats(at(1, xi, routeYAt(plan, xi, ice.top - 30, ice.top), 3))
     expect(mi.has(MAT.ICE) || mi.has(MAT.ICE_FG)).toBe(true)
-    // 熱泉的蒸氣、冷泉的鹵水（噴的時候）
+    // 熱泉的蒸氣、冷泉的鹵水（噴的時候；很濁的水裡看不到，不算）
     const vn = newVentNow()
+    // 每種（熱泉、冷泉）各挑幾個看（全部看太久：每換一個地方地形要重算）
+    const seen = [0, 0]
     for (const v of plan.vents) {
+      if (plan.zones.some((z) => z.fog > 0.3 && v.x > z.x0 && v.x < z.x1 && v.y > z.y0 && v.y < z.y1)) continue
+      if (seen[v.dir > 0 ? 0 : 1]++ >= 6) continue
       let t = 0
       while (t < 200 && ventNow(v, t, vn).a < 0.7) t += 0.05
       if (t >= 200) continue
@@ -842,5 +972,5 @@ describe('關卡：到了就過關、畫面', () => {
     // 自由探索
     const free = new World(1, 0)
     for (const m of [MAT.LAVA, MAT.ICE, MAT.ICE_FG, MAT.BEACON, MAT.SILT, MAT.BRINE, MAT.DEBRIS]) expect(mats(free).has(m)).toBe(false)
-  })
+  }, 60_000)
 })

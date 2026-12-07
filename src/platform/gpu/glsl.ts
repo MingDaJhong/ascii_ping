@@ -662,6 +662,7 @@ void main() {
 const SUB = `
 uniform vec2 u_sub;      // 位置（離畫面左邊幾公尺、y）
 uniform vec2 u_subCS;    // 俯仰角的 cos、sin
+uniform float u_subIK;   // 1 / 船身左右的比例（朝左是負的；轉身轉到一半的時候很大，見 sub.ts 的 kDiv）
 uniform sampler2D u_tab; // SubSprite 的表：亮度、材質
 uniform ivec2 u_tabN;
 uniform float u_tabRes;
@@ -927,7 +928,7 @@ void main() {
   // 潛水艇（蓋過前面的）；剛發出去的波前掃過船身亮一圈
   float dxs = x - u_sub.x;
   float dys = y - u_sub.y;
-  float su = dxs * u_subCS.x + dys * u_subCS.y;
+  float su = (dxs * u_subCS.x + dys * u_subCS.y) * u_subIK;
   float svv = -dxs * u_subCS.y + dys * u_subCS.x;
   if (abs(su) < 22.0 && svv > -6.0 && svv < 14.0) {
     float val;

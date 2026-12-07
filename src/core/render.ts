@@ -28,10 +28,10 @@ import { type Field, makeField, OBJ, resolve, SX, SY } from './field'
 import { clamp, hashInt, smoothstep, vnoise2 } from './noise'
 import { eachSnow, SNOW_LAYERS } from './ocean'
 import { blipDecay, echoDecayFast, RANGE, RING_TAIL, ringAmp, ringProfile, SPEED, type Ping } from './sonar'
-import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
+import { HIT, kDiv, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, TMAT, Y0 } from './terrain'
 import {
-  ACOUSTIC, beaconAt, EMBERS, emberAt, envCell, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, jetAt, lavaAt, plumeHalfW, plumeSway,
+  ACOUSTIC, beaconAt, EMBERS, emberAt, envCell, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
   ventHalfW, ventSway, type Ember, type EnvCell, type FloeHit, type Lava, type Spot,
 } from './level/env'
 import { BODY_MID } from './level/plan'
@@ -72,6 +72,8 @@ export const ROCK_LIT = 2.3
 /** 水裡看得到的光柱多亮（乘在 haze 上）：淡淡的就好（光照亮的東西才是重點；太亮的話光束的紋路會像一排排的地形） */
 export const HAZE = 0.14
 
+/** 一列最多幾段要看的 x 區間（熱水柱、噴發柱各一段；信標那一列：光柱 1 + 燈 2 + 訊號圈 2 + 目的地圈 2） */
+const MAX_SPANS = Math.max(NVENT + NVOLC, 8)
 /** 波前剖面表最多幾格 */
 const PROF_MAX = 4096
 
@@ -147,7 +149,9 @@ export function aimBeam(w: World, out: Aim): Aim {
   toWorld(pose, LAMP_U + 0.15, LAMP_V, aimTmp)
   out.lx = aimTmp.x
   out.ly = aimTmp.y
-  out.a = pose.pitch + BEAM_TILT + 0.035 * Math.sin(w.t * 0.4)
+  // 燈朝船頭往下斜：朝左的話整個左右翻過來（俯仰角是逆時針的，所以是 π + 俯仰 − 斜角）
+  const tilt = BEAM_TILT + 0.035 * Math.sin(w.t * 0.4)
+  out.a = pose.k < 0 ? Math.PI + pose.pitch - tilt : pose.pitch + tilt
   out.dx = Math.cos(out.a)
   out.dy = Math.sin(out.a)
   // 光被岩石擋住：光錐裡每個方向走到岩石為止
@@ -644,6 +648,8 @@ export class Renderer {
     const j1 = Math.min(SH - 1, Math.ceil((this.y0 - by0) / mps))
     const c = Math.cos(pose.pitch)
     const s = Math.sin(pose.pitch)
+    // 朝左、轉身：局部的 u 要除以船身左右的比例
+    const ik = 1 / kDiv(pose.k)
     // 剛發出去的波前掃過船身：船身亮一圈
     const sweep: Ping[] = []
     for (const p of w.pings) if (p.radius(w.t) < 45) sweep.push(p)
@@ -653,7 +659,7 @@ export class Renderer {
       for (let i = i0; i <= i1; i++) {
         const x = this.x0 + (i + 0.5) * mps
         const dx = x - pose.x
-        const u = dx * c + dy * s
+        const u = (dx * c + dy * s) * ik
         const v = -dx * s + dy * c
         if (!this.sprite.shade(u, v, pose, mps)) continue
         let val = HIT.v
@@ -765,12 +771,15 @@ export class Renderer {
     }
   }
 
-  /** 這一列要看的 x 區間（公尺）：a0 b0 a1 b1 … */
-  private readonly spans = new Float64Array(32)
+  /**
+   * 這一列要看的 x 區間（公尺）：a0 b0 a1 b1 …。最多 MAX_SPANS 段：每個熱泉、火山一段都要放得下
+   * （放不下的會被丟掉，CPU 版就少畫一根水柱，GPU 版每一個都畫）
+   */
+  private readonly spans = new Float64Array(2 * MAX_SPANS)
 
   /** 加一段（回傳現在幾段） */
   private span(n: number, a: number, b: number): number {
-    if (n >= 16 || !(a < b)) return n
+    if (n >= MAX_SPANS || !(a < b)) return n
     this.spans[2 * n] = a
     this.spans[2 * n + 1] = b
     return n + 1
