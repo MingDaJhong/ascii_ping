@@ -4,7 +4,7 @@
  * 潛水艇刻意做得很簡單（之後做成遊戲再加）：
  * - 左右是推進器（油門 -1～1，有慣性、水的阻力），上下是壓艙水，船頭跟著升降的速度微微抬起、壓低。
  *   手感要跟手：按下去很快就有反應，放開就反推停下來（不會一直滑、一直飄），參數在下面的 THRUST、LIFT…
- * - 碰到岩壁就沿著法向量推出來，往牆裡的速度去掉（不會穿牆，也沒有損傷）
+ * - 碰到岩壁就沿著法向量推出來，往牆裡的速度去掉（不會穿牆；關卡裡撞得太猛會累積損傷，見下面）
  * - 沒在操作的時候自動駕駛：往右巡航，照地形的通道（Terrain.pathY，一定過得去）升降
  * - 自動聲納：每 autoEvery 秒發一次 ping；手動發的話，自動的計時從那時候重新算
  *
@@ -15,15 +15,17 @@
  * - 火山灰、濁流裡多出來的阻力（推不動、開不快）
  * - 冷的水裡螺旋槳慢慢結冰，越冷結得越厚（冷泉的鹵水結滿），冰越多推力越小；熱泉、噴發柱附近化得快，離開冷水慢慢化，
  *   全速前進突然換成全速倒車可以把冰震掉一些
+ * - 撞岩壁會累積損傷（dent，不會自己消退），滿了破洞進水（fault.ts 的 BREACH），不補的話沉到底、斷電
  */
 import { Camera } from './camera'
+import { breachSev, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, type FaultKey } from './fault'
 import { hash1 } from './noise'
-import { hazardAt, newHaz, newVentNow, newVolcNow, ventNow, volcNow } from './level/env'
+import { hazardAt, newHaz, newVentNow, newVolcNow, snagPos, snagTouch, ventNow, volcNow, type Haz } from './level/env'
 import { Level } from './level/level'
 import type { LevelPlan } from './level/plan'
 import { Blips, Bubbles, fishNear, type Fish } from './ocean'
 import { cast, ECHO_KEEP, ECHO_PINGS, LIFE, Ping, RANGE, ringAmp, SPEED, updateEcho } from './sonar'
-import { DOME_U, HITBOX, toWorld, type SubPose } from './sub'
+import { DECK_H, DOME_U, HITBOX, hullHalf, SAIL_TOP, SAIL_U0, SAIL_U1, toWorld, type SubPose } from './sub'
 import { Terrain } from './terrain'
 
 export interface Sub {
@@ -39,42 +41,48 @@ export interface Sub {
   light: boolean
   /** 船頭朝哪邊（1 右、-1 左；轉身的時候已經是要轉過去的那一邊） */
   face: number
-  /** 畫面、碰撞用的船身左右比例（SubPose.k）：轉身的時候從一邊慢慢變到另一邊 */
+  /** 畫面、碰撞用的船身左右比例（SubPose.k = cos 偏航角）：轉身的時候從一邊慢慢變到另一邊 */
   k: number
+  /** 船頭往鏡頭多少（SubPose.kz = sin 偏航角）：平常 0，轉身的時候船頭（正的）或船尾（負的）轉向鏡頭 */
+  kz: number
 }
 
 /**
  * 推進器：加速度 = 油門 × THRUST − 水的阻力（DRAG1 × 速度 + DRAG2 × 速度²）。
- * 全速大約 13 m/s，自動駕駛巡航（油門 CRUISE）大約 9 m/s。
- * 最高速度一樣的話，推力、阻力都大一點，速度就比較快跟上油門：手感才不會黏黏的
+ * 這片海不在地球（外星的海洋，環境很極端），潛水艇也是外星的規格：全速大約 21 m/s（約 40 節），
+ * 自動駕駛巡航（油門 CRUISE）大約 10 m/s（自由探索的峽谷有幾段很窄，再快會刮到）。最高速度一樣的話，推力、阻力都大一點，速度就比較快跟上油門：手感才不會黏黏的
  */
-const THRUST = 16
-const DRAG1 = 0.45
-const DRAG2 = 0.06
+export const THRUST = 34
+export const DRAG1 = 0.6
+export const DRAG2 = 0.05
 /** 自動駕駛的油門 */
-const CRUISE = 0.55
+export const CRUISE = 0.33
 /** 油門多快跟上操作（每秒）：太慢的話，按下去要等一下才開始加速 */
 const THROTTLE_RATE = 6
-/** 壓艙水（升降）：按著最快 LIFT / VDRAG（約 7 m/s），不到 1 秒就追上 */
-const LIFT = 8.6
-const VDRAG = 1.2
+/** 壓艙水（升降）：按著最快 LIFT / VDRAG（約 11 m/s），不到 1 秒就追上 */
+export const LIFT = 14
+export const VDRAG = 1.25
 /**
  * 手動的時候放開方向鍵：多出來的阻力（反推、排水），滑一下就停。
- * 沒有的話全速放開要滑 20 幾公尺、放開 ↑ 還會再往上飄，很難停在想要的地方
+ * 沒有的話全速放開要滑幾十公尺、放開 ↑ 還會再往上飄，很難停在想要的地方
  */
-const BRAKE_X = 0.4
-const BRAKE_Y = 1.6
+const BRAKE_X = 0.8
+const BRAKE_Y = 3
+/** 全速、升降最快多快（公尺／秒；測試、RouteBot 用）：THRUST = DRAG1 × v + DRAG2 × v² 的解、LIFT / VDRAG */
+export const TOP_SPEED = (-DRAG1 + Math.sqrt(DRAG1 * DRAG1 + 4 * DRAG2 * THRUST)) / (2 * DRAG2)
+export const TOP_LIFT = LIFT / VDRAG
 /**
- * 自動駕駛往前看多遠（公尺）：對準這麼遠的通道高度。升降反應快，看太遠的話下坡時會太早往下壓，
- * 船尾被後面比較高的地板刮到（16 個種子各開 1800 公尺試過：14 公尺都不會碰到岩壁，22 公尺會）
+ * 自動駕駛往前看多遠（公尺）：對準這麼遠的通道高度（巡航 10 m/s 大約 1.5 秒以後的地方）。升降反應快，
+ * 看太遠的話下坡時會太早往下壓，船尾被後面比較高的地板刮到；看太近的話來不及升降（巡航 9 m/s 的時候 14 公尺剛好）
  */
-const SIGHT = 14
+const SIGHT = 15
 /**
  * 轉身：按著反方向超過 TURN_HOLD 秒（而且往船頭的速度比 TURN_V 慢：開很快的時候先煞車）就轉過去，轉 TURN_T 秒。
- * 短短按一下反方向還是倒車（對準、震冰：全速前後切換不會轉身）。轉身的時候船身變短再反過來（側面看就是這樣），
- * 碰撞框跟著變（只會比朝左、朝右的時候小）
+ * 短短按一下反方向還是倒車（對準、震冰：全速前後切換不會轉身）。轉身是在水裡真的轉過去（偏航角轉半圈）：
+ * 每次照雜湊決定船頭轉向鏡頭還是船尾轉向鏡頭（兩種都會出現）。碰撞框照側面看的長度縮（只會比朝左、朝右的時候小）。
+ * TURN_HOLD：停著按住反方向，先倒退大約 4 公尺才轉（0.45 秒的時候只退 1 公尺，一按就轉，太敏感）
  */
-export const TURN_HOLD = 0.45
+export const TURN_HOLD = 0.9
 export const TURN_V = 2.5
 export const TURN_T = 1.3
 /** 船身加指揮塔、桅杆的上下中間（局部座標 v；龍骨 -4.6，桅杆頂 12.4） */
@@ -106,9 +114,65 @@ for (let a = 0; a < 16; a++) {
 }
 /** 引擎熄火的時候推力剩多少 */
 export const STALL_K = 0.3
+/**
+ * 船殼溫度：每秒熱 Haz.burn（level/env.ts）、散熱 COOL × 溫度（越熱散得越快）。到 1 過熱停機：推力、升降、
+ * 所有的燈（探照燈、艙裡的燈、航行燈）全關，潛水艇被水帶著走。至少停 SHUT_T 秒，而且要冷卻到 RESTART 以下才重新啟動
+ * （還在噴發柱裡的話一直停著，噴完才冷得下來）。熱泉最多熱到 0.4（env.ts 的 VENT_BURN），只有火山會讓船過熱停機
+ */
+export const COOL = 0.35
+export const SHUT_T = 6
+export const RESTART = 0.7
+/**
+ * 重新啟動以後 GRACE 秒緊急冷卻：船殼最熱 GRACE_MAX，不會馬上又停機。不然在噴發柱附近重新啟動、還來不及離開
+ * 就又被下一次噴到，一直停機、重新啟動（被吹到超級火山上面的時候會這樣一直循環）
+ */
+export const GRACE = 4
+export const GRACE_MAX = 0.9
 /** 全速前後切換一次震掉多少冰、隔幾秒才能再震 */
 export const SHAKE_ICE = 0.2
 export const SHAKE_EVERY = 3
+/**
+ * 船殼結冰（hullIce 0～1，跟螺旋槳的冰不一樣：整艘船）：只有很冷的地方（冷度 > HULL_COLD：冷泉的鹵水、很冷的冰層）會結，
+ * 每秒結 HULL_RATE ×（冷度 − HULL_COLD）。冰越厚推力、升降越小（最多少 HULL_LOSS）；結滿（1）整艘凍住 = 冰封（fault.ts）。
+ * 離開很冷的地方每秒化 HULL_THAW（熱泉附近化得快）。冰封的時候冰比水輕，整艘往上浮 FREEZE_RISE（m/s²）
+ */
+export const HULL_COLD = 0.5
+export const HULL_RATE = 0.12
+export const HULL_LOSS = 0.45
+const HULL_THAW = 0.05
+export const FREEZE_RISE = 1.6
+/** 冰封修好以後冰剩多少（冰殼震碎了，剩一點還要離開冷水慢慢化）、幾秒內不會再結 */
+const HULL_AFTER = 0.15
+const HULL_GRACE = 10
+/**
+ * 火山打到潛水艇（Haz.hit：噴發柱正面、衝擊波、火山彈）超過 HIT_MIN 才算一次撞擊，同一次至少隔 HIT_EVERY 秒才再算。
+ * 每次撞擊照雜湊決定有沒有故障、哪一種、多嚴重：越強越容易出事、越嚴重（大部分是輕微的，偶爾很慘）
+ */
+export const HIT_MIN = 0.3
+const HIT_EVERY = 1.2
+/** 海流很強（> CURRENT_JAM m/s）還全速頂著開：每 CURRENT_EVERY 秒有一次機會把舵扳到卡住 */
+export const CURRENT_JAM = 5
+const CURRENT_EVERY = 3
+/**
+ * 撞岩壁的損傷（dent 0～1，關卡才有；不會自己消退）：撞進岩壁的速度超過 DENT_V（m/s）才算——貼著岩壁滑、輕輕碰到、
+ * 頂著岩壁推都不算。每一下加 DENT_K ×（速度 − DENT_V）²：慢慢碰幾乎沒事，半速撞上去 1 成多，
+ * 全速正面撞上去一下就去掉一半。滿了就破洞（fault.ts 的 BREACH）；補好以後量表剩 PATCH_LEFT（補丁沒有原本的船殼硬）。
+ * 已經破洞了還猛撞（一下超過 DENT_WORSE）的話洞變大
+ */
+export const DENT_V = 3.5
+export const DENT_K = 0.0016
+export const PATCH_LEFT = 0.4
+const DENT_WORSE = 0.1
+/**
+ * 進水（flood 0～1）：破洞的時候每秒進 1 / FLOOD_T[嚴重程度]（fault.ts）。水越多越重：往下沉 FLOOD_SINK × flood（m/s²），
+ * 升降、推力也越小（最多少 FLOOD_LIFT、FLOOD_THRUST）。進滿了斷電（blackout：推進、升降、燈、聲納全沒了），沉到底。
+ * 補好以後抽水機每秒抽掉 DRAIN，水位降到 POWER_BACK 以下才恢復電力
+ */
+export const FLOOD_SINK = 5
+const FLOOD_LIFT = 0.5
+const FLOOD_THRUST = 0.4
+export const DRAIN = 0.12
+export const POWER_BACK = 0.6
 
 
 export class World {
@@ -157,7 +221,41 @@ export class World {
   /** 螺旋槳上的冰（0～1）、引擎還要熄火幾秒 */
   icing = 0
   stall = 0
+  /** 船殼溫度（0～1）、是不是過熱停機中、停機至少還要幾秒、停機過幾次 */
+  heat = 0
+  off = false
+  offT = 0
+  shutdowns = 0
+  /** 重新啟動以後還有幾秒緊急冷卻 */
+  grace = 0
+  /** 故障（fault.ts；只有關卡會發生）、船殼的冰（0～1）、被猛烈撞擊的晃動（加在畫面晃動上，慢慢停） */
+  readonly faults: Faults
+  hullIce = 0
+  jolt = 0
+  /**
+   * 撞岩壁的損傷（0～1，滿了破洞）、上一次撞出損傷是什麼時候、那一下多少（HUD 閃一下）；
+   * 船裡進了多少水（0～1）、是不是進水斷電中、斷電過幾次
+   */
+  dent = 0
+  dentT = -Infinity
+  dentHit = 0
+  flood = 0
+  blackout = false
+  blackouts = 0
+  /** 量表滿的那一下決定的破洞嚴重程度（同時已經有兩種故障的話先等著）、第幾次破洞（雜湊用） */
+  private breachNext = 1
+  private breachN = 0
+  private wasBreached = false
+  private leakAcc = 0
+  private hullGrace = 0
+  private hitT = -Infinity
+  private hitN = 0
+  private currentT = 0
+  private wasFrozen = false
+  private snagT = -Infinity
   private readonly hazBubble: Float64Array
+  private readonly degasBubble: Float64Array
+  private boilAcc = 0
   private bubbleSeq = 0
   private hardSign = 0
   private hardT = -Infinity
@@ -172,22 +270,29 @@ export class World {
   /** 這一步碰到岩石的圓的法向量（collide 用；先配好，每一步不配置） */
   private readonly contact = new Float64Array(HITBOX.length * 2)
   private readonly contactPen = new Float64Array(HITBOX.length)
-  private readonly poseOut: SubPose = { x: 0, y: 0, pitch: 0, k: 1, prop: 0, propSpeed: 0, t: 0, light: true, pingAge: Infinity }
-  /** 轉身：從哪一邊轉過來、轉到哪裡了（0～1，1 = 沒在轉）、反方向按了多久 */
+  private readonly poseOut: SubPose = {
+    x: 0, y: 0, pitch: 0, k: 1, kz: 0, prop: 0, propSpeed: 0, t: 0, light: true, power: true, pingAge: Infinity, flip: 0, ice: 0, snag: 0,
+    hole: 0, holeU: 0, holeV: 0,
+  }
+  private readonly hitOut: SubPose = { ...this.poseOut }
+  /** 轉身：從哪一邊轉過來、轉到哪裡了（0～1，1 = 沒在轉）、反方向按了多久；這次船頭轉向鏡頭（1）還是船尾（-1）、轉過幾次 */
   private turnFrom = 1
   private turnP = 1
   private holdOpp = 0
+  private turnOut = 1
+  private turns = 0
 
   constructor(seed = 1, x = 0, plan?: LevelPlan) {
     this.level = plan ? new Level(plan) : null
+    this.faults = new Faults(plan ? plan.seed : seed)
     this.hazBubble = new Float64Array(plan ? plan.vents.length + plan.volcanoes.length : 0)
+    this.degasBubble = new Float64Array(plan ? plan.volcanoes.length : 0)
     if (this.level) {
       this.terrain = new Terrain(seed, this.level.shape)
       const st = this.level.plan.start
-      // 船頭朝路線一開始往的那一邊
-      const r = this.level.plan.route
-      const face = r.length > 1 && r[1].x < r[0].x - 1 ? -1 : 1
-      this.sub = { x: st.x, y: st.y, vx: 0, vy: 0, pitch: 0, prop: 0, propSpeed: 1.2, throttle: 0, light: true, face, k: face }
+      // 船頭朝路線一開始往的那一邊（一開始是直的話看更前面）
+      const face = this.level.faceAt(0)
+      this.sub = { x: st.x, y: st.y, vx: 0, vy: 0, pitch: 0, prop: 0, propSpeed: 1.2, throttle: 0, light: true, face, k: face, kz: 0 }
       this.turnFrom = face
       // 關卡沒有自動駕駛：放開就停在原地
       this.manualUntil = Infinity
@@ -195,27 +300,50 @@ export class World {
     } else {
       this.terrain = new Terrain(seed)
       const y = this.terrain.pathY(x) - BODY_MID
-      this.sub = { x, y, vx: 4.5, vy: 0, pitch: 0, prop: 0, propSpeed: 7, throttle: CRUISE, light: true, face: 1, k: 1 }
+      this.sub = { x, y, vx: 4.5, vy: 0, pitch: 0, prop: 0, propSpeed: 7, throttle: CRUISE, light: true, face: 1, k: 1, kz: 0 }
     }
     this.terrain.prefetch(x - 180, x + 200, Infinity)
   }
 
   static readonly MANUAL_HOLD = 8
 
-  /** 畫面用的姿勢：加上一點上下浮動、俯仰的晃動（不影響碰撞） */
+  /**
+   * 畫面用的姿勢：加上一點上下浮動、俯仰的晃動（不影響碰撞）。
+   * 翻覆的時候（faults.flipE 0 → 1）整艘在水裡翻過去：船頭（或船尾）轉向鏡頭、同時在畫面上轉半圈，
+   * 最後上下顛倒、船頭還是朝原來那邊（k 變號、俯仰角多 π）。繞著船身的中間轉（BODY_MID），不是繞原點：
+   * 翻過去以後碰撞框還是在同一個範圍裡（上下對調），通道一樣過得去
+   */
   pose(): SubPose {
+    return this.poseInto(this.poseOut, this.faults.flipE, this.faults.rock)
+  }
+
+  /** 碰撞用的姿勢：翻到一半的時候照比較近的那一邊（正的或整個翻過去），不會因為翻到一半變得又高又長卡在通道裡 */
+  hitPose(): SubPose {
+    return this.poseInto(this.hitOut, this.faults.flipE < 0.5 ? 0 : 1, 0)
+  }
+
+  private poseInto(p: SubPose, e: number, rock: number): SubPose {
     const s = this.sub
     const t = this.t
-    const p = this.poseOut
-    p.x = s.x
-    p.y = s.y + 0.16 * Math.sin(t * 0.8) + 0.06 * Math.sin(t * 1.9 + 1)
-    p.pitch = s.pitch + 0.012 * Math.sin(t * 0.55)
-    p.k = s.k
+    const ee = e * e * (3 - 2 * e)
+    const ang = Math.PI * ee * this.faults.flipDir
+    p.x = s.x + BODY_MID * Math.sin(ang)
+    p.y = s.y + BODY_MID * (1 - Math.cos(ang)) + 0.16 * Math.sin(t * 0.8) + 0.06 * Math.sin(t * 1.9 + 1)
+    p.pitch = s.pitch + 0.012 * Math.sin(t * 0.55) + ang + rock
+    p.flip = ang
+    p.k = e > 0 ? s.k * Math.cos(Math.PI * ee) : s.k
+    p.kz = e > 0 ? this.faults.flipDir * Math.sin(Math.PI * ee) : s.kz
     p.prop = s.prop
     p.propSpeed = s.propSpeed
     p.t = t
-    p.light = this.lamp
+    p.light = this.lampOn
+    p.power = !this.off && !this.blackout && !this.faults.has(FAULT.POWER)
     p.pingAge = t - this.lastPing
+    p.ice = this.hullIce
+    p.snag = this.faults.sev[FAULT.TANGLE] / 3
+    p.hole = HOLE_R[this.faults.sev[FAULT.BREACH]]
+    p.holeU = this.faults.holeU
+    p.holeV = this.faults.holeV
     return p
   }
 
@@ -227,18 +355,74 @@ export class World {
     s.vx = s.vy = 0
     s.throttle = 0
     s.face = s.k = this.turnFrom = face < 0 ? -1 : 1
+    s.kz = 0
     this.turnP = 1
     this.holdOpp = 0
     this.wedgeT = 0
     this.icing = 0
     this.stall = 0
+    this.heat = 0
+    this.off = false
+    this.offT = 0
+    this.grace = 0
+    this.faults.clear()
+    this.hullIce = 0
+    this.jolt = 0
+    this.dent = 0
+    this.flood = 0
+    this.blackout = false
+    this.wasBreached = false
+    this.leakAcc = 0
     this.camera.reset()
     this.terrain.prefetch(x - 180, x + 200, Infinity)
   }
 
-  /** 發一個 ping（太密的話不發，回傳 false） */
+  /**
+   * 按了一個鍵（剛按下去的那一下）：有故障的話拿去修（fault.ts）。空白鍵用掉了回傳 true（就不發聲納）；
+   * 方向鍵不管怎樣都照常駕駛（input 另外設）
+   */
+  press(key: FaultKey): boolean {
+    return this.level ? this.faults.press(key, this.t) : false
+  }
+
+  /** 空白鍵：有要抓時機的故障就拿去修，不然發聲納 */
+  action(): void {
+    if (!this.press('space')) this.ping()
+  }
+
+  /**
+   * 除錯（?fault=flip、pnpm frame 的 FAULT=）：直接讓它故障，翻覆直接翻好（看樣子、比 GPU 和 CPU 用）。
+   * names：flip tangle freeze jam power breach，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、flood=0.5 進水；
+   * 用逗號分開，例如 "flip,tangle"；sev 嚴重程度
+   */
+  debugFault(names: string, sev = 2): void {
+    if (!this.level) return
+    for (const nm of names.split(',')) {
+      const [n, v] = nm.split('=')
+      if (n === 'ice') {
+        this.hullIce = Math.min(0.99, Number(v ?? 0.6) || 0.6)
+        continue
+      }
+      if (n === 'dent') {
+        this.dent = Math.min(0.99, Number(v ?? 0.8) || 0.8)
+        continue
+      }
+      if (n === 'flood') {
+        this.flood = Math.min(1, Number(v ?? 0.5) || 0.5)
+        continue
+      }
+      const k = ['flip', 'tangle', 'freeze', 'jam', 'power', 'breach'].indexOf(n)
+      if (k < 0) continue
+      this.faults.start(k, sev, this.t)
+      if (k === FAULT.FLIP) this.faults.flipE = 1
+      if (k === FAULT.FREEZE) this.hullIce = 1
+      if (k === FAULT.BREACH) this.dent = 1
+    }
+  }
+
+  /** 發一個 ping（太密的話不發、系統當機、進水斷電的時候發不出去，回傳 false） */
   ping(): boolean {
-    if (this.t - this.lastPing < 0.45) return false
+    if (this.t - this.lastPing < 0.45 || this.faults.has(FAULT.POWER) || this.blackout) return false
     toWorld(this.pose(), DOME_U, 0, this.tmp)
     const p = new Ping(++this.pingCount, this.tmp.x, this.tmp.y, this.t)
     cast(p, this.terrain)
@@ -248,15 +432,31 @@ export class World {
     return true
   }
 
-  /** 探照燈現在亮不亮：引擎熄火的時候電壓不穩，一閃一閃；轉身轉到一半（燈朝著鏡頭或背對鏡頭）看不到光錐 */
-  get lamp(): boolean {
-    if (!this.sub.light || Math.abs(this.sub.k) < 0.35) return false
+  /** 探照燈的燈頭現在亮不亮：引擎熄火的時候電壓不穩，一閃一閃（船頭轉向鏡頭的時候燈面整個亮在眼前） */
+  get lampOn(): boolean {
+    if (!this.sub.light || this.off || this.blackout || this.faults.has(FAULT.POWER)) return false
     return this.stall <= 0 || hash1(Math.floor(this.t * 11), 977) > 0.45
   }
 
-  /** 推力剩幾成（結冰、熄火） */
+  /** 光錐畫不畫：燈亮著，而且不是轉身、翻覆轉到一半（燈朝著鏡頭或背對鏡頭，平面上的光錐畫不出來） */
+  get lamp(): boolean {
+    const e = this.faults.flipE
+    return Math.abs(this.sub.k) >= 0.35 && (e < 0.2 || e > 0.8) && this.lampOn
+  }
+
+  /**
+   * 推力剩幾成（結冰、熄火、故障、進水；過熱停機、進水斷電是 0）。系統當機的時候推進器時有時無（一陣一陣：雜湊決定每 0.3 秒有沒有電）
+   */
   get thrustK(): number {
-    return (1 - ICE_LOSS * this.icing) * (this.stall > 0 ? STALL_K : 1)
+    if (this.off || this.blackout) return 0
+    const pw = this.faults.has(FAULT.POWER) && hash1(Math.floor(this.t / 0.3), 4421) < 0.55 ? 0.2 : 1
+    return (1 - ICE_LOSS * this.icing) * (1 - HULL_LOSS * this.hullIce) * (this.stall > 0 ? STALL_K : 1) * this.faults.thrustK * pw *
+      (1 - FLOOD_THRUST * this.flood)
+  }
+
+  /** 升降剩幾成（船殼的冰、熄火、進水） */
+  get liftK(): number {
+    return (1 - HULL_LOSS * this.hullIce) * (this.stall > 0 ? 0.6 : 1) * (1 - FLOOD_LIFT * this.flood)
   }
 
   /** 是不是自動駕駛中 */
@@ -284,6 +484,19 @@ export class World {
       if (throttle === 0) brakeX = BRAKE_X
       if (lift === 0) brakeY = BRAKE_Y
     }
+    // 故障：翻覆的時候壓艙水反了（↑ 變往下）而且弱；舵卡死的時候升降卡在一個地方（不聽方向鍵）；冰封全部凍住
+    const F = this.faults
+    if (F.has(FAULT.FLIP)) lift = -0.7 * lift
+    if (F.has(FAULT.JAM)) {
+      lift = F.jamY
+      brakeY = 0
+    }
+    // 過熱停機、進水斷電：推進器、壓艙水都沒電（也不會反推煞車），只能被水帶著走
+    if (this.off || this.blackout || F.has(FAULT.FREEZE)) {
+      throttle = 0
+      lift = 0
+      brakeX = brakeY = 0
+    }
     s.throttle += (throttle - s.throttle) * Math.min(1, dt * THROTTLE_RATE)
     this.steer(dt)
     const H = this.haz
@@ -292,7 +505,8 @@ export class World {
     const rvx = s.vx - H.ux
     const rvy = s.vy - H.uy
     const ax = s.throttle * THRUST * this.thrustK - rvx * (DRAG1 + brakeX + DRAG2 * Math.abs(rvx) + H.drag) + H.ax
-    const ay = lift * LIFT * (this.stall > 0 ? 0.6 : 1) - rvy * (VDRAG + brakeY + H.drag) + H.ay
+    const ay = lift * LIFT * this.liftK - rvy * (VDRAG + brakeY + H.drag) + H.ay - H.sink + (F.has(FAULT.FREEZE) ? FREEZE_RISE : 0) -
+      FLOOD_SINK * this.flood
     s.vx += ax * dt
     s.vy += ay * dt
     s.x += s.vx * dt
@@ -303,7 +517,8 @@ export class World {
     const pitch = s.k * Math.max(-0.14, Math.min(0.14, s.vy * 0.06))
     s.pitch += (pitch - s.pitch) * Math.min(1, dt * 1.2)
     // 結冰、熄火的時候螺旋槳轉得慢（看得出來）；油門是往右的，朝左的時候往右 = 倒轉
-    const spin = (1.2 + 11 * s.throttle * s.face) * (1 - 0.7 * this.icing) * (this.stall > 0 ? 0.35 : 1)
+    const spin = this.off || this.blackout || F.has(FAULT.FREEZE) ? 0
+      : (1.2 + 11 * s.throttle * s.face) * (1 - 0.7 * this.icing) * (this.stall > 0 ? 0.35 : 1) * (1 - 0.25 * F.sev[FAULT.TANGLE])
     s.propSpeed += (spin - s.propSpeed) * Math.min(1, dt * 3)
     s.prop += s.propSpeed * dt
 
@@ -318,7 +533,10 @@ export class World {
       const back = -Math.sign(s.throttle || 1) * (0.6 + 1.6 * Math.abs(s.throttle))
       this.bubbles.spawn(this.tmp.x, this.tmp.y, back + s.vx * 0.3 + (rnd(3) - 0.5), (rnd(4) - 0.3) * 0.6, 0.06 + 0.12 * rnd(5) ** 2, 2.2 + 2.5 * rnd(6))
     }
-    if (this.level) this.hazardBubbles(dt)
+    if (this.level) {
+      this.hazardBubbles(dt)
+      this.leakBubbles(dt)
+    }
     this.bubbles.step(dt, terrain)
 
     // 聲納
@@ -342,6 +560,17 @@ export class World {
           const r = Math.hypot(dx, dy)
           if (r >= r0 && r < r1 && p.shade(dx, dy, r) > 0.5) this.blips.add(fi.x, fi.y, p.t0 + r / SPEED, ringAmp(r) * 0.9 + 0.2)
         }
+        // 漂流網、纏絲水母也有回波（混濁的水裡看不到，聲納看得到：提早知道在哪裡）
+        if (this.level) {
+          for (const n of this.level.plan.snags) {
+            if (Math.abs(n.x - p.ox) > r1 + n.amp + 2) continue
+            snagPos(n, t, this.tmp)
+            const dx = this.tmp.x - p.ox
+            const dy = this.tmp.y - p.oy
+            const r = Math.hypot(dx, dy)
+            if (r >= r0 && r < r1 && p.shade(dx, dy, r) > 0.5) this.blips.add(this.tmp.x, this.tmp.y, p.t0 + r / SPEED, ringAmp(r) + 0.3)
+          }
+        }
       }
       updateEcho(terrain, p, t)
     }
@@ -352,7 +581,8 @@ export class World {
     this.follow(dt)
     if (this.level) {
       this.level.update(this)
-      const a = this.level.shake(s.x, t)
+      this.jolt = Math.max(0, this.jolt - dt * 1.5)
+      const a = this.level.shake(s.x, t) + 0.6 * this.jolt
       this.shake.x = a * Math.sin(t * 37)
       this.shake.y = a * 0.7 * Math.sin(t * 29 + 1)
     }
@@ -362,11 +592,20 @@ export class World {
   }
 
   /**
-   * 轉身：要朝哪邊（自由探索的自動駕駛往右；RouteBot 直接指定；玩家按著反方向一陣子就轉），轉的時候 k 從一邊慢慢變到另一邊
+   * 轉身：要朝哪邊（自由探索的自動駕駛往右；RouteBot 直接指定；玩家按著反方向一陣子就轉）。
+   * 轉的時候偏航角轉半圈：k（cos）從一邊慢慢變到另一邊，kz（sin）是船頭或船尾轉向鏡頭多少
    */
   private steer(dt: number): void {
     const s = this.sub
     const input = this.input
+    // 翻覆的時候不能轉身（翻轉跟轉身都會動到偏航角）；翻的那一下如果正在轉身，直接轉完
+    if (this.faults.flipE > 0) {
+      this.turnP = 1
+      this.holdOpp = 0
+      s.k = s.face
+      s.kz = 0
+      return
+    }
     let want = 0
     if (this.autopilot) want = 1
     else if (input.face !== 0) want = Math.sign(input.face)
@@ -380,12 +619,18 @@ export class World {
       s.face = want
       this.turnP = 0
       this.holdOpp = 0
+      // 船頭轉向鏡頭還是船尾轉向鏡頭：每次照雜湊決定（同樣的操作每次一樣，測試、pnpm frame 才能重現）
+      this.turnOut = hash1(++this.turns, 7717) < 0.5 ? 1 : -1
     }
     if (this.turnP < 1) {
       this.turnP = Math.min(1, this.turnP + dt / TURN_T)
       const e = this.turnP * this.turnP * (3 - 2 * this.turnP)
       s.k = this.turnFrom * Math.cos(Math.PI * e)
-    } else s.k = s.face
+      s.kz = this.turnOut * Math.sin(Math.PI * e)
+    } else {
+      s.k = s.face
+      s.kz = 0
+    }
   }
 
   /** 是不是正在轉身 */
@@ -423,6 +668,162 @@ export class World {
     }
     if (H.shock > 0.25) this.stall = Math.max(this.stall, 1.2 + 2 * H.shock)
     this.stall = Math.max(0, this.stall - dt)
+    // 船殼溫度：熱到 1 過熱停機，冷下來（而且停夠久）才重新啟動
+    this.heat = Math.max(0, Math.min(this.grace > 0 ? GRACE_MAX : 1, this.heat + (H.burn - COOL * this.heat) * dt))
+    this.grace = Math.max(0, this.grace - dt)
+    if (!this.off && this.heat >= 1) {
+      this.off = true
+      this.offT = SHUT_T
+      this.shutdowns++
+    }
+    if (this.off) {
+      this.offT -= dt
+      if (this.offT <= 0 && this.heat < RESTART) {
+        this.off = false
+        this.grace = GRACE
+      }
+    }
+    this.faultsStep(dt, H)
+  }
+
+  /**
+   * 故障（fault.ts）：船殼結冰到冰封、火山撞擊、強烈海流扳舵、混濁的水裡的漂流網纏住螺旋槳。
+   * 會不會出事、哪一種、多嚴重都照雜湊（第幾次撞擊）決定：同樣的操作每次一樣
+   */
+  private faultsStep(dt: number, H: Haz): void {
+    const s = this.sub
+    const t = this.t
+    const F = this.faults
+    const plan = this.level!.plan
+    F.step(dt, t, s.throttle)
+    // 船殼結冰：很冷的地方才結；結滿就冰封。冰封的時候每抓準一次冰裂開一些
+    if (!F.has(FAULT.FREEZE)) {
+      this.hullGrace = Math.max(0, this.hullGrace - dt)
+      const grow = this.hullGrace > 0 ? 0 : HULL_RATE * Math.max(0, H.cold - HULL_COLD)
+      const melt = (H.cold < HULL_COLD ? HULL_THAW : 0) + H.heat * MELT
+      this.hullIce = Math.max(0, Math.min(1, this.hullIce + (grow - melt) * dt))
+      if (this.hullIce >= 1) {
+        // 越冷凍得越死（要抓準越多次、亮的那一格越窄）。已經有兩種故障的話先不凍住（冰停在快滿）
+        if (F.start(FAULT.FREEZE, H.cold > 1.1 ? 3 : H.cold > 0.8 ? 2 : 1, t)) this.burst(12, 0)
+        else this.hullIce = 0.97
+      }
+    } else this.hullIce = 1 - 0.45 * F.prog[FAULT.FREEZE]
+    if (this.wasFrozen && !F.has(FAULT.FREEZE)) {
+      // 冰封解開：冰殼裂開、碎冰噴出去；剩下的冰要離開冷水慢慢化，幾秒內不會再結
+      this.hullIce = HULL_AFTER
+      this.hullGrace = HULL_GRACE
+      this.burst(18, 0)
+    }
+    this.wasFrozen = F.has(FAULT.FREEZE)
+    const seed = plan.seed
+    // 火山撞擊：越強越容易出事、越嚴重
+    if (H.hit > HIT_MIN && t - this.hitT > HIT_EVERY && !this.off) {
+      this.hitT = t
+      const n = ++this.hitN
+      this.jolt = Math.min(1.5, this.jolt + 0.3 + 0.4 * H.hit)
+      const f = impactFault(n, seed, H.hit)
+      if (f >= 0) {
+        const k = f % 10
+        const sev = Math.floor(f / 10)
+        if (F.start(k, sev, t)) {
+          this.burst(10 + 6 * sev, 1)
+          if (k === FAULT.FLIP) {
+            // 翻過去的那一下整艘被甩開
+            s.vx += (hash1(n, seed + 7019) - 0.5) * 12
+            s.vy += 3 + 3 * hash1(n, seed + 7027)
+            this.jolt = 1.5
+          }
+        }
+      }
+    }
+    // 強烈的海流：全速頂著開的話，舵有機會被扳到卡住
+    const cur = Math.hypot(H.ux, H.uy)
+    if (cur > CURRENT_JAM && Math.abs(s.throttle) > 0.7) {
+      this.currentT += dt
+      if (this.currentT > CURRENT_EVERY) {
+        this.currentT = 0
+        if (hash1(++this.hitN * 3, seed + 7013) < 0.3) F.start(FAULT.JAM, cur > 9 ? 2 : 1, t)
+      }
+    } else this.currentT = Math.max(0, this.currentT - dt)
+    // 漂流網、纏絲水母：碰到船尾就纏住螺旋槳（大的纏得比較嚴重）
+    const sev = snagTouch(plan, s.x, s.y, this.sub.k, t)
+    if (sev > 0 && t - this.snagT > 1 && F.start(FAULT.TANGLE, sev, t)) {
+      this.snagT = t
+      this.burst(8, 2)
+    }
+    // 撞岩壁的損傷滿了：破洞（同時已經有兩種故障的話先等著，量表停在滿的，一有空檔就破）
+    if (this.dent >= 1 && !F.has(FAULT.BREACH) && F.start(FAULT.BREACH, this.breachNext, t)) this.burst(10 + 5 * this.breachNext, 3)
+    // 進水：破洞的時候越進越多，滿了斷電；補好以後抽水，水位降下來才恢復電力
+    const bs = F.sev[FAULT.BREACH]
+    this.flood = bs > 0 ? Math.min(1, this.flood + dt / FLOOD_T[bs]) : Math.max(0, this.flood - DRAIN * dt)
+    if (this.flood >= 1 && !this.blackout) {
+      this.blackout = true
+      this.blackouts++
+    }
+    if (this.blackout && bs === 0 && this.flood < POWER_BACK) this.blackout = false
+    // 補好了：量表剩一點（補丁沒有原本的船殼硬）
+    if (this.wasBreached && bs === 0) this.dent = PATCH_LEFT
+    this.wasBreached = bs > 0
+  }
+
+  /**
+   * 撞進岩壁（速度 v m/s，只算往牆裡的那一部分）：累積損傷（關卡才有）。量表滿的那一下照雜湊、撞得多猛決定破洞多嚴重；
+   * 已經破洞了還猛撞的話洞變大
+   */
+  private dentBy(v: number): void {
+    if (v <= DENT_V) return
+    const d = DENT_K * (v - DENT_V) * (v - DENT_V)
+    const F = this.faults
+    this.dentT = this.t
+    this.dentHit = d
+    const bs = F.sev[FAULT.BREACH]
+    if (bs > 0) {
+      if (d > DENT_WORSE && bs < 3) F.start(FAULT.BREACH, bs + 1, this.t)
+      return
+    }
+    if (this.dent < 1 && this.dent + d >= 1) this.breachNext = breachSev(++this.breachN, this.level!.plan.seed, v)
+    this.dent = Math.min(1, this.dent + d)
+  }
+
+  /**
+   * 破洞的時候空氣從洞口一直冒出去（進的水越多冒得越少；決定性：雜湊）。洞在朝鏡頭的那一面，空氣沿著船殼往上竄：
+   * 從洞口正上方的船殼上緣（指揮塔那一段是塔頂；翻過去的時候是朝上的龍骨那一邊）冒出來。
+   * 直接從洞口冒的話畫不出來（氣泡蓋在潛水艇上的不畫），要浮過整片船身才看得到
+   */
+  private leakBubbles(dt: number): void {
+    const F = this.faults
+    const bs = F.sev[FAULT.BREACH]
+    if (bs === 0) {
+      this.leakAcc = 0
+      return
+    }
+    this.leakAcc += (5 + 5 * bs) * (1 - 0.75 * this.flood) * dt
+    if (this.leakAcc < 1) return
+    const pose = this.pose()
+    const flipped = Math.abs(pose.flip) > Math.PI / 2
+    const seed = this.level!.plan.seed + 3329
+    while (this.leakAcc >= 1) {
+      this.leakAcc--
+      const n = this.bubbleSeq++ * 7
+      const u = F.holeU + (hash1(n + 1, seed) - 0.5) * 1.6 * HOLE_R[bs]
+      const top = flipped ? -(hullHalf(u) + 0.4) : u > SAIL_U0 && u < SAIL_U1 ? SAIL_TOP + 0.3 : hullHalf(u) + DECK_H + 0.4
+      toWorld(pose, u, top, this.tmp)
+      this.bubbles.spawn(this.tmp.x, this.tmp.y, (hash1(n + 3, seed) - 0.5) * 1.5 + this.sub.vx * 0.5, 0.8 + 1.6 * hash1(n + 4, seed),
+        0.06 + 0.16 * hash1(n + 5, seed), 1.5 + 2 * hash1(n + 6, seed))
+    }
+  }
+
+  /** 出事的那一下：船身附近冒一陣氣泡（kind 0 冰封、1 撞擊、2 纏住、3 破洞：冒的地方不一樣） */
+  private burst(n: number, kind: number): void {
+    const pose = this.pose()
+    const seed = this.level ? this.level.plan.seed : 0
+    const F = this.faults
+    for (let k = 0; k < n; k++) {
+      const r = (m: number): number => hash1(this.bubbleSeq++ * 7 + m, seed + 3313)
+      const u = kind === 2 ? -15 - 3 * r(1) : kind === 3 ? F.holeU + (r(1) - 0.5) * 3 : (r(1) - 0.5) * 30
+      toWorld(pose, u, kind === 3 ? F.holeV + (r(2) - 0.5) * 2 : (r(2) - 0.4) * 8, this.tmp)
+      this.bubbles.spawn(this.tmp.x, this.tmp.y, (r(3) - 0.5) * 5, (r(4) - 0.2) * 4, 0.1 + 0.25 * r(5), 1.2 + 2 * r(6))
+    }
   }
 
   /**
@@ -432,8 +833,9 @@ export class World {
   private drive(dt: number): [number, number] {
     const s = this.sub
     const target = this.terrain.pathY(s.x + SIGHT) - BODY_MID
-    // 差多少就升降多少（差 4 公尺以上全力），再減一點現在的升降速度（快到的時候不要衝過頭）
-    const lift = Math.max(-1, Math.min(1, (target - s.y) * 0.25 - s.vy * 0.15))
+    // 差多少就升降多少，再減一點現在的升降速度（快到的時候不要衝過頭）。係數是照升降力 8.6 調的：
+    // 升降力變大了，換算回一樣的加速度（不然會衝過頭、修過頭）；差很多的時候一樣全力
+    const lift = Math.max(-1, Math.min(1, ((target - s.y) * 0.25 - s.vy * 0.15) * (8.6 / LIFT)))
     if (this.t < this.reverseUntil) return [-0.5, lift]
     if (s.throttle > 0.3 && s.vx < 0.25) this.stuck += dt
     else this.stuck = Math.max(0, this.stuck - dt * 2)
@@ -447,7 +849,7 @@ export class World {
   /** 碰到岩壁：沿著法向量推出來、去掉往牆裡的速度 */
   private collide(dt: number): void {
     const s = this.sub
-    const pose = this.pose()
+    const pose = this.hitPose()
     const cn = this.contact
     const cp = this.contactPen
     let px = 0
@@ -501,11 +903,12 @@ export class World {
       }
     }
     if (hitV > 0) this.bump = Math.min(1, this.bump + Math.min(1, hitV * 0.5))
+    if (this.level) this.dentBy(hitV)
   }
 
   /** 潛水艇原點在 (x, y)（俯仰、左右照現在的）的時候，碰撞框最多陷進岩石多深（負的 = 離岩石還有多遠） */
   private penAt(x: number, y: number): number {
-    const p = this.pose()
+    const p = this.hitPose()
     const c = Math.cos(p.pitch)
     const sn = Math.sin(p.pitch)
     const dy = p.y - this.sub.y
@@ -614,10 +1017,28 @@ export class World {
       const acc = k++
       if (Math.abs(c.x - cx) > this.viewW + 20 + 30 * c.s) continue
       const s = volcNow(c, t, this.cn)
-      this.hazBubble[acc] += (s.erupt * 40 * c.s + s.warn * 5 + s.sh * 60) * dt
+      this.hazBubble[acc] += (s.erupt * 40 * Math.sqrt(c.s) + s.warn * 5 + s.sh * 60) * dt
       while (this.hazBubble[acc] >= 1) {
         this.hazBubble[acc]--
         this.bubbles.spawn(c.x + (rnd() - 0.5) * 3 * c.s, c.y + 0.6, (rnd() - 0.5) * 2.5 * c.s, 3 + 6 * s.erupt * rnd() * Math.sqrt(c.s), 0.1 + 0.3 * rnd() ** 2, 3 + 3 * rnd())
+      }
+      // 脫氣：火山口一直冒一柱細細密密的氣泡（水變輕，潛水艇經過會往下掉）
+      const dk = acc - plan.vents.length
+      this.degasBubble[dk] += s.degas * (16 + 8 * c.s) * dt
+      while (this.degasBubble[dk] >= 1) {
+        this.degasBubble[dk]--
+        const r = rnd()
+        this.bubbles.spawn(c.x + (rnd() - 0.5) * 2.4 * s.s6, c.y + 0.6, (rnd() - 0.5) * 0.8, 3.5 + 2.5 * r, 0.05 + 0.12 * rnd() ** 2, 4 + 3 * rnd())
+      }
+    }
+    // 船殼很燙：整艘冒泡（水在船殼上滾）
+    this.boilAcc += Math.max(0, this.heat - 0.45) * 60 * dt
+    if (this.boilAcc >= 1) {
+      const pose = this.pose()
+      while (this.boilAcc >= 1) {
+        this.boilAcc--
+        toWorld(pose, (rnd() - 0.5) * 30, (rnd() - 0.4) * 7, this.tmp)
+        this.bubbles.spawn(this.tmp.x, this.tmp.y, (rnd() - 0.5) * 0.6, 1.5 + 2 * rnd(), 0.05 + 0.12 * rnd() ** 2, 1 + 1.5 * rnd())
       }
     }
   }

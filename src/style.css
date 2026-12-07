@@ -142,6 +142,25 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* 船殼溫度：過熱變紅、過熱停機的時候閃 */
+.gauge.hidden {
+  display: none;
+}
+
+.gauge.hot .v {
+  color: #ff7a4a;
+}
+
+.gauge.off .v {
+  animation: warn-blink 0.6s steps(2, jump-none) infinite;
+}
+
+/* 船殼的損傷：剛撞出損傷的那一下閃白 */
+.gauge.hit .v {
+  color: #fff;
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.8);
+}
+
 /*
  * 小聲納螢幕（點字畫的圓形顯示，ui/scope.ts）：好幾層一樣大的 <pre> 疊在一起，每層一種顏色。
  * 寬度跟著字走（max-content），才量得到點的大小
@@ -227,6 +246,56 @@ body {
   50% {
     border-color: rgba(255, 196, 100, 0.15);
   }
+}
+
+/*
+ * 搶修面板（關卡出故障的時候）：畫面下方正中間（潛水艇在畫面中間，不要擋住它）。
+ * 等寬排版（進度條、抓時機的條才對得齊）；修對一下閃綠、按錯閃紅，危急的時候邊框一直閃。
+ * 手機的寬度放不下一整行說明：太長的行換行（pre-wrap），面板不會超出畫面兩邊
+ */
+.repair {
+  position: absolute;
+  left: 50%;
+  bottom: 6%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  /* 照內容的寬度（left: 50% 的話可用寬度只剩一半，不設會在半個畫面就換行），超過畫面才換行 */
+  width: max-content;
+  max-width: calc(100% - 2 * var(--gap));
+  padding: 0.4em 0.9em;
+  font-size: 0.92em;
+  background: rgba(24, 4, 4, 0.82);
+  border: 1px solid rgba(255, 90, 70, 0.55);
+  border-left: 3px solid #ff5a46;
+  color: #ffd2c4;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  line-height: 1.45;
+  transition: background-color 0.15s ease-out;
+}
+
+.repair.good {
+  background: rgba(4, 40, 24, 0.88);
+}
+
+.repair.bad {
+  background: rgba(70, 0, 0, 0.92);
+}
+
+.repair.sev3 {
+  animation: repair-blink 0.5s steps(2, jump-none) infinite;
+}
+
+@keyframes repair-blink {
+  50% {
+    border-color: rgba(255, 90, 70, 0.1);
+  }
+}
+
+/* 系統當機：聲納的面板整個暗掉、閃一下雜訊 */
+.panel.sonar.dead {
+  opacity: 0.35;
+  filter: grayscale(1);
 }
 
 .banner {

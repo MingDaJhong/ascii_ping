@@ -28,10 +28,10 @@ import { type Field, makeField, OBJ, resolve, SX, SY } from './field'
 import { clamp, hashInt, smoothstep, vnoise2 } from './noise'
 import { eachSnow, SNOW_LAYERS } from './ocean'
 import { blipDecay, echoDecayFast, RANGE, RING_TAIL, ringAmp, ringProfile, SPEED, type Ping } from './sonar'
-import { HIT, kDiv, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
+import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, TMAT, Y0 } from './terrain'
 import {
-  ACOUSTIC, beaconAt, EMBERS, emberAt, envCell, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
+  ACOUSTIC, beaconAt, snagAt, SNAG_DOWN, SNAG_PAD, BOMBS, bombAt, type Bomb, BURST, DOUBLE, EMBERS, emberAt, envCell, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
   ventHalfW, ventSway, type Ember, type EnvCell, type FloeHit, type Lava, type Spot,
 } from './level/env'
 import { BODY_MID } from './level/plan'
@@ -221,6 +221,7 @@ export class Renderer {
   private readonly lava: Lava = { g: 0, l: 0 }
   private readonly fh: FloeHit = { a: 0, v: 0, m: 0 }
   private readonly ember: Ember = { x: 0, y: 0, v: 0 }
+  private readonly bomb: Bomb = { x: 0, y: 0, r: 0, v: 0, vx: 0, vy: 0 }
 
   /** densK：密度設定（1～2.5），海雪的數量跟著多一點 */
   render(w: World, W: number, H: number, densK = 1): Field {
@@ -641,6 +642,7 @@ export class Renderer {
     const SH = f.H * SY
     const pose = w.pose()
     const mps = this.mps
+    this.sprite.prepare(pose, mps)
     const [bx0, by0, bx1, by1] = subBounds(pose)
     const i0 = Math.max(0, Math.floor((bx0 - this.x0) / mps))
     const i1 = Math.min(SW - 1, Math.ceil((bx1 - this.x0) / mps))
@@ -648,8 +650,6 @@ export class Renderer {
     const j1 = Math.min(SH - 1, Math.ceil((this.y0 - by0) / mps))
     const c = Math.cos(pose.pitch)
     const s = Math.sin(pose.pitch)
-    // 朝左、轉身：局部的 u 要除以船身左右的比例
-    const ik = 1 / kDiv(pose.k)
     // 剛發出去的波前掃過船身：船身亮一圈
     const sweep: Ping[] = []
     for (const p of w.pings) if (p.radius(w.t) < 45) sweep.push(p)
@@ -659,9 +659,8 @@ export class Renderer {
       for (let i = i0; i <= i1; i++) {
         const x = this.x0 + (i + 0.5) * mps
         const dx = x - pose.x
-        const u = (dx * c + dy * s) * ik
-        const v = -dx * s + dy * c
-        if (!this.sprite.shade(u, v, pose, mps)) continue
+        // 畫面座標（去掉俯仰角）：朝左、轉身由 shade 照偏航角算
+        if (!this.sprite.shade(dx * c + dy * s, -dx * s + dy * c, pose, mps)) continue
         let val = HIT.v
         let m = HIT.m
         for (const p of sweep) {
@@ -704,6 +703,7 @@ export class Renderer {
   private hazards(): void {
     this.jets()
     if (this.env.beacon) this.beacon()
+    if (this.env.nSnag > 0) this.snags()
   }
 
   /**
@@ -827,6 +827,33 @@ export class Renderer {
     return m
   }
 
+  /** 漂流網、纏絲水母（env.ts 的 snagAt）：每一團只看它的框裡的海水取樣點 */
+  private snags(): void {
+    const { field: f, env: E, spot } = this
+    const { SW, sv, sm, so } = f
+    const SH = f.H * SY
+    const mps = this.mps
+    const x0 = this.x0
+    for (let k = 0; k < E.nSnag; k++) {
+      const n = E.snags[k]
+      const i0 = Math.max(0, Math.floor((n.x - n.r - SNAG_PAD - x0) / mps))
+      const i1 = Math.min(SW - 1, Math.ceil((n.x + n.r + SNAG_PAD - x0) / mps))
+      const j0 = Math.max(0, Math.floor((this.y0 - (n.y + n.r + SNAG_PAD)) / mps))
+      const j1 = Math.min(SH - 1, Math.ceil((this.y0 - (n.y - SNAG_DOWN * n.r)) / mps))
+      for (let j = j0; j <= j1; j++) {
+        const y = this.y0 - (j + 0.5) * mps
+        for (let i = i0, q = j * SW + i0; i <= i1; i++, q++) {
+          if (so[q] !== OBJ.WATER) continue
+          snagAt(E, k, x0 + (i + 0.5) * mps, y, spot)
+          if (spot.v > sv[q]) {
+            sv[q] = spot.v
+            sm[q] = spot.mat
+          }
+        }
+      }
+    }
+  }
+
   /**
    * 信標：桿子、燈、往外的訊號圈、目的地那一圈。都是細細的線，所以每一列只看線經過的那幾段
    * （整個框都看的話，2.5× 的時候要看五十幾萬個取樣點）。寬度多留一個取樣點
@@ -869,10 +896,14 @@ export class Renderer {
     }
   }
 
-  /** 火山噴出來的熔岩碎塊（一個取樣點一顆，在海水上） */
+  /**
+   * 火山噴出來的熔岩碎塊（一個取樣點一顆，在海水上）、火山彈（一顆是一個圓：中間亮、邊上暗一點，
+   * 跟 GPU 版的 SPRITE_FRAG 一樣：圓外面半個取樣點以內畫一半亮）
+   */
   private embers(): void {
-    const { field: f, env: E, ember: o } = this
+    const { field: f, env: E, ember: o, bomb: b } = this
     const { sv, sm, so } = f
+    const mps = this.mps
     for (let n = 0; n < E.nVolc; n++) {
       const c = E.volcs[n]
       for (let e = 0; e < EMBERS; e++) {
@@ -882,6 +913,29 @@ export class Renderer {
         if (o.v > sv[k]) {
           sv[k] = o.v
           sm[k] = MAT.EMBER
+        }
+      }
+      if (c.type !== BURST && c.type !== DOUBLE) continue
+      for (let e = 0; e < BOMBS; e++) {
+        if (!bombAt(c, e, b)) continue
+        const nn = Math.ceil(b.r / mps)
+        const ci = Math.floor((b.x - this.x0) / mps)
+        const cj = Math.floor((this.y0 - b.y) / mps)
+        for (let dj = -nn; dj <= nn; dj++) {
+          for (let di = -nn; di <= nn; di++) {
+            const i = ci + di
+            const j = cj + dj
+            if (i < 0 || j < 0 || i >= f.SW || j >= f.H * SY) continue
+            const d = Math.hypot(this.x0 + (i + 0.5) * mps - b.x, this.y0 - (j + 0.5) * mps - b.y)
+            if (d > b.r + 0.5 * mps) continue
+            const k = j * f.SW + i
+            if (so[k] !== OBJ.WATER) continue
+            const v = b.v * (d < b.r ? 1 - 0.35 * (d / b.r) : 0.5)
+            if (v > sv[k]) {
+              sv[k] = v
+              sm[k] = MAT.EMBER
+            }
+          }
         }
       }
     }

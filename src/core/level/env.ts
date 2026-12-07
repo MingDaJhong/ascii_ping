@@ -12,14 +12,17 @@
  * - 每個取樣點、每一格的公式（下面的 jetAt、lavaAt、envCell、floeAt…），GLSL 照抄
  *
  * 對潛水艇的影響（hazardAt）在 world.ts 每一步算：熱泉、噴發柱往上推（冷泉往下）、亂流左右甩、噴發的衝擊波一圈往外推、
- * 火山灰和濁流裡推不動（阻力）、海流帶著走、冷的地方螺旋槳結冰、熱的地方化冰
+ * 火山灰和濁流裡推不動（阻力）、海流帶著走、冷的地方螺旋槳結冰、熱的地方化冰。
+ * 火山另外會讓船殼變熱（burn）：噴發柱、火山彈、熔岩流、火山口、熱的火山灰；熱到 100% 過熱停機（world.ts）。
+ * 熱泉也會熱，但加起來最多 VENT_BURN（溫度停在一半以下，永遠不會停機）：火山的危險等級比地熱高很多。
+ * 有的火山一直冒氣泡（脫氣）：水變輕，潛水艇往下掉（sink）
  *
  * 改這裡的公式要一起改 platform/gpu/glsl.ts 的 ENV（?debug 按 K 跟 CPU 版比）
  */
 import { MAT } from '../grid'
-import { fbm1, hash2, vnoise1, VNoise } from '../noise'
+import { fbm1, hash2, vnoise1, vnoise2, VNoise } from '../noise'
 import { blink } from '../sub'
-import { BODY_MID, CHATTER, FLOE_PAR, GEYSER, GOAL_R, type LevelPlan, PULSE, type Vent, type Volcano, type Zone } from './plan'
+import { BODY_MID, CHATTER, FLOE_PAR, GEYSER, GOAL_R, type LevelPlan, PULSE, type Snag, SUPER, type Vent, type Volcano, type Zone } from './plan'
 
 const mod = (a: number, b: number): number => ((a % b) + b) % b
 const ramp = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x)
@@ -74,7 +77,7 @@ function ventEvent(v: Vent, n: number, o: VEv): VEv {
   } else if (v.kind === GEYSER) {
     skip = 0.45
     o.warn = 1.2 + 1.5 * h(1)
-    o.dur = 3 + 3 * h(2)
+    o.dur = 2.6 + 3.8 * h(2)
     o.I = 1.0 + 0.5 * h(3)
   } else {
     skip = 0.12
@@ -83,8 +86,8 @@ function ventEvent(v: Vent, n: number, o: VEv): VEv {
     o.I = 0.6 + 0.5 * h(3)
   }
   o.on = h(0) >= skip
-  // 一輪裡一定放得下：警告 + 噴 + 安靜的空檔（噴太久的話縮短）
-  o.dur = Math.min(o.dur, Math.max(0.3, v.period - o.warn - QUIET_V))
+  // 一輪裡一定放得下：警告 + 噴 + 安靜的空檔（噴太久的話縮短；縮短的長度也要亂，不然週期短的熱泉每次都噴一樣久）
+  o.dur = Math.min(o.dur, Math.max(0.3, v.period - o.warn - QUIET_V) * (0.55 + 0.45 * h(5)))
   o.start = h(4) * Math.max(0, v.period - o.warn - o.dur - QUIET_V)
   return o
 }
@@ -136,13 +139,44 @@ export function ventSway(v: VentNow, hp: number, t: number): number {
 }
 
 // ── 火山 ─────────────────────────────────────────────────────────
-/** 噴發柱多高（大小 1 的火山）、推潛水艇多強、衝擊波多強；熔岩碎塊幾顆 */
-export const PLUME_H = 42
-export const VOLC_ACC = 18
-export const SHOCK_ACC = 70
-export const EMBERS = 56
-/** 每一格最後至少安靜多久（秒） */
+/** 噴發柱多高（大小 1 的火山；最高到洞頂）、往上長到多高就不再變寬、推潛水艇多強、衝擊波多強；熔岩碎塊、火山彈幾顆 */
+export const PLUME_H = 55
+export const PLUME_W = 45
+export const VOLC_ACC = 28
+export const SHOCK_ACC = 150
+export const EMBERS = 96
+export const BOMBS = 24
+/** 火山彈掉下來多快（公尺／秒²） */
+export const BOMB_G = 6.8
+/**
+ * 每一格最後至少安靜多久（秒）：大小 1 的火山 QUIET_C，越大越久（每大 1 多 QUIET_S 秒）。
+ * 超級火山的噴發柱加上船身大約 100～140 公尺寬（越高越寬），全速（21 m/s）要 5～7 秒才穿得過去，所以留 10 秒左右
+ */
 export const QUIET_C = 3.5
+export const QUIET_S = 1.8
+export const quietOf = (c: { s: number }): number => QUIET_C + QUIET_S * Math.max(0, c.s - 1)
+/**
+ * 船殼每秒熱多少（burn，乘在「被噴到多少」上）：噴發柱、火山彈打到、衝擊波經過、火山口附近、熔岩流上面、熱的火山灰。
+ * 散熱是 world.ts 的 COOL × 溫度：噴發柱的正中間一秒多就過熱，邊上熱不到停機
+ */
+export const BURN_PLUME = 1.3
+export const BURN_BOMB = 4
+export const BURN_SHOCK = 2.5
+export const BURN_CRATER = 0.5
+export const BURN_FLOW = 0.22
+export const BURN_ASH = 0.2
+/**
+ * 熱泉（一串加起來）、噴發柱最多推多大力（公尺／秒²）：再大的話潛水艇被壓在天花板上，碰撞每一步推出來的追不上，
+ * 會陷進岩石裡（每秒 30 格的時候大約陷 2 × 加速度 / 900 公尺）
+ */
+export const PUSH_MAX = 32
+export const PLUME_MAX = 60
+/** 熱泉最多把潛水艇往上推到多快（公尺／秒，噴得越高越快；再快就不推了） */
+export const ventVmax = (h: number): number => 6 + 0.15 * h
+/** 熱泉加起來最多熱多少（每秒）：散熱 0.35 × 溫度，所以溫度最多 0.4，不會停機 */
+export const VENT_BURN = 0.14
+/** 脫氣的氣泡柱：水變輕，往下掉多快（公尺／秒²，乘在 degas 上；升降 LIFT 8.6，按著 ↑ 還是上得去） */
+export const DEGAS_ACC = 5
 /** 火山的時間軸（volcU）最多快慢多少 */
 const WARP = 0.35
 /** 噴發的種類：沒有、只有地震（虛驚一場）、突然的爆發、很久的噴發、連著兩次 */
@@ -152,8 +186,11 @@ export const BURST = 2
 export const LONG = 3
 export const DOUBLE = 4
 /** 衝擊波從火山口往外跑多久（秒）、多快（大小 1 的火山，公尺／秒） */
-export const SHOCK_T = 1.6
-export const SHOCK_V = 28
+export const SHOCK_T = 1.8
+export const SHOCK_V = 40
+/** 火山群一輪是連鎖爆發的機率（整群一座接一座炸開）；超級火山一輪是特大爆發的機率 */
+export const CASCADE_P = 0.3
+export const MEGA_P = 0.2
 
 export interface VolcNow {
   x: number
@@ -163,12 +200,29 @@ export interface VolcNow {
   warn: number
   /** 火山口的熔岩多亮 */
   glow: number
-  /** 這一次（或上一次）噴發開始以後幾秒、哪一格（熔岩碎塊的亂數用）、噴多久、多強、哪一種 */
+  /** 這一次（或上一次）噴發開始以後幾秒、哪一格（熔岩碎塊的亂數用）、噴多久、多強、哪一種；連噴兩次的第二次在第幾秒（沒有是 -1） */
   te: number
   cycle: number
   D: number
   I: number
   type: number
+  t2: number
+  /** 這一輪是整群的連鎖爆發（警告用） */
+  chain: boolean
+  /** 山坡上的熔岩流多亮（0 = 沒有；快要噴、噴的時候、剛噴完最亮）、往左右流多遠 */
+  flowA: number
+  flowL: number
+  flowR: number
+  /** 山的形狀（熔岩流貼著山坡流、在熔岩流上面會熱）：山腳、山高、左右的山腳多遠 */
+  floor: number
+  h: number
+  halfL: number
+  halfR: number
+  /** 沒在噴的時候一直冒的濃煙、氣泡柱（脫氣）現在多強 */
+  fume: number
+  degas: number
+  /** 火山口到洞頂多高（噴發柱、煙、氣泡最高到這裡） */
+  room: number
   /** 火山灰：多濃、多大、飄多高；噴發柱現在多高 */
   ashD: number
   ashR: number
@@ -185,8 +239,8 @@ export interface VolcNow {
 }
 
 export const newVolcNow = (): VolcNow => ({
-  x: 0, y: 0, erupt: 0, warn: 0, glow: 0, te: 0, cycle: 0, D: 0, I: 0, type: 0, ashD: 0, ashR: 0, rise: 0, H: 0, shR: 0, sh: 0, s: 1, s6: 1, s7: 1,
-  seed: 0,
+  x: 0, y: 0, erupt: 0, warn: 0, glow: 0, te: 0, cycle: 0, D: 0, I: 0, type: 0, t2: -1, chain: false, flowA: 0, flowL: 0, flowR: 0, floor: 0, h: 1, halfL: 1, halfR: 1,
+  fume: 0, degas: 0, room: 1e3, ashD: 0, ashR: 0, rise: 0, H: 0, shR: 0, sh: 0, s: 1, s6: 1, s7: 1, seed: 0,
 })
 
 interface CEv {
@@ -197,15 +251,40 @@ interface CEv {
   I: number
   b1: number
   gap: number
+  /** 這一輪是不是整群的連鎖爆發 */
+  chain: boolean
 }
-const cev: CEv = { type: 0, start: 0, warn: 0, dur: 0, I: 0, b1: 0, gap: 0 }
+const cev: CEv = { type: 0, start: 0, warn: 0, dur: 0, I: 0, b1: 0, gap: 0, chain: false }
 
-/** 火山第 n 格的事件 */
+/**
+ * 火山第 n 格的事件。越大的火山越常真的噴（很少整格沒事、只有地震）、噴得越久、越強
+ */
 function volcEvent(c: Volcano, n: number, o: CEv): CEv {
   const h = (k: number): number => hash2(n, k, c.seed * 17 + 3)
-  const r = h(0)
+  const big = Math.max(0, c.s - 1.5)
+  const lift = Math.min(0.1, 0.03 * big)
+  // 小的（寄生火山）比較常只冒煙、地震：沒噴的機率 29%（普通的 20%）
+  const r = c.s < 1 ? 1.12 * h(0) - 0.12 : lift + (1 - lift) * h(0)
+  const L = 1 + 0.15 * big
+  const up = 0.08 * Math.min(3, big)
   o.b1 = 0
   o.gap = 0
+  o.chain = false
+  // 連鎖爆發（同一群共用的雜湊，整群一起決定）：主火山先炸，其他的照離主火山多遠晚一點炸，
+  // 地震也一座接一座傳過去。最晚那一座炸完以後一樣留整群的安靜空檔
+  if (c.lagMax > 0) {
+    const hc = (k: number): number => hash2(n, k + 50, c.clock * 13 + 7)
+    if (hc(0) < CASCADE_P) {
+      o.type = BURST
+      o.chain = true
+      o.warn = 1.2 + 1.5 * hc(1)
+      o.dur = 1.5 + 3.5 * hc(2)
+      o.I = 1.3 + 0.3 * hc(3) + up
+      const quiet = Math.max(quietOf(c), c.quiet) * (1 + WARP)
+      o.start = hc(4) * Math.max(0, c.period - o.warn - 5 - c.lagMax - quiet) + c.lag
+      return o
+    }
+  }
   if (r < 0.08) {
     o.type = NONE
     o.warn = 0
@@ -219,24 +298,31 @@ function volcEvent(c: Volcano, n: number, o: CEv): CEv {
   } else if (r < 0.48) {
     o.type = BURST
     o.warn = 0.6 + 1.0 * h(1)
-    o.dur = 1.6 + 1.6 * h(2)
-    o.I = 1.15 + 0.35 * h(3)
+    o.dur = (1.6 + 1.6 * h(2)) * L
+    o.I = 1.15 + 0.35 * h(3) + up
   } else if (r < 0.74) {
     o.type = LONG
     o.warn = 2 + 2 * h(1)
-    o.dur = 8 + 6 * h(2)
-    o.I = 0.75 + 0.3 * h(3)
+    o.dur = (8 + 6 * h(2)) * L
+    o.I = 0.75 + 0.3 * h(3) + up
   } else {
     o.type = DOUBLE
     o.warn = 1 + 1.5 * h(1)
-    o.b1 = 1.5 + 1.0 * h(2)
+    o.b1 = (1.5 + 1.0 * h(2)) * L
     o.gap = 1.2 + 1.3 * h(5)
-    o.dur = o.b1 + o.gap + 1.5 + 1.5 * h(6)
-    o.I = 1.0 + 0.3 * h(3)
+    o.dur = o.b1 + o.gap + (1.5 + 1.5 * h(6)) * L
+    o.I = 1.0 + 0.3 * h(3) + up
   }
-  // 安靜的空檔照「拉長、壓短過的時間」算：真的時間最快快 WARP 倍，所以多留一點，真的時間還是至少 QUIET_C 秒。
+  // 超級火山偶爾特大爆發：地震比較久，一下炸開，最強的衝擊波、最多的火山彈
+  if (c.s >= SUPER && h(7) < MEGA_P) {
+    o.type = BURST
+    o.warn = 2.5 + 1.5 * h(1)
+    o.dur = (2.5 + 2 * h(2)) * L
+    o.I = 1.9 + 0.2 * h(3)
+  }
+  // 安靜的空檔照「拉長、壓短過的時間」算：真的時間最快快 WARP 倍，所以多留一點，真的時間還是至少 quietOf(c) 秒。
   // 一輪裡一定放得下：警告 + 噴 + 安靜的空檔（噴很久的那種太長的話縮短）
-  const quiet = QUIET_C * (1 + WARP)
+  const quiet = Math.max(quietOf(c), c.quiet) * (1 + WARP)
   o.dur = Math.min(o.dur, Math.max(1, c.period - o.warn - quiet))
   o.start = h(4) * Math.max(0, c.period - o.warn - o.dur - quiet)
   return o
@@ -276,8 +362,8 @@ function shockOf(ev: CEv, e: number, o: VolcNow): void {
  * 就算剛好每一輪都噴，下一次什麼時候噴也猜不準
  */
 function volcU(c: Volcano, t: number): number {
-  // 斜率最多 0.3 × 3.75 / 3.4 ≈ 0.33 < WARP（vnoise1 的斜率最多 3.75）
-  return t + c.phase + 0.3 * c.period * vnoise1(t / (3.4 * c.period), c.seed + 17)
+  // 斜率最多 0.17 × 3.75 / 2 ≈ 0.32 < WARP（vnoise1 的斜率最多 3.75）：兩輪就變一次，每一輪的長短都不太一樣
+  return t + c.phase + 0.17 * c.period * vnoise1(t / (2 * c.period), c.clock + 17)
 }
 
 export function volcNow(c: Volcano, t: number, o: VolcNow): VolcNow {
@@ -309,25 +395,95 @@ export function volcNow(c: Volcano, t: number, o: VolcNow): VolcNow {
   o.D = ev.dur
   o.I = ev.I
   o.type = ev.type
+  o.t2 = ev.type === DOUBLE ? ev.b1 + ev.gap : -1
+  o.chain = ev.chain
   o.erupt = eruptShape(c, te, ev)
   shockOf(ev, te, o)
   const D = ev.dur
-  o.glow = 0.25 + 0.55 * o.warn + 1.0 * o.erupt + (te >= D && te < 1e3 ? 0.45 * Math.exp(-(te - D) / 4) : 0)
+  const after = te >= D && te < 1e3 ? Math.exp(-(te - D) / 4) : 0
+  o.glow = 0.25 + 0.55 * o.warn + 1.0 * o.erupt + 0.45 * after
+  o.floor = c.floor
+  o.h = c.h
+  o.halfL = c.halfL
+  o.halfR = c.halfR
+  o.flowL = c.flowL
+  o.flowR = c.flowR
+  // 熔岩流：一直在流（暗紅），快要噴、噴的時候、剛噴完（慢慢變暗）很亮
+  const ef = Math.min(1, o.erupt)
+  o.flowA = c.flowL + c.flowR > 0 ? 0.45 + 0.4 * o.warn + 0.7 * ef + 0.6 * (te >= D && te < 1e3 ? Math.exp(-(te - D) / 12) : 0) : 0
+  // 沒在噴的時候一直冒濃煙、冒氣泡；快要噴的時候冒得更兇，噴的時候被噴發柱蓋過去
+  o.fume = c.fume * (0.7 + 0.5 * o.warn) * (1 - ef)
+  o.degas = c.degas * (0.7 + 0.6 * o.warn) * Math.max(0, 1 - 2 * o.erupt)
   const big = o.s7
   o.ashD = te >= 1e3 ? 0 : te < D ? Math.min(1, te / 2) * (ev.type === LONG ? 1.15 : 1) : Math.exp(-(te - D) / 7)
-  o.ashR = (7 + 2.2 * Math.min(te, 16)) * big
-  o.rise = Math.min(te * 3.2, 26) * big
-  o.H = PLUME_H * c.s * (0.7 + 0.3 * Math.min(ev.I, 1.4))
+  o.ashR = (7 + 2.2 * Math.min(te, 16)) * o.s6
+  o.room = c.top - c.y
+  o.rise = Math.min(Math.min(te * 3.2, 26) * big, 0.6 * o.room)
+  o.H = Math.min(PLUME_H * c.s * (0.7 + 0.3 * Math.min(ev.I, 1.4)), 0.92 * o.room)
   return o
 }
 
-/** 噴發柱第 hp 公尺的半寬、左右擺多少 */
+/** 噴發柱第 hp 公尺的半寬（PLUME_W 公尺以上不再變寬）、左右擺多少（超級火山也不要寬到穿不過去：照 s^0.6） */
 export function plumeHalfW(c: VolcNow, hp: number): number {
-  return (1.6 + 0.42 * hp) * c.s7
+  return (1.6 + 0.42 * Math.min(hp, PLUME_W)) * c.s6
 }
 
 export function plumeSway(c: VolcNow, hp: number, t: number): number {
   return Math.sin(hp * 0.11 - t * 0.7 + c.seed) * 0.12 * hp
+}
+
+/** 脫氣的氣泡柱多高（最高到洞頂）、第 hp 公尺多寬（一半）；一直冒的煙多高 */
+export const degasH = (c: VolcNow): number => Math.min(25 * c.s6 + 10, 0.9 * c.room)
+export const fumeH = (c: VolcNow): number => Math.min(26 * c.s6 + 8, 0.9 * c.room)
+export const degasHalfW = (c: VolcNow, hp: number): number => (2.2 + 0.25 * hp) * c.s6
+
+/**
+ * (px, py) 在熔岩流上面多高（公尺；在岩石裡是 0，不在熔岩流上面是 -1）：熔岩流貼著山坡從火山口流到 flowL、flowR 那麼遠
+ * （山坡照 cave.ts 的直線斜坡算，不管小的起伏）
+ */
+export function flowAbove(c: VolcNow, px: number, py: number): number {
+  const dx = px - c.x
+  const L = dx < 0 ? c.flowL : c.flowR
+  const ad = Math.abs(dx)
+  if (L <= 0 || ad > L) return -1
+  const top = c.floor + c.h - (dx < 0 ? c.h / c.halfL : c.h / c.halfR) * ad
+  return Math.max(0, py - top)
+}
+
+/** 一顆火山彈在哪裡、多大、多亮、往哪裡飛 */
+export interface Bomb {
+  x: number
+  y: number
+  r: number
+  v: number
+  vx: number
+  vy: number
+}
+
+/**
+ * 火山 c 的第 k 顆火山彈（0 ≤ k < BOMBS）：一下爆開的時候（連噴兩次的話兩次都有）一次噴出來，又大又重，
+ * 飛得比熔岩碎塊快、高，燒得紅紅的慢慢變暗。大的火山顆比較大、飛比較遠。現在看不到回傳 false
+ */
+export function bombAt(c: VolcNow, k: number, o: Bomb): boolean {
+  if (c.type !== BURST && c.type !== DOUBLE) return false
+  const second = c.t2 > 0 && k % 2 === 1
+  const tau = c.te - (second ? c.t2 : 0) - (k / BOMBS) * 0.5
+  // 重重的石頭在水裡掉得快（重力 BOMB_G）：超級火山的火山彈飛五、六十公尺高、左右四、五十公尺遠
+  const sq = Math.sqrt(c.s6)
+  const life = 5 * sq
+  if (tau < 0 || tau > life) return false
+  const hx = hash2(k + 100, c.cycle, c.seed)
+  const hy = hash2(k + 100, c.cycle, c.seed + 1)
+  const hr = hash2(k + 100, c.cycle, c.seed + 2)
+  const vx0 = (hx - 0.5) * 12 * sq * (0.6 + 0.4 * c.I)
+  const vy0 = (9 + 8 * hy) * sq * (0.8 + 0.2 * c.I)
+  o.x = c.x + vx0 * tau
+  o.y = c.y + 0.5 + vy0 * tau - 0.5 * BOMB_G * tau * tau
+  o.vx = vx0
+  o.vy = vy0 - BOMB_G * tau
+  o.r = (0.35 + 0.45 * hr) * sq
+  o.v = 1.3 - (0.25 * tau) / sq
+  return true
 }
 
 // ── 海流、濁流 ─────────────────────────────────────────────────────
@@ -340,7 +496,7 @@ export interface SurgeNow {
 }
 
 /** 濁流把水往前推多快（公尺／秒，乘在 a 上） */
-export const SURGE_V = 6
+export const SURGE_V = 10
 
 export function surgeNow(z: Zone, t: number, o: SurgeNow): SurgeNow {
   o.a = 0
@@ -377,9 +533,13 @@ export function zoneW(z: { x0: number; x1: number; y0: number; y1: number }, x: 
  * 一步裡環境對潛水艇做了什麼：
  * ax、ay 外力（公尺／秒²）；ux、uy 水流（潛水艇的阻力照「相對水」的速度算，放開就被帶著走）；
  * drag 多出來的阻力（每秒）；cold、heat 螺旋槳每秒結冰、化冰多少；shock 被衝擊波打到多強（引擎熄火、燈閃）；
- * turb 亂流多強（0～1，儀表、晃動用）
+ * turb 亂流多強（0～1，儀表、晃動用）；burn 船殼每秒熱多少（world.ts 的過熱停機）；
+ * sink 脫氣的氣泡柱讓潛水艇往下掉多快（公尺／秒²，正的往下；跟 ay 分開：RouteBot 不把它當成要等的危險）；
+ * bomb 這一步有沒有被火山彈打到（0、1）
  */
 export interface Haz {
+  /** 火山打到多猛（噴發柱正面、衝擊波、火山彈；0 = 沒有）：World 照這個決定會不會故障（翻覆、當機、舵卡死） */
+  hit: number
   ax: number
   ay: number
   ux: number
@@ -389,12 +549,17 @@ export interface Haz {
   heat: number
   shock: number
   turb: number
+  burn: number
+  sink: number
+  bomb: number
 }
 
-export const newHaz = (): Haz => ({ ax: 0, ay: 0, ux: 0, uy: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0 })
+export const newHaz = (): Haz => ({ hit: 0, ax: 0, ay: 0, ux: 0, uy: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0 })
 
 const vTmp = newVentNow()
 const cTmp = newVolcNow()
+const bTmp: Bomb = { x: 0, y: 0, r: 0, v: 0, vx: 0, vy: 0 }
+const NO_VENTS: Vent[] = []
 const sTmp: SurgeNow = { x: 0, w: 20, a: 0, dir: 1 }
 /**
  * 潛水艇身上檢查的幾個點（局部座標：船身每 4 公尺一個、指揮塔）；每一點被噴到最多算 PT_W
@@ -407,19 +572,25 @@ const PT_W = 0.55
 const turbN = (t: number, seed: number): number => vnoise1(t * 3.1, seed)
 
 /**
- * 潛水艇（原點 x, y、速度 vx, vy）在時間 t 受到的環境影響，寫進 o。
+ * 潛水艇（原點 x, y、速度 vx, vy）在時間 t 受到的環境影響，寫進 o（volcOnly：只算火山，RouteBot 往前看用）。
  * 熱泉、噴發柱推的力照「被噴到幾個點」算，越接近上限速度推得越小：在噴的正中間按著反方向還是會被慢慢推走，
  * 但不會快到穿牆。衝擊波很短（零點幾秒），一下把潛水艇推開幾公尺
  */
-export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy: number, t: number, o: Haz): Haz {
-  o.ax = o.ay = o.ux = o.uy = o.drag = o.cold = o.heat = o.shock = o.turb = 0
-  for (const v of plan.vents) {
+export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy: number, t: number, o: Haz, volcOnly = false): Haz {
+  o.ax = o.ay = o.ux = o.uy = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = 0
+  let vb = 0
+  let vay = 0
+  let vax = 0
+  for (const v of volcOnly ? NO_VENTS : plan.vents) {
     if (Math.abs(v.x - x) > 25 + v.h * 0.4) continue
     const lo = v.dir > 0 ? v.y - 15 : v.y - v.h - 15
     const hi = v.dir > 0 ? v.y + v.h + 10 : v.y + 10
     if (y < lo || y > hi) continue
     const s = ventNow(v, t, vTmp)
-    if (v.dir > 0 && s.smoke > 0 && Math.abs(v.x - x) < 14) o.heat += 0.1 * s.smoke
+    if (v.dir > 0 && s.smoke > 0 && Math.abs(v.x - x) < 14) {
+      o.heat += 0.1 * s.smoke
+      vb += 0.02 * s.smoke
+    }
     if (s.a <= 0) continue
     let k = 0
     for (const [u, w] of PTS) {
@@ -432,41 +603,103 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
     k = Math.min(1, k)
     if (k <= 0) continue
     const push = v.power * s.a * k
-    const vmax = 3.5 + v.h * 0.1
-    o.ay += v.dir * push * Math.max(0, 1 - (vy * v.dir) / vmax)
-    o.ax += push * 0.6 * turbN(t, v.seed)
+    const vmax = ventVmax(v.h)
+    vay += v.dir * push * Math.max(0, 1 - (vy * v.dir) / vmax)
+    vax += push * 0.6 * turbN(t, v.seed)
     o.turb = Math.max(o.turb, Math.min(1, s.a * k))
-    if (v.dir > 0) o.heat += 0.6 * s.a * k
-    else o.cold += 0.45 * s.a * k
+    if (v.dir > 0) {
+      o.heat += 0.6 * s.a * k
+      vb += 0.12 * s.a * k
+    } else o.cold += 0.45 * s.a * k
   }
+  // 熱泉：再怎麼噴也只熱到一半以下（火山才會過熱停機）；一串一起噴的時候推力加起來有上限
+  // （再大的話被壓在天花板上，碰撞每一步推出來的追不上，會陷進岩石裡）
+  o.burn += Math.min(VENT_BURN, vb)
+  o.ay += Math.max(-PUSH_MAX, Math.min(PUSH_MAX, vay))
+  o.ax += Math.max(-0.4 * PUSH_MAX, Math.min(0.4 * PUSH_MAX, vax))
   for (const c of plan.volcanoes) {
-    if (Math.abs(c.x - x) > 40 + 60 * c.s) continue
+    // 洞頂上面（隔著岩石的上一層）碰不到
+    if (Math.abs(c.x - x) > 40 + 60 * c.s || y > c.top + 10) continue
     const s = volcNow(c, t, cTmp)
     if (s.erupt > 0) {
       let k = 0
       for (const [u, w] of PTS) {
         const h = y + w - c.y
         if (h < 0 || h > s.H) continue
-        const wd = (3.5 + 0.45 * h) * s.s7
+        const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
         const dx = Math.abs(x + u - c.x)
         if (dx < wd) k += PT_W * (1 - dx / wd) * (1 - h / s.H)
       }
       k = Math.min(1, k)
       if (k > 0) {
-        const push = VOLC_ACC * Math.sqrt(c.s) * s.erupt * k
-        o.ay += push * Math.max(0, 1 - vy / (5 + 2 * c.s))
+        const push = Math.min(PLUME_MAX, VOLC_ACC * Math.sqrt(c.s) * s.erupt * k)
+        o.ay += push * Math.max(0, 1 - vy / (8 + 3 * c.s))
         o.ax += push * 0.7 * turbN(t * 1.3, c.seed)
         o.ay += push * 0.3 * turbN(t * 1.7, c.seed + 5)
         o.drag += 0.8 * s.erupt * k
         o.heat += s.erupt * k
+        o.burn += BURN_PLUME * s.erupt * k
         o.turb = Math.max(o.turb, Math.min(1, s.erupt * k))
+        // 正面被噴到（大的火山更猛）
+        o.hit = Math.max(o.hit, s.erupt * k * (0.6 + 0.4 * Math.sqrt(c.s)))
       }
     }
-    // 火山灰很濃的地方推不動
+    // 火山口附近：熔岩很亮（快要噴、噴的時候）的時候很燙
+    {
+      const dx = x - c.x
+      const dy = y + BODY_MID - c.y
+      const R = 4 * s.s6
+      const d = Math.sqrt(dx * dx + dy * dy)
+      if (d < 8 * R) o.burn += BURN_CRATER * s.glow * Math.exp(-d / R)
+    }
+    // 在熔岩流上面（離熔岩幾公尺以內）
+    if (s.flowA > 0) {
+      let f = 0
+      for (const [u, w] of PTS) {
+        const a = flowAbove(s, x + u, y + w)
+        if (a >= 0 && a < 7) f += PT_W * Math.exp(-a / 2)
+      }
+      if (f > 0) o.burn += BURN_FLOW * s.flowA * Math.min(1, f)
+    }
+    // 火山灰很濃的地方推不動，又很燙
     if (s.ashD > 0.05) {
       const dx = x - c.x
       const dy = y + BODY_MID - (c.y + s.rise)
-      o.drag += 0.9 * s.ashD * Math.exp(-(dx * dx + dy * dy * 1.8) / (s.ashR * s.ashR))
+      const g = s.ashD * Math.exp(-(dx * dx + dy * dy * 1.8) / (s.ashR * s.ashR))
+      o.drag += 0.9 * g
+      o.burn += BURN_ASH * g
+    }
+    // 脫氣：火山口上面一柱氣泡，水變輕，潛水艇往下掉
+    if (s.degas > 0) {
+      const Hd = degasH(s)
+      let k = 0
+      for (const [u, w] of PTS) {
+        const h = y + w - c.y
+        if (h < 0 || h > Hd) continue
+        const wd = degasHalfW(s, h)
+        const dx = Math.abs(x + u - c.x)
+        if (dx < wd) k += PT_W * (1 - dx / wd) * (1 - h / Hd)
+      }
+      if (k > 0) o.sink += DEGAS_ACC * s.degas * Math.min(1, k)
+    }
+    // 火山彈：打到的話一下很燙，被撞一下
+    if (s.type === BURST || s.type === DOUBLE) {
+      for (let b = 0; b < BOMBS; b++) {
+        if (!bombAt(s, b, bTmp)) continue
+        const r = bTmp.r + 1.1
+        for (const [u, w] of PTS) {
+          const ex = x + u - bTmp.x
+          const ey = y + w - bTmp.y
+          if (ex * ex + ey * ey > r * r) continue
+          o.burn += BURN_BOMB
+          o.ax += 0.6 * bTmp.vx
+          o.ay += 0.6 * bTmp.vy
+          o.turb = Math.max(o.turb, 0.8)
+          o.bomb = 1
+          o.hit = Math.max(o.hit, 0.9)
+          break
+        }
+      }
     }
     // 衝擊波：一圈往外推
     if (s.sh > 0) {
@@ -480,10 +713,13 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
         o.ax += (a * cx) / d
         o.ay += (a * cy) / d
         o.shock = Math.max(o.shock, s.sh * f)
+        o.hit = Math.max(o.hit, s.sh * f)
+        o.burn += BURN_SHOCK * s.sh * f
         o.turb = Math.max(o.turb, Math.min(1, s.sh * f))
       }
     }
   }
+  if (volcOnly) return o
   const yc = y + BODY_MID
   for (const z of plan.zones) {
     const w = zoneW(z, x, yc)
@@ -509,6 +745,38 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
   return o
 }
 
+// ── 漂流網、纏絲水母 ───────────────────────────────────────────────
+/** 漂流網、纏絲水母現在在哪裡（在原本的位置附近慢慢漂，跟著時間：決定性的） */
+export function snagPos(n: Snag, t: number, o: { x: number; y: number }): void {
+  o.x = n.x + n.amp * Math.sin(t * 0.11 + n.seed * 0.37)
+  o.y = n.y + 0.45 * n.amp * Math.sin(t * 0.17 + n.seed * 1.91)
+}
+
+const snTmp = { x: 0, y: 0 }
+
+/**
+ * 潛水艇（原點 x, y，船頭朝 k）碰到哪一團漂流網、纏絲水母：回傳最嚴重的那團的 sev（沒碰到是 0）。
+ * 船身當成從船尾（螺旋槳）到船頭的一條線、粗 SNAG_HULL 公尺（大部分是被螺旋槳吸進去纏住）
+ */
+export function snagTouch(plan: LevelPlan, x: number, y: number, k: number, t: number): number {
+  let sev = 0
+  const sx = x - 17 * (k < 0 ? -1 : 1)
+  const ex = x + 16 * (k < 0 ? -1 : 1)
+  const x0 = Math.min(sx, ex)
+  const x1 = Math.max(sx, ex)
+  for (const n of plan.snags) {
+    if (Math.abs(n.x - x) > 40 || n.sev <= sev) continue
+    snagPos(n, t, snTmp)
+    const cx = Math.max(x0, Math.min(x1, snTmp.x))
+    const d = Math.hypot(snTmp.x - cx, snTmp.y - y)
+    if (d < n.r + SNAG_HULL) sev = n.sev
+  }
+  return sev
+}
+
+/** 碰到漂流網的船身粗細（半徑，公尺）：比船身細一些（擦過邊邊不算；太粗的話濁水裡纏住的機會太高） */
+export const SNAG_HULL = 2.3
+
 /** 畫面晃多少（公尺）：附近的火山快要噴、正在噴、衝擊波經過。小小的就好（提示用；晃太大會頭暈），最多 0.35 */
 export function shakeAt(plan: LevelPlan, x: number, t: number): number {
   let a = 0
@@ -528,10 +796,12 @@ export function shakeAt(plan: LevelPlan, x: number, t: number): number {
  * 熱泉、火山比這個多的時候挑離潛水艇最近的（一整片地熱的地方畫面上常常有十幾個）
  */
 export const NVENT = 16
-export const NVOLC = 3
+export const NVOLC = 8
 export const NZONE = 6
 export const NFLOE = 6
 export const NVEIL = 4
+/** 畫面附近最多畫幾團漂流網、纏絲水母（GPU 版的 uniform 陣列大小） */
+export const NSNAG = 12
 /** 霧、光束、泥沙紋路的雜訊多密（每公尺） */
 export const FOG_F = 0.07
 export const SHAFT_F = 0.09
@@ -543,6 +813,7 @@ export interface ZoneNow {
   y0: number
   y1: number
   fog: number
+  smoke: number
   ice: number
   top: number
   cold: number
@@ -586,11 +857,14 @@ export class EnvFrame {
   nVolc = 0
   readonly volcs: VolcNow[] = Array.from({ length: NVOLC }, newVolcNow)
   nZone = 0
-  readonly zones: ZoneNow[] = Array.from({ length: NZONE }, () => ({ x0: 0, x1: 0, y0: 0, y1: 0, fog: 0, ice: 0, top: 0, cold: 0, sx: 0, sw: 20, sa: 0 }))
+  readonly zones: ZoneNow[] = Array.from({ length: NZONE }, () => ({ x0: 0, x1: 0, y0: 0, y1: 0, fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, sx: 0, sw: 20, sa: 0 }))
   nFloe = 0
   readonly floes: FloeNow[] = Array.from({ length: NFLOE }, () => ({ x: 0, y: 0, hx: 0, hy: 0, seed: 0, kind: 0, fa: 1 }))
   nVeil = 0
   readonly veils: VeilNow[] = Array.from({ length: NVEIL }, () => ({ x: 0, y: 0, rx: 1, ry: 1, d: 0 }))
+  /** 畫面附近的漂流網、纏絲水母（現在漂到哪裡） */
+  nSnag = 0
+  readonly snags: SnagNow[] = Array.from({ length: NSNAG }, () => ({ x: 0, y: 0, r: 1, kind: 0, seed: 0 }))
   /** 信標的燈、桿子插在哪裡；目的地那一圈的中心 */
   bx = 0
   by = 0
@@ -604,7 +878,10 @@ export class EnvFrame {
   readonly zStreak = new VNoise()
   readonly zVent: VNoise[] = Array.from({ length: NVENT }, () => new VNoise())
   readonly zVolc: VNoise[] = Array.from({ length: NVOLC }, () => new VNoise())
+  readonly zPuff: VNoise[] = Array.from({ length: NVOLC }, () => new VNoise())
   readonly zLava = new VNoise()
+  readonly zFlow = new VNoise()
+  readonly zFlowS = new VNoise()
   readonly zFloe: VNoise[] = Array.from({ length: NFLOE * 3 }, () => new VNoise())
   // 熱水柱、噴發柱這一列（y）左右擺多少（一列算一次 sin）
   readonly swY = new Float64Array(NVENT + NVOLC).fill(NaN)
@@ -669,7 +946,7 @@ export function frameEnv(
   E.ex = ex
   E.ey = ey
   E.flow = 0
-  E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = 0
+  E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nSnag = 0
   E.on = plan !== null
   E.beacon = false
   E.swY.fill(NaN)
@@ -691,7 +968,7 @@ export function frameEnv(
     const c = plan.volcanoes[i]
     const R = 50 + 50 * c.s
     if (c.x < x0 - R || c.x > x1 + R) continue
-    if (c.floor - R > yt || c.y + PLUME_H * c.s * 1.2 + 40 < yb) continue
+    if (c.floor - R > yt || c.top + 40 < yb) continue
     nc = nearest(nearC, nearCD, nc, i, (c.x - ex) * (c.x - ex) + (c.y - ey) * (c.y - ey))
   }
   for (let k = 0; k < nc; k++) volcNow(plan.volcanoes[nearC[k]], t, E.volcs[E.nVolc++])
@@ -704,13 +981,14 @@ export function frameEnv(
       fw += w
     }
     if (E.nZone >= NZONE || z.x1 < x0 - 20 || z.x0 > x1 + 20 || z.y1 < yb - 20 || z.y0 > yt + 20) continue
-    if (z.fog <= 0 && z.ice <= 0 && z.cold <= 0 && z.surge <= 0) continue
+    if (z.fog <= 0 && z.smoke <= 0 && z.ice <= 0 && z.cold <= 0 && z.surge <= 0) continue
     const o = E.zones[E.nZone++]
     o.x0 = z.x0
     o.x1 = z.x1
     o.y0 = z.y0
     o.y1 = z.y1
     o.fog = z.fog
+    o.smoke = z.smoke
     o.ice = z.ice
     o.top = z.top
     o.cold = z.cold
@@ -747,6 +1025,15 @@ export function frameEnv(
     o.ry = v.ry
     o.d = v.d
   }
+  for (const n of plan.snags) {
+    if (E.nSnag >= NSNAG) break
+    if (n.x + n.r + n.amp + 3 < x0 || n.x - n.r - n.amp - 3 > x1 || n.y - 3 * n.r - n.amp > yt || n.y + n.r + n.amp < yb) continue
+    const o = E.snags[E.nSnag++]
+    snagPos(n, t, o)
+    o.r = n.r
+    o.kind = n.kind
+    o.seed = n.seed
+  }
   const b = plan.beacon
   if (b.x > x0 - 40 && b.x < x1 + 40) {
     E.beacon = true
@@ -782,6 +1069,7 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   if (!E.on) return o
   // 水域（混濁、冰層、冷、濁流）
   let fog = 0
+  let smoke = 0
   let ice = 0
   let cold = 0
   let top = 0
@@ -802,6 +1090,8 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
     const w = wx * sst(z.y0 - 10, z.y0 + 10, y) * sst(z.y1 + 10, z.y1 - 10, y)
     if (w <= 0) continue
     fog += w * z.fog
+    // 火山的濃煙：越低越濃（盆地底下積著一層）
+    if (z.smoke > 0) smoke += w * z.smoke * (0.5 + 0.5 * sst(z.y0 + 50, z.y0 + 5, y))
     ice += w * z.ice
     cold += w * z.cold
     if (w * z.ice > wTop) {
@@ -842,7 +1132,19 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
     if (c.ashD > 0) {
       const dy = y - (c.y + c.rise)
       const q = (dx * dx + dy * dy * 1.8) / (c.ashR * c.ashR)
-      if (q < 12) ash = Math.max(ash, c.ashD * 0.8 * Math.exp(-q))
+      if (q < 12) {
+        let a = c.ashD * 0.8 * Math.exp(-q)
+        // 噴發柱裡面不要被火山灰蓋住（噴發柱本身就是翻滾的煙，火山灰在旁邊往外散）
+        if (c.erupt > 0) {
+          const hp = y - c.y
+          if (hp > -1 && hp < c.H) {
+            const hq = Math.max(0, hp)
+            const r = Math.abs(dx - plumeSway(c, hq, E.t)) / plumeHalfW(c, hq)
+            if (r < 1) a *= r * r
+          }
+        }
+        ash = Math.max(ash, a)
+      }
     }
     if (c.sh > 0) {
       // 衝擊波：一圈揚起來的泥沙往外跑
@@ -850,17 +1152,29 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
       const q = (Math.sqrt(dx * dx + ey * ey) - c.shR) / 2.2
       if (q * q < 9) ring = Math.max(ring, c.sh * 0.7 * Math.exp(-q * q))
     }
+    if (c.fume > 0.01) {
+      // 沒在噴的時候一直冒的煙：一柱往上越來越寬、越淡
+      const hp = y - c.y
+      const Hf = fumeH(c)
+      if (hp > -2 && hp < Hf) {
+        const hq = Math.max(0, hp)
+        const fx = dx / ((1.8 + 0.35 * hq) * c.s6)
+        if (fx * fx < 9) ash = Math.max(ash, c.fume * 0.55 * Math.exp(-fx * fx) * (1 - hq / Hf))
+      }
+    }
   }
-  if (fog <= 0 && ice <= 0 && cold <= 0 && ma <= 0 && mc <= 0 && veil <= 0 && surge <= 0 && ash <= 0 && ring <= 0) return o
+  if (fog <= 0 && smoke <= 0 && ice <= 0 && cold <= 0 && ma <= 0 && mc <= 0 && veil <= 0 && surge <= 0 && ash <= 0 && ring <= 0) return o
   const n1 = E.zFog.at(x * FOG_F + E.t * 0.05, y * FOG_F, 61)
-  // 泥沙：越濃、離潛水艇越遠擋得越多
+  // 泥沙、火山的濃煙：越濃、離潛水艇越遠擋得越多
   const dens = (fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4
+  const smk = smoke * (0.35 + 0.8 * n1)
+  const dt = dens + smk
   let mz = 0
-  if (dens > 0) {
+  if (dt > 0) {
     const ddx = x - E.ex
     const ddy = y - E.ey
     const d = Math.sqrt(ddx * ddx + ddy * ddy)
-    mz = Math.min(0.985, 1 - Math.exp(-dens * (0.35 + d / 12) * (1 + 0.4 * dens)))
+    mz = Math.min(0.985, 1 - Math.exp(-dt * (0.35 + d / 12) * (1 + 0.4 * dt)))
   }
   let mi = 0
   if (ice > 0 || cold > 0 || mc > 0) {
@@ -872,18 +1186,19 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   }
   let lava = 0
   ma = Math.max(ma, ash * (0.5 + n1), ring * (0.6 + 0.6 * n1))
-  // 熔岩把火山灰照紅（沒有火山灰的話照不到：glow = ma × lava，不用算）
-  if (ma > 0) {
+  // 熔岩把火山灰、濃煙照紅（都沒有的話照不到：glow = 煙 × lava，不用算）
+  const mr = Math.max(ma, 0.2 * Math.min(1, smk))
+  if (mr > 0) {
     for (let k = 0; k < E.nVolc; k++) {
       const c = E.volcs[k]
       const dx = x - c.x
       const dy = y - c.y
-      lava += c.glow * 0.45 * Math.exp(-Math.sqrt(dx * dx + dy * dy) / (14 * c.s6))
+      lava += c.glow * 0.45 * Math.exp(-Math.sqrt(dx * dx + dy * dy) / (9 * Math.sqrt(c.s6)))
     }
   }
   const m = Math.min(0.985, 1 - (1 - mz) * (1 - Math.min(0.9, mi)) * (1 - Math.min(0.95, ma)))
   o.m = m
-  o.mat = mz >= mi && mz >= ma ? MAT.SILT : mi >= ma ? (mc > mi * 0.5 ? MAT.BRINE : MAT.ICE_FG) : MAT.ASH
+  o.mat = mz >= mi && mz >= ma ? (smk > dens ? MAT.ASH : MAT.SILT) : mi >= ma ? (mc > mi * 0.5 ? MAT.BRINE : MAT.ICE_FG) : MAT.ASH
   // 泥沙的紋路：跟著潛水艇那裡的海流飄
   let streak = 0
   if (dens > 0.05) {
@@ -891,10 +1206,10 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
     streak = Math.min(1, dens) * sst(0.58, 0.9, n2) * (0.09 + 0.1 * surge)
   }
   const grain = m * (0.035 + 0.07 * n1) + streak
-  const lit = m * haze * (0.9 + 0.8 * Math.min(1, dens))
-  const glow = ma * lava * 0.9
+  const lit = m * haze * (0.9 + 0.8 * Math.min(1, dt))
+  const glow = mr * lava * 0.9
   o.v = grain + lit + glow
-  if (glow > 0.03 && glow > grain + lit) o.mat = MAT.EMBER
+  if (glow > 0.03 && glow > 1.5 * (grain + lit)) o.mat = MAT.EMBER
   return o
 }
 
@@ -1059,12 +1374,17 @@ export function jetAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
     const w = plumeHalfW(c, hp)
     if (Math.abs(dx) > w) continue
     const core = 1 - Math.abs(dx) / w
+    // 一團一團往上翻滾的煙（很大的雜訊，比細的紋路慢）：邊緣凹凸不平，亮的一團一團是白色的蒸氣
+    const p = E.zPuff[k].at((dx * 0.13) / c.s6, (h - t * 4.5) * 0.1, 83 + c.seed)
+    const cq = core - 0.5 * (1 - p)
+    if (cq <= 0) continue
     const n = E.zVolc[k].at(dx * 0.45 / Math.sqrt(c.s), (h - t * 6) * 0.22, 79 + c.seed)
-    const val = c.erupt * core * Math.sqrt(core) * sst(0, 0.6, 1 - hp / c.H) * (0.25 + 0.85 * n) * 0.8
+    const val = c.erupt * cq * Math.sqrt(cq) * sst(0, 0.6, 1 - hp / c.H) * (0.25 + 0.85 * n) * (0.75 + 0.5 * p) * 1.5
     o.v += val
     if (val > best) {
       best = val
-      o.mat = hp < 10 * c.s ? MAT.EMBER : MAT.ASH
+      // 底下是熔岩（紅）、往上是白色翻滾的蒸氣、邊上是灰的火山灰
+      o.mat = hp < 6 * c.s6 ? MAT.EMBER : p > 0.45 && cq > 0.15 ? MAT.STEAM : MAT.ASH
     }
   }
   return o
@@ -1098,6 +1418,22 @@ export function lavaAt(E: EnvFrame, x: number, y: number, ds: number, nx: number
     if (d < 34 * sc) {
       const face = d > 0 ? Math.max(0, -(nx * dx + ny * dy) / d) : 1
       o.l += c.glow * 0.6 * Math.exp(-d / (9 * sc)) * (0.35 + 0.65 * face) * Math.exp(ds / 2.2)
+    }
+    // 熔岩流：貼著山坡從火山口流下來，一條一條（雜訊決定哪幾段有），紋路往下坡流，前端圓圓地淡掉
+    if (c.flowA > 0 && ds > -1.2) {
+      const L = dx < 0 ? c.flowL : c.flowR
+      const ad = Math.abs(dx)
+      if (L > 0 && ad < L + 2) {
+        const off = y - (c.floor + c.h - (dx < 0 ? c.h / c.halfL : c.h / c.halfR) * ad)
+        const tol = 2.5 + 0.4 * c.s
+        if (off > -tol - 0.5 && off < tol) {
+          const front = sst(L + 1.5, L - 3, ad)
+          const strm = sst(0.32, 0.58, E.zFlowS.at(ad * 0.08, dx < 0 ? 7.3 : 0, 93 + c.seed))
+          const fl = E.zFlow.at(ad * 0.55 - t * 0.9, y * 0.55, 95)
+          o.g += c.flowA * front * (0.3 + 0.7 * strm) * (0.4 + 0.85 * fl) * Math.exp(ds / 0.7) * 1.25
+          o.l += c.flowA * 0.45 * front * (0.4 + 0.6 * strm) * Math.exp(ds / 1.8)
+        }
+      }
     }
   }
   return o
@@ -1154,6 +1490,83 @@ export function beaconAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
   return o
 }
 
+/** 一團漂流網、纏絲水母現在在哪裡（frameEnv 填） */
+export interface SnagNow {
+  x: number
+  y: number
+  r: number
+  kind: number
+  seed: number
+}
+
+/** 漂流網、纏絲水母畫的範圍（相對中心）：左右 ±(r + SNAG_PAD)、上 r + SNAG_PAD、下 SNAG_DOWN × r（垂下來的絲） */
+export const SNAG_PAD = 0.6
+export const SNAG_DOWN = 2.2
+
+/**
+ * 第 k 團漂流網、纏絲水母在 (x, y) 的樣子（GLSL 照抄）：
+ * - 漂流網（kind 0）：扁扁的一團亂線（雜訊的等高線，中間密、外面疏），下面垂幾條纜線，跟著水慢慢擺。暗暗的土色（MAT.DEBRIS）
+ * - 纏絲水母（kind 1）：上面一個半圓的傘（一縮一放地發光，邊緣亮一圈），下面垂六條很長的絲，越往下擺得越大（MAT.SNAG）
+ * 細線至少半個取樣點寬（照 mps），密度低的時候也看得到
+ */
+export function snagAt(E: EnvFrame, k: number, x: number, y: number, o: Spot): Spot {
+  o.v = 0
+  o.mat = 0
+  const n = E.snags[k]
+  const r = n.r
+  const dx = x - n.x
+  const dy = y - n.y
+  if (Math.abs(dx) > r + SNAG_PAD || dy > r + SNAG_PAD || dy < -SNAG_DOWN * r) return o
+  const t = E.t
+  const lw = Math.max(0.06, 0.5 * E.mps)
+  if (n.kind === 0) {
+    const d = Math.sqrt(dx * dx + dy * dy * 1.7) / r
+    if (d < 1.1) {
+      const n1 = vnoise2(dx * 1.3 + n.seed * 3.1, dy * 1.5, 51)
+      const n2 = vnoise2(dx * 0.7, dy * 2.1 + n.seed * 1.7, 53)
+      const w = 0.06 * (1.2 - d) + 0.22 * E.mps
+      if (Math.abs(n1 - 0.5) < w || Math.abs(n2 - 0.5) < 0.8 * w) {
+        o.v = 0.46 - 0.12 * d
+        o.mat = MAT.DEBRIS
+        return o
+      }
+    }
+    if (dy < -0.4 * r) {
+      for (let i = 0; i < 3; i++) {
+        const xi = r * 0.45 * (i - 1) + 0.5 * Math.sin(dy * 1.2 + t * 0.7 + i * 2.1 + n.seed)
+        if (Math.abs(dx - xi) < lw) {
+          o.v = 0.3 * (1 + dy / (SNAG_DOWN * r)) + 0.1
+          o.mat = MAT.DEBRIS
+          return o
+        }
+      }
+    }
+    return o
+  }
+  // 纏絲水母：傘一縮一放（亮暗跟著變）
+  const pulse = 0.5 + 0.5 * Math.sin(t * 1.7 + n.seed * 2.3)
+  const ex = dx / (0.75 * r * (0.92 + 0.08 * pulse))
+  const ey = (dy - 0.1 * r) / (0.55 * r)
+  const e2 = ex * ex + ey * ey
+  if (ey > 0 && e2 < 1) {
+    o.v = 0.3 + 0.25 * pulse * (1 - e2) + (e2 > 0.75 ? 0.2 : 0)
+    o.mat = MAT.SNAG
+    return o
+  }
+  if (dy < 0.1 * r) {
+    const down = (0.1 * r - dy) / r
+    for (let i = 0; i < 6; i++) {
+      const xi = (i / 5 - 0.5) * 1.2 * r + 0.3 * down * Math.sin(dy * 0.9 + t * 1.1 + i * 1.7 + n.seed)
+      if (Math.abs(dx - xi) < lw) {
+        o.v = 0.32 * (1 - down / SNAG_DOWN) + 0.06
+        o.mat = MAT.SNAG
+        return o
+      }
+    }
+  }
+  return o
+}
+
 /** 一顆熔岩碎塊在哪裡、多亮 */
 export interface Ember {
   x: number
@@ -1172,7 +1585,7 @@ export function emberAt(c: VolcNow, k: number, o: Ember): boolean {
   const hx = hash2(k, c.cycle, c.seed)
   const hy = hash2(k, c.cycle, c.seed + 1)
   const vx = (hx - 0.5) * 10 * c.s6 * (0.6 + 0.4 * c.I)
-  const vy = (8 + 10 * hy) * Math.sqrt(c.s) * (0.8 + 0.2 * c.I)
+  const vy = (8 + 10 * hy) * Math.sqrt(c.s6) * (0.8 + 0.2 * c.I)
   o.x = c.x + vx * tau
   o.y = c.y + 0.5 + vy * tau - 3.4 * tau * tau
   o.v = 1.25 - (0.3 * tau) / Math.sqrt(c.s)

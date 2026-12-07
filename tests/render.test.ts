@@ -4,10 +4,10 @@ import { makeField, OBJ, resolve, SN, SX, SY } from '../src/core/field'
 import { CHARS, Grid, MAT } from '../src/core/grid'
 import { GLYPHS, HiFrame, HiStyle, PRESETS, procCover } from '../src/core/hifi'
 import { Renderer, viewWidth, VIEW_MAX, VIEW_MIN } from '../src/core/render'
-import { HIT, HULL_R, shadeSub, SubSprite, type SubPose } from '../src/core/sub'
+import { HIT, HULL_R, LAMP_V, NAV_U, NAV_V, shadeSub, SubSprite, type SubPose } from '../src/core/sub'
 import { World } from '../src/core/world'
 
-const POSE: SubPose = { x: 0, y: 0, pitch: 0, k: 1, prop: 0.3, propSpeed: 4, t: 1, light: true, pingAge: Infinity }
+const POSE: SubPose = { x: 0, y: 0, pitch: 0, k: 1, kz: 0, prop: 0.3, propSpeed: 4, t: 1, light: true, power: true, pingAge: Infinity, flip: 0, ice: 0, snag: 0, hole: 0, holeU: 0, holeV: 0 }
 
 /** 自己畫的字（點字、方塊）算形狀；字型的字在 Node 裡量不到，描邊的字用近似的形狀 */
 function covers(): Float32Array {
@@ -57,6 +57,81 @@ describe('潛水艇', () => {
     const top = HIT.v
     shadeSub(-3, -HULL_R * 0.8, POSE, 0.2)
     expect(top).toBeGreaterThan(HIT.v)
+  })
+
+  /** 轉到某個偏航角（度）的姿勢 */
+  const yaw = (deg: number): SubPose => {
+    const a = (deg * Math.PI) / 180
+    return { ...POSE, k: Math.cos(a), kz: Math.sin(a) }
+  }
+  /** X0～X1 之間（高度 V）有沒有材質 m */
+  const has = (p: SubPose, X0: number, X1: number, V: number, m: number): boolean => {
+    for (let X = X0; X <= X1; X += 0.02) if (shadeSub(X, V, p, 0.1) && HIT.m === m) return true
+    return false
+  }
+
+  it('立體的：船頭正對鏡頭看到圓圓的船頭（聲納罩、下面的探照燈），船身是圓的、寬度是船的直徑', () => {
+    const p = yaw(90)
+    expect(shadeSub(0, 0, p, 0.1)).toBe(true)
+    expect(HIT.m).toBe(MAT.DOME)
+    expect(shadeSub(0, LAMP_V, p, 0.1)).toBe(true)
+    expect(HIT.m).toBe(MAT.LAMP)
+    // 高度 1.5 的地方，圓的截面寬 2√(R² − 1.5²)
+    const half = Math.sqrt(HULL_R ** 2 - 1.5 ** 2)
+    expect(shadeSub(half - 0.1, 1.5, p, 0.1)).toBe(true)
+    expect(shadeSub(-(half - 0.1), 1.5, p, 0.1)).toBe(true)
+    expect(shadeSub(half + 0.1, 1.5, p, 0.1)).toBe(false)
+    // 側面看是長長的，正對鏡頭的時候 10 公尺外已經不是船了
+    expect(shadeSub(10, 1.5, POSE, 0.1)).toBe(true)
+    expect(shadeSub(10, 1.5, p, 0.1)).toBe(false)
+    // 船頭轉向鏡頭的時候，右舷（綠燈）在畫面左邊、左舷（紅燈）在右邊
+    expect(has(p, -1.5, 0, NAV_V, MAT.NAV_G)).toBe(true)
+    expect(has(p, 0, 1.5, NAV_V, MAT.NAV_R)).toBe(true)
+  })
+
+  it('立體的：船尾正對鏡頭看到螺旋槳（中間的轂、葉片）在船身前面', () => {
+    const p = yaw(-90)
+    expect(shadeSub(0, 0, p, 0.1)).toBe(true)
+    expect(HIT.m).toBe(MAT.PROP)
+    // 五片葉：繞著軸一圈（半徑 1.5 公尺），一定有幾段是葉片
+    let blade = 0
+    for (let k = 0; k < 72; k++) {
+      const a = (k / 72) * Math.PI * 2
+      if (shadeSub(1.5 * Math.cos(a), 1.5 * Math.sin(a), p, 0.1) && HIT.m === MAT.PROP) blade++
+    }
+    expect(blade).toBeGreaterThan(10)
+    expect(blade).toBeLessThan(62)
+  })
+
+  it('朝左不是朝右的鏡像：看到的是左舷（紅燈），光從畫面固定的方向來', () => {
+    expect(has(POSE, NAV_U - 0.2, NAV_U + 0.2, NAV_V, MAT.NAV_G)).toBe(true)
+    const left = yaw(180)
+    expect(has(left, -NAV_U - 0.2, -NAV_U + 0.2, NAV_V, MAT.NAV_R)).toBe(true)
+    expect(has(left, -NAV_U - 0.2, -NAV_U + 0.2, NAV_V, MAT.NAV_G)).toBe(false)
+  })
+
+  it('轉身的開頭、結尾跟平常（查表）接得起來：剛開始轉的那一格不會跳', () => {
+    for (const [still, turning] of [[0, 0.1], [180, 179.9], [0, -0.1], [180, -179.9]]) {
+      const sp = new SubSprite()
+      const a = yaw(still)
+      a.kz = 0
+      a.k = Math.sign(a.k)
+      const b = yaw(turning)
+      let same = 0
+      let n = 0
+      for (let X = -17; X < 17; X += 0.173) {
+        for (let V = -4.5; V < 12.4; V += 0.131) {
+          const ha = sp.shade(X, V, a, 0.1)
+          const va = HIT.v
+          const ma = HIT.m
+          const hb = sp.shade(X, V, b, 0.1)
+          if (!ha && !hb) continue
+          n++
+          if (ha === hb && Math.abs(va - HIT.v) < 0.1 && ma === HIT.m) same++
+        }
+      }
+      expect(same / n, `${still}° → ${turning}°`).toBeGreaterThan(0.97)
+    }
   })
 
   it('查表（SubSprite）跟每格現算的結果差不多', () => {

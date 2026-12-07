@@ -55,9 +55,10 @@ export const MAT = {
   SHAFT: 34, // 冰縫透下來的光
   BEACON: 35, // 目的地的信標（燈、訊號、目的地那一圈）
   BRINE: 36, // 冷泉往下流的冷鹵水（白白冷冷的）
-  DEBRIS: 37, // 混濁的水裡飄過去的一團團泥沙、碎屑（暗的土色）
+  DEBRIS: 37, // 混濁的水裡飄過去的一團團泥沙、碎屑（暗的土色）；漂流網、纏在螺旋槳上的東西
+  SNAG: 38, // 纏絲水母（外星的生物，自己微微發著紫光）
 } as const
-export const MAT_COUNT = 38
+export const MAT_COUNT = 39
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */

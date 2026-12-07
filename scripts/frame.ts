@@ -5,6 +5,8 @@
  *   SHOW=mat 印材質（每種東西一個字母）、SHOW=obj 印海水／岩石／潛水艇、NOPING=1 不發聲納、NOLIGHT=1 關探照燈
  *   LEVEL=7 關卡（種子 7）：照路線開的自動駕駛（RouteBot）開到第幾秒；AT=400 直接放到路線上 400 公尺的地方；HOLD=1 停在原地
  *   FACE=-1 船頭朝左（配 HOLD=1：停在原地看朝左的樣子）
+ *   YAW=60 把潛水艇轉到某個偏航角（度：0 朝右、90 船頭正對鏡頭、180 朝左、-90 船尾正對鏡頭），看轉身轉到一半的樣子
+ *   FAULT=flip,tangle,ice=0.6 最後讓它故障（關卡；翻覆直接翻好）、SEV=3 嚴重程度、FLIPE=0.5 翻到一半
  */
 import { Classic } from '../src/core/classic'
 import { Grid, MAT } from '../src/core/grid'
@@ -39,6 +41,13 @@ while (world.t < t - 1e-9) {
   if (!process.env.HOLD) bot?.drive(world)
   world.step(Math.min(dt, t - world.t))
 }
+if (process.env.YAW) {
+  const a = (Number(process.env.YAW) * Math.PI) / 180
+  world.sub.k = Math.cos(a)
+  world.sub.kz = Math.sin(a)
+}
+if (process.env.FAULT) world.debugFault(process.env.FAULT, Number(process.env.SEV ?? 2))
+if (process.env.FLIPE) world.faults.flipE = Number(process.env.FLIPE)
 const s1 = performance.now()
 const f = r.render(world, W, H, Number(process.env.DENS ?? 1))
 const s2 = performance.now()

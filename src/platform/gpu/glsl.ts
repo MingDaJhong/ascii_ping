@@ -22,9 +22,17 @@ import { TILE } from '../../core/ocean'
 import { BAYER, CONTRAST, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
 import { BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, HAZE, ICE_DEPTH, ROCK_LIT, SKIN_FADE, VIGNETTE } from '../../core/render'
 import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
-import { BLADES, NOTHING, PORT_R, PORT_V, PORTS, PROP_R, PROP_U, RIM_R, SAIL_T0, SAIL_T1, SAIL_TOP, TU0, TV0, U_STERN } from '../../core/sub'
+import {
+  BLADE_C, BLADE_S, BLADES, BLUR_D, BOW0, BOW_P, BU0, BU1, BV0, BV1, DECK_H, DECK_U0, DECK_U1, DECK_W, DOME_U0, FAIR_LE, FAIR_S, FAIR_SWL, FAIR_SWT, FAIR_TE,
+  FLAT, HATCH_H, HATCH_R, HATCH_U, HN as HN_, HUB_A, HUB_B, HUB_R0, HUB_R1, HUB_U, HULL_R, HX, HY, HZ0, LAMP_U, LAMP_V, LN, LX, LY, LZ, NAV_U, NAV_V,
+  NOTHING, PLANE_T, PLANE_V, POD_BACK, POD_R, POD_U0, POD_U1, PORT_R, PORT_V, PORTS, PROP_R, PROP_U, RIM_R, RUD_BOT, RUD_T, RUD_TE, RUD_TOP,
+  SAIL_B, SAIL_ROUND, SAIL_T0, SAIL_T1, SAIL_TOP, SAIL_U0, SAIL_U1, STERN0, STERN_K, STERNP_LE, STERNP_S, STERNP_SW, STERNP_T, STERNP_TE,
+  SNAG_U0, SNAG_U1, SNAG_V, STROBE_U, STROBE_V, TU0, TV0, U_BOW, U_STERN, HOLE_EDGE, CRACK_R,
+} from '../../core/sub'
 import { CHUNK, CHUNK_M, DMAX, ROWS, SKIN, STRIDE, TEX, Y0, Y1 } from '../../core/terrain'
-import { EMBERS, FOG_F, NFLOE, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
+import {
+  BOMB_G, BOMBS, BURST, DOUBLE, EMBERS, FOG_F, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F,
+} from '../../core/level/env'
 import { GOAL_R } from '../../core/level/plan'
 import { GLOW } from '../screen'
 
@@ -85,6 +93,7 @@ const int NVOLC = ${NVOLC};
 const int NZONE = ${NZONE};
 const int NFLOE = ${NFLOE};
 const int NVEIL = ${NVEIL};
+const int NSNAG = ${NSNAG};
 const int EMBERS = ${EMBERS};
 const float FOG_F = ${f(FOG_F)};
 const float SHAFT_F = ${f(SHAFT_F)};
@@ -228,17 +237,22 @@ uniform vec4 u_volc[NVOLC];   // x、y、erupt、warn
 uniform vec4 u_volc2[NVOLC];  // glow、te（噴發開始以後幾秒）、cycle、seed
 uniform vec4 u_volc3[NVOLC];  // 火山灰：ashD、ashR、rise；噴發柱多高 H
 uniform vec4 u_volc4[NVOLC];  // 大小 s、強度 I、噴多久 D
-uniform vec4 u_volc5[NVOLC];  // 衝擊波：跑到多遠、多強
+uniform vec4 u_volc5[NVOLC];  // 衝擊波：跑到多遠、多強；連噴兩次的第二次在第幾秒（沒有是 -1）；火山口到洞頂多高
+uniform vec4 u_volc6[NVOLC];  // 熔岩流多亮、往左、往右流多遠；一直冒的濃煙多濃
+uniform vec4 u_volc7[NVOLC];  // 山腳、山高、左右的山腳多遠（熔岩流貼著山坡）
 uniform int u_nZone;
 uniform vec4 u_zone[NZONE];   // x0、x1、fog、ice
 uniform vec4 u_zone2[NZONE];  // top（冰層的底）、y0、y1、cold
-uniform vec4 u_zone3[NZONE];  // 濁流的前緣 x、寬、多強
+uniform vec4 u_zone3[NZONE];  // 濁流的前緣 x、寬、多強；火山的濃煙多濃
 uniform int u_nFloe;
 uniform vec4 u_floe[NFLOE];   // x、y、hx、hy（已經照視差、海流算好在畫面上的位置）
 uniform vec4 u_floe2[NFLOE];  // seed、kind（0 浮冰、1 泥沙碎屑）、fa（淡入淡出）
 uniform int u_nVeil;
 uniform vec4 u_veil[NVEIL];   // 一團團的泥沙：x、y、rx、ry
 uniform vec4 u_veil2[NVEIL];  // 多濃
+uniform int u_nSnag;
+uniform vec4 u_snag[NSNAG];   // 漂流網、纏絲水母：x、y、r、kind（0 漂流網、1 纏絲水母）
+uniform vec4 u_snag2[NSNAG];  // seed
 uniform vec4 u_beacon;        // 燈的 x、y、桿子插在哪裡、1 = 畫面附近有信標
 uniform vec2 u_goal;          // 目的地那一圈的中心
 uniform vec2 u_nbF;           // 霧的雜訊座標（畫面左邊 × FOG_F + 時間 × 0.05）的整數、小數部分
@@ -259,6 +273,7 @@ vec4 envCell(float x, float y, float haze) {
   if (!u_envOn) return vec4(0.0, 0.0, float(M_SILT), 0.0);
   float t = u_et;
   float fog = 0.0;
+  float smoke = 0.0;
   float ice = 0.0;
   float cold = 0.0;
   float top = 0.0;
@@ -270,14 +285,15 @@ vec4 envCell(float x, float y, float haze) {
     vec4 Z2 = u_zone2[k];
     float w = zoneW(Z, Z2, x, y);
     if (w <= 0.0) continue;
+    vec4 Z3 = u_zone3[k];
     fog += w * Z.z;
+    if (Z3.w > 0.0) smoke += w * Z3.w * (0.5 + 0.5 * sst(Z2.y + 50.0, Z2.y + 5.0, y));
     ice += w * Z.w;
     cold += w * Z2.w;
     if (w * Z.w > wTop) {
       wTop = w * Z.w;
       top = Z2.x;
     }
-    vec4 Z3 = u_zone3[k];
     if (Z3.z > 0.0) surge += w * Z3.z * sst(Z3.y, 0.0, abs(x - Z3.x));
   }
   float ma = 0.0;
@@ -314,17 +330,40 @@ vec4 envCell(float x, float y, float haze) {
     vec4 C3 = u_volc3[k];
     vec4 C5 = u_volc5[k];
     float dx = x - C.x;
+    float s6 = pow(u_volc4[k].x, 0.6);
     if (C3.x > 0.0) {
       float dy = y - (C.y + C3.z);
       float q = (dx * dx + dy * dy * 1.8) / (C3.y * C3.y);
-      if (q < 12.0) ash = max(ash, C3.x * 0.8 * exp(-q));
+      if (q < 12.0) {
+        float a = C3.x * 0.8 * exp(-q);
+        // 噴發柱裡面不要被火山灰蓋住（跟 env.ts 一樣：plumeSway、plumeHalfW）
+        if (C.z > 0.0) {
+          float hp = y - C.y;
+          if (hp > -1.0 && hp < C3.w) {
+            float hq = max(0.0, hp);
+            float r = abs(dx - sin(hq * 0.11 - t * 0.7 + u_volc2[k].w) * 0.12 * hq) / ((1.6 + 0.42 * min(hq, ${f(PLUME_W)})) * s6);
+            if (r < 1.0) a *= r * r;
+          }
+        }
+        ash = max(ash, a);
+      }
     }
     if (C5.y > 0.0) {
       float q = (length(vec2(dx, y - C.y)) - C5.x) / 2.2;
       if (q * q < 9.0) ring = max(ring, C5.y * 0.7 * exp(-q * q));
     }
+    float fume = u_volc6[k].w;
+    if (fume > 0.01) {
+      float hp = y - C.y;
+      float Hf = min(26.0 * s6 + 8.0, 0.9 * C5.w);
+      if (hp > -2.0 && hp < Hf) {
+        float hq = max(0.0, hp);
+        float fx = dx / ((1.8 + 0.35 * hq) * s6);
+        if (fx * fx < 9.0) ash = max(ash, fume * 0.55 * exp(-fx * fx) * (1.0 - hq / Hf));
+      }
+    }
   }
-  if (fog <= 0.0 && ice <= 0.0 && cold <= 0.0 && ma <= 0.0 && mc <= 0.0 && veil <= 0.0 && surge <= 0.0 && ash <= 0.0 && ring <= 0.0) {
+  if (fog <= 0.0 && smoke <= 0.0 && ice <= 0.0 && cold <= 0.0 && ma <= 0.0 && mc <= 0.0 && veil <= 0.0 && surge <= 0.0 && ash <= 0.0 && ring <= 0.0) {
     return vec4(0.0, 0.0, float(M_SILT), 0.0);
   }
   float a = u_nbF.y + x * FOG_F;
@@ -333,10 +372,12 @@ vec4 envCell(float x, float y, float haze) {
   float yf = floor(yy);
   float n1 = vnoiseI(int(u_nbF.x) + int(af), a - af, int(yf), yy - yf, 61);
   float dens = (fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4;
+  float smk = smoke * (0.35 + 0.8 * n1);
+  float dt = dens + smk;
   float mz = 0.0;
-  if (dens > 0.0) {
+  if (dt > 0.0) {
     float d = length(vec2(x - u_eye.x, y - u_eye.y));
-    mz = min(0.985, 1.0 - exp(-dens * (0.35 + d / 12.0) * (1.0 + 0.4 * dens)));
+    mz = min(0.985, 1.0 - exp(-dt * (0.35 + d / 12.0) * (1.0 + 0.4 * dt)));
   }
   float mi = 0.0;
   float shaft = 0.0;
@@ -353,15 +394,16 @@ vec4 envCell(float x, float y, float haze) {
   }
   float lava = 0.0;
   ma = max(ma, max(ash * (0.5 + n1), ring * (0.6 + 0.6 * n1)));
-  if (ma > 0.0) {
+  float mr = max(ma, 0.2 * min(1.0, smk));
+  if (mr > 0.0) {
     for (int k = 0; k < NVOLC; k++) {
       if (k >= u_nVolc) break;
       vec4 C = u_volc[k];
-      lava += u_volc2[k].x * 0.45 * exp(-length(vec2(x - C.x, y - C.y)) / (14.0 * pow(u_volc4[k].x, 0.6)));
+      lava += u_volc2[k].x * 0.45 * exp(-length(vec2(x - C.x, y - C.y)) / (9.0 * sqrt(pow(u_volc4[k].x, 0.6))));
     }
   }
   float m = min(0.985, 1.0 - (1.0 - mz) * (1.0 - min(0.9, mi)) * (1.0 - min(0.95, ma)));
-  int mat = mz >= mi && mz >= ma ? M_SILT : mi >= ma ? (mc > mi * 0.5 ? M_BRINE : M_ICE_FG) : M_ASH;
+  int mat = mz >= mi && mz >= ma ? (smk > dens ? M_ASH : M_SILT) : mi >= ma ? (mc > mi * 0.5 ? M_BRINE : M_ICE_FG) : M_ASH;
   float streak = 0.0;
   if (dens > 0.05) {
     float a2 = u_nbT.y + x * STREAK_F;
@@ -372,9 +414,9 @@ vec4 envCell(float x, float y, float haze) {
     streak = min(1.0, dens) * sst(0.58, 0.9, n2) * (0.09 + 0.1 * surge);
   }
   float grain = m * (0.035 + 0.07 * n1) + streak;
-  float lit = m * haze * (0.9 + 0.8 * min(1.0, dens));
-  float glow = ma * lava * 0.9;
-  if (glow > 0.03 && glow > grain + lit) mat = M_EMBER;
+  float lit = m * haze * (0.9 + 0.8 * min(1.0, dt));
+  float glow = mr * lava * 0.9;
+  if (glow > 0.03 && glow > 1.5 * (grain + lit)) mat = M_EMBER;
   return vec4(m, grain + lit + glow, float(mat), shaft);
 }
 
@@ -457,15 +499,20 @@ float jetAt(float x, float y, out int m) {
     float hp = max(h, 0.0);
     float seed = u_volc2[k].w;
     float dx = x - C.x - sin(hp * 0.11 - t * 0.7 + seed) * 0.12 * hp;
-    float w = (1.6 + 0.42 * hp) * pow(sc, 0.7);
+    float s6 = pow(sc, 0.6);
+    float w = (1.6 + 0.42 * min(hp, ${f(PLUME_W)})) * s6;
     if (abs(dx) > w) continue;
     float core = 1.0 - abs(dx) / w;
+    // 一團一團往上翻滾的煙（env.ts 的 jetAt）
+    float p = vnoise2(dx * 0.13 / s6, (h - t * 4.5) * 0.1, 83 + int(seed));
+    float cq = core - 0.5 * (1.0 - p);
+    if (cq <= 0.0) continue;
     float n = vnoise2(dx * 0.45 / pow(sc, 0.5), (h - t * 6.0) * 0.22, 79 + int(seed));
-    float val = C.z * core * sqrt(core) * sst(0.0, 0.6, 1.0 - hp / H) * (0.25 + 0.85 * n) * 0.8;
+    float val = C.z * cq * sqrt(cq) * sst(0.0, 0.6, 1.0 - hp / H) * (0.25 + 0.85 * n) * (0.75 + 0.5 * p) * 1.5;
     sum += val;
     if (val > best) {
       best = val;
-      m = hp < 10.0 * sc ? M_EMBER : M_ASH;
+      m = hp < 6.0 * s6 ? M_EMBER : p > 0.45 && cq > 0.15 ? M_STEAM : M_ASH;
     }
   }
   return sum;
@@ -491,8 +538,91 @@ vec2 lavaAt(float x, float y, float ds, float nx, float ny) {
       float face = d > 0.0 ? max(0.0, -(nx * dx + ny * dy) / d) : 1.0;
       o.y += glow * 0.6 * exp(-d / (9.0 * sc)) * (0.35 + 0.65 * face) * exp(ds / 2.2);
     }
+    // 熔岩流（env.ts 的 lavaAt）
+    float flowA = u_volc6[k].x;
+    if (flowA > 0.0 && ds > -1.2) {
+      float L = dx < 0.0 ? u_volc6[k].y : u_volc6[k].z;
+      float ad = abs(dx);
+      if (L > 0.0 && ad < L + 2.0) {
+        vec4 C7 = u_volc7[k];
+        float off = y - (C7.x + C7.y - (dx < 0.0 ? C7.y / C7.z : C7.y / C7.w) * ad);
+        float tol = 2.5 + 0.4 * u_volc4[k].x;
+        if (off > -tol - 0.5 && off < tol) {
+          float front = sst(L + 1.5, L - 3.0, ad);
+          float strm = sst(0.32, 0.58, vnoise2(ad * 0.08, dx < 0.0 ? 7.3 : 0.0, 93 + int(u_volc2[k].w)));
+          float fl = vnoise2(ad * 0.55 - t * 0.9, y * 0.55, 95);
+          o.x += flowA * front * (0.3 + 0.7 * strm) * (0.4 + 0.85 * fl) * exp(ds / 0.7) * 1.25;
+          o.y += flowA * 0.45 * front * (0.4 + 0.6 * strm) * exp(ds / 1.8);
+        }
+      }
+    }
   }
   return o;
+}
+
+/** 漂流網、纏絲水母（env.ts 的 snagAt）：每一團的樣子，取最亮的 */
+float snagAt(float x, float y, out int m) {
+  m = 0;
+  float best = 0.0;
+  float t = u_et;
+  float lw = max(0.06, 0.5 * u_emps);
+  for (int k = 0; k < NSNAG; k++) {
+    if (k >= u_nSnag) break;
+    vec4 S = u_snag[k];
+    float r = S.z;
+    float sd = u_snag2[k].x;
+    float dx = x - S.x;
+    float dy = y - S.y;
+    if (abs(dx) > r + ${f(SNAG_PAD)} || dy > r + ${f(SNAG_PAD)} || dy < ${f(-SNAG_DOWN)} * r) continue;
+    float v = 0.0;
+    int mm = 0;
+    if (S.w < 0.5) {
+      float d = sqrt(dx * dx + dy * dy * 1.7) / r;
+      if (d < 1.1) {
+        float n1 = vnoise2(dx * 1.3 + sd * 3.1, dy * 1.5, 51);
+        float n2 = vnoise2(dx * 0.7, dy * 2.1 + sd * 1.7, 53);
+        float w = 0.06 * (1.2 - d) + 0.22 * u_emps;
+        if (abs(n1 - 0.5) < w || abs(n2 - 0.5) < 0.8 * w) {
+          v = 0.46 - 0.12 * d;
+          mm = M_DEBRIS;
+        }
+      }
+      if (mm == 0 && dy < -0.4 * r) {
+        for (int i = 0; i < 3; i++) {
+          float xi = r * 0.45 * float(i - 1) + 0.5 * sin(dy * 1.2 + t * 0.7 + float(i) * 2.1 + sd);
+          if (abs(dx - xi) < lw) {
+            v = 0.3 * (1.0 + dy / (${f(SNAG_DOWN)} * r)) + 0.1;
+            mm = M_DEBRIS;
+            break;
+          }
+        }
+      }
+    } else {
+      float pulse = 0.5 + 0.5 * sin(t * 1.7 + sd * 2.3);
+      float ex = dx / (0.75 * r * (0.92 + 0.08 * pulse));
+      float ey = (dy - 0.1 * r) / (0.55 * r);
+      float e2 = ex * ex + ey * ey;
+      if (ey > 0.0 && e2 < 1.0) {
+        v = 0.3 + 0.25 * pulse * (1.0 - e2) + (e2 > 0.75 ? 0.2 : 0.0);
+        mm = M_SNAG;
+      } else if (dy < 0.1 * r) {
+        float down = (0.1 * r - dy) / r;
+        for (int i = 0; i < 6; i++) {
+          float xi = (float(i) / 5.0 - 0.5) * 1.2 * r + 0.3 * down * sin(dy * 0.9 + t * 1.1 + float(i) * 1.7 + sd);
+          if (abs(dx - xi) < lw) {
+            v = 0.32 * (1.0 - down / ${f(SNAG_DOWN)}) + 0.06;
+            mm = M_SNAG;
+            break;
+          }
+        }
+      }
+    }
+    if (v > best) {
+      best = v;
+      m = mm;
+    }
+  }
+  return best;
 }
 
 float beaconAt(float x, float y, out int m) {
@@ -658,22 +788,34 @@ void main() {
 }`
 
 // ── field：每個取樣點 ───────────────────────────────────────────────
-/** 潛水艇（core/sub.ts）：不會動的部分查 SubSprite 的表，會動、會閃的現算 */
+/**
+ * 潛水艇（core/sub.ts）：沒在轉身的時候不會動的部分查 SubSprite 的表（朝右、朝左各一張），會動、會閃的現算；
+ * 轉身的時候整艘現算（sub3：每個取樣點往畫面裡打一條光線，看先碰到哪個零件）。公式跟 sub.ts 一行一行對應
+ */
 const SUB = `
 uniform vec2 u_sub;      // 位置（離畫面左邊幾公尺、y）
 uniform vec2 u_subCS;    // 俯仰角的 cos、sin
-uniform float u_subIK;   // 1 / 船身左右的比例（朝左是負的；轉身轉到一半的時候很大，見 sub.ts 的 kDiv）
-uniform sampler2D u_tab; // SubSprite 的表：亮度、材質
-uniform ivec2 u_tabN;
+uniform vec2 u_subK;     // 偏航角的 cos（k：1 朝右、-1 朝左）、sin（kz：船頭往鏡頭多少）
+uniform vec2 u_flipCS;   // 翻覆翻了多少的 cos、sin（打光轉回世界的方向）
+uniform bool u_flipped;  // 有沒有翻（SubPose.flip ≠ 0：翻到一半的時候不查表）
+uniform bool u_flipFull; // 整個翻過去了（查翻過去的表）
+uniform float u_subIce;  // 船殼的冰（0～1）
+uniform float u_subSnag; // 纏在螺旋槳上的東西（0～1）
+uniform vec3 u_subHole;  // 船殼的破洞：半徑（0 = 沒有）、局部座標 u、v
+uniform sampler2D u_tab; // SubSprite 的表：亮度、材質（朝右、朝左、翻過去朝右、翻過去朝左各 nv 列）
+uniform ivec2 u_tabN;    // 一張表幾格（nu、nv）
 uniform float u_tabRes;
 uniform float u_subT;    // 世界的時間（燈閃爍）
 uniform float u_pingAge; // 最近一次 ping 過了多久
 uniform bool u_lightOn;
+uniform bool u_power;    // 有沒有電（過熱停機的時候沒有：艙裡的燈、航行燈、閃光燈全暗，天線頂的紅燈快閃求救）
 uniform float u_prop;    // 螺旋槳轉到哪裡（已經除掉整圈）
 uniform float u_propSpeed;
 uniform float u_portBurst; // 接觸不良的那個舷窗現在暗掉了沒（CPU 算好：1 = 暗掉）
 
 const float PORTS[${PORTS.length}] = float[${PORTS.length}](${PORTS.map(f).join(', ')});
+const float HULL_R = ${f(HULL_R)};
+const float NONE = -1e30;
 
 float blink(float t, float period, float on, float phase) {
   float x = mod(t + phase, period);
@@ -689,104 +831,680 @@ float portGlow(int k, float t) {
   return base;
 }
 
-/** 螺旋槳：轂、五片葉（sub.ts 的 prop） */
-bool propShade(float u, float v, float mps, out float val, out int m) {
-  if (u > -17.5) {
-    float t = (${f(U_STERN)} - u) / 1.5;
-    float r = 0.56 - 0.32 * t;
-    if (abs(v) < r) {
-      val = 0.42 + (v > 0.0 ? 0.18 * (v / r) : -0.12) + (abs(v) > r - max(0.08, mps) ? 0.12 : 0.0);
-      m = M_PROP;
-      return true;
+// 船身的半徑²、斜率（sub.ts 的 hullR2、hullDR2）
+float hullR2(float u) {
+  if (u > ${f(BOW0)}) {
+    float e = (u - ${f(BOW0)}) / ${f(U_BOW - BOW0)};
+    return HULL_R * HULL_R * (1.0 - e * pow(e, ${f(BOW_P - 1)}));
+  }
+  if (u < ${f(STERN0)}) {
+    if (u < ${f(U_STERN)}) return -1.0;
+    float r = HULL_R * (${f(STERN_K)} + ${f(1 - STERN_K)} * sin((u - ${f(U_STERN)}) * ${f(Math.PI / 2 / (STERN0 - U_STERN))}));
+    return r * r;
+  }
+  return HULL_R * HULL_R;
+}
+float hullDR2(float u) {
+  if (u > ${f(BOW0)}) {
+    float e = (u - ${f(BOW0)}) / ${f(U_BOW - BOW0)};
+    return ${f(-HULL_R * HULL_R * BOW_P / (U_BOW - BOW0))} * pow(e, ${f(BOW_P - 1)});
+  }
+  if (u < ${f(STERN0)}) {
+    float c = ${f(Math.PI / 2 / (STERN0 - U_STERN))};
+    float x = (u - ${f(U_STERN)}) * c;
+    float r = HULL_R * (${f(STERN_K)} + ${f(1 - STERN_K)} * sin(x));
+    return 2.0 * r * ${f(HULL_R * (1 - STERN_K))} * cos(x) * c;
+  }
+  return 0.0;
+}
+float hullHalf(float u) {
+  if (u >= ${f(U_BOW)} || u <= ${f(U_STERN)}) return 0.0;
+  return sqrt(hullR2(u));
+}
+float SA, SB;
+void span(float a) {
+  if (a >= HULL_R) {
+    SA = 1.0;
+    SB = 0.0;
+    return;
+  }
+  float q = a / HULL_R;
+  SB = ${f(BOW0)} + ${f(U_BOW - BOW0)} * pow(1.0 - q * q, ${f(1 / BOW_P)});
+  SA = q <= ${f(STERN_K)} ? ${f(U_STERN)} : ${f(U_STERN)} + ${f((STERN0 - U_STERN) * (2 / Math.PI))} * asin((q - ${f(STERN_K)}) / ${f(1 - STERN_K)});
+}
+
+// 光線、最近的命中（sub.ts 的 RV、OU…、HZ、HP…）
+float RV, OU, OW, DU, DW;
+float HZ, HU, HW;
+int HP;
+vec3 HN;
+float ZL;
+int FACE;
+
+const int P_HULL = 1;
+const int P_DECK = 2;
+const int P_HATCH = 3;
+const int P_SAIL = 4;
+const int P_FAIR = 5;
+const int P_STERNP = 6;
+const int P_RUD_U = 7;
+const int P_RUD_L = 8;
+const int P_STROBE = 9;
+const int P_PERI = 10;
+const int P_PHEAD = 11;
+const int P_ANT = 12;
+const int P_ANT_L = 13;
+const int P_SNORK = 14;
+const int P_SCAP = 15;
+const int P_POD = 16;
+const int P_HUB = 17;
+const int P_BLADE = 18;
+
+void at(float z, int part) {
+  HZ = z;
+  HP = part;
+  HU = OU + z * DU;
+  HW = OW + z * DW;
+}
+void boxNormal() {
+  HN = FACE == 0 ? vec3(DU > 0.0 ? 1.0 : -1.0, 0.0, 0.0) : vec3(0.0, 0.0, DW > 0.0 ? 1.0 : -1.0);
+}
+float box(float u0, float u1, float w0, float w1) {
+  float lo = NONE;
+  float hi = -NONE;
+  int face = 0;
+  if (abs(DU) > 1e-9) {
+    float a = (u0 - OU) / DU;
+    float b = (u1 - OU) / DU;
+    lo = min(a, b);
+    hi = max(a, b);
+  } else if (OU < u0 || OU > u1) return NONE;
+  if (abs(DW) > 1e-9) {
+    float a = (w0 - OW) / DW;
+    float b = (w1 - OW) / DW;
+    float l = min(a, b);
+    float h = max(a, b);
+    if (l > lo) lo = l;
+    if (h < hi) {
+      hi = h;
+      face = 1;
+    }
+  } else if (OW < w0 || OW > w1) return NONE;
+  if (lo > hi) return NONE;
+  ZL = lo;
+  FACE = face;
+  return hi;
+}
+float circle(float cu, float cw, float r) {
+  float ou = OU - cu;
+  float ow = OW - cw;
+  float b = ou * DU + ow * DW;
+  float d = b * b - (ou * ou + ow * ow - r * r);
+  return d < 0.0 ? NONE : -b + sqrt(d);
+}
+float ellipse(float cu, float a, float b) {
+  float ou = (OU - cu) / a;
+  float ow = OW / b;
+  float du = DU / a;
+  float dw = DW / b;
+  float A = du * du + dw * dw;
+  float B = ou * du + ow * dw;
+  float d = B * B - A * (ou * ou + ow * ow - 1.0);
+  return d < 0.0 ? NONE : (-B + sqrt(d)) / A;
+}
+float CL, CH;
+vec2 CAB;
+void half_(float a, float b, float c) {
+  float f0 = a * OU + b * OW - c;
+  float s = a * DU + b * DW;
+  if (s > 1e-12) {
+    float z = -f0 / s;
+    if (z < CH) {
+      CH = z;
+      CAB = vec2(a, b);
+    }
+  } else if (s < -1e-12) {
+    float z = -f0 / s;
+    if (z > CL) CL = z;
+  } else if (f0 > 0.0) CL = -NONE;
+}
+void wing(int part, float side, float le, float swl, float te, float swt, float S) {
+  CL = NONE;
+  CH = -NONE;
+  half_(1.0, side * swl, le);
+  half_(-1.0, -side * swt, -te);
+  half_(0.0, side, S);
+  half_(0.0, -side, 0.0);
+  if (CL > CH || CH <= HZ) return;
+  at(CH, part);
+  HN = vec3(CAB.x, 0.0, CAB.y);
+}
+
+void hull() {
+  float V = RV;
+  if (V >= HULL_R || V <= -HULL_R) return;
+  if (abs(DU) < 1e-9) {
+    float u = OU;
+    if (u <= ${f(U_STERN)} || u >= ${f(U_BOW)}) return;
+    float q = hullR2(u) - V * V;
+    if (q < 0.0) return;
+    float w = DW > 0.0 ? sqrt(q) : -sqrt(q);
+    float z = (w - OW) / DW;
+    if (z <= HZ) return;
+    at(z, P_HULL);
+    HN = vec3(-0.5 * hullDR2(u), V, w);
+    return;
+  }
+  span(abs(V));
+  float hm = sqrt(HULL_R * HULL_R - V * V);
+  float z = box(SA, SB, -hm, hm);
+  if (z <= HZ) return;
+  float zl = ZL;
+  bool ok = false;
+  for (int it = 0; it < 16; it++) {
+    float u = OU + z * DU;
+    float w = OW + z * DW;
+    float q = hullR2(u) - V * V - w * w;
+    if (q >= -1e-6) {
+      ok = true;
+      break;
+    }
+    float dq = hullDR2(u) * DU - 2.0 * w * DW;
+    if (dq >= 0.0) return;
+    float stp = q / dq;
+    z -= stp;
+    if (z < zl) return;
+    if (stp < 1e-4) {
+      ok = true;
+      break;
     }
   }
-  float du = u - ${f(PROP_U)};
-  if (abs(du) > 0.75 || abs(v) > ${f(PROP_R)}) return false;
-  float blur = clamp((abs(u_propSpeed) - 5.0) / 10.0, 0.0, 1.0);
-  float hit = 0.0;
+  if (!ok || z <= HZ) return;
+  at(z, P_HULL);
+  HN = HU < ${f(U_STERN + 1e-6)} ? vec3(-1.0, 0.0, 0.0) : vec3(-0.5 * hullDR2(HU), V, HW);
+}
+
+void deck() {
+  float V = RV;
+  if (V > 2.4 && V < ${f(HULL_R + DECK_H)}) {
+    span(V - ${f(DECK_H)});
+    float u0 = max(SA, ${f(DECK_U0)});
+    float u1 = min(SB, ${f(DECK_U1)});
+    if (u0 < u1) {
+      float z = box(u0, u1, ${f(-DECK_W)}, ${f(DECK_W)});
+      if (z > HZ) {
+        at(z, P_DECK);
+        boxNormal();
+      }
+    }
+  }
+  if (V > ${f(HULL_R - 0.3)} && V < ${f(HULL_R + HATCH_H)}) {
+    float z = circle(${f(HATCH_U)}, 0.0, ${f(HATCH_R)});
+    if (z > HZ) {
+      at(z, P_HATCH);
+      HN = vec3(HU - ${f(HATCH_U)}, 0.0, HW);
+    }
+  }
+}
+
+float SAIL_BACK, SAIL_FRONT;
+void sailSpan(float V) {
+  float s = max(0.0, (V - HULL_R) / ${f(SAIL_TOP - HULL_R)});
+  SAIL_BACK = ${f(SAIL_U0)} + ${f(SAIL_T0 - SAIL_U0)} * s;
+  SAIL_FRONT = ${f(SAIL_U1)} + ${f(SAIL_T1 - SAIL_U1)} * s;
+  float cv = ${f(SAIL_TOP - SAIL_ROUND)};
+  if (V > cv) {
+    float dv = V - cv;
+    SAIL_FRONT = min(SAIL_FRONT, ${f(SAIL_T1 - SAIL_ROUND)} + sqrt(max(0.0, ${f(SAIL_ROUND * SAIL_ROUND)} - dv * dv)));
+  }
+}
+void mast(int part, float cu, float r) {
+  float z = circle(cu, 0.0, r);
+  if (z > HZ) {
+    at(z, part);
+    HN = vec3(HU - cu, 0.0, HW);
+  }
+}
+void sail() {
+  float V = RV;
+  if (V > ${f(HULL_R - 0.6)} && V < ${f(SAIL_TOP)}) {
+    sailSpan(V);
+    float a = (SAIL_FRONT - SAIL_BACK) * 0.5;
+    float uc = (SAIL_FRONT + SAIL_BACK) * 0.5;
+    float z = ellipse(uc, a, ${f(SAIL_B)});
+    if (z > HZ) {
+      at(z, P_SAIL);
+      float du = HU - uc;
+      HN = vec3(du / (a * a), (-du / (a * a)) * 0.136 + ((du * du) / (a * a * a)) * 0.318, HW / ${f(SAIL_B * SAIL_B)});
+    }
+  }
+  float dp = V - ${f(PLANE_V)};
+  if (dp > ${f(-PLANE_T)} && dp < ${f(PLANE_T)}) {
+    float le = ${f(FAIR_LE)} - (${f(PLANE_T)} - sqrt(${f(PLANE_T * PLANE_T)} - dp * dp));
+    wing(P_FAIR, 1.0, le, ${f(FAIR_SWL)}, ${f(FAIR_TE)}, ${f(FAIR_SWT)}, ${f(FAIR_S)});
+    wing(P_FAIR, -1.0, le, ${f(FAIR_SWL)}, ${f(FAIR_TE)}, ${f(FAIR_SWT)}, ${f(FAIR_S)});
+  }
+  float h = V - ${f(SAIL_TOP)};
+  if (h < -0.2 || h > 3.7) return;
+  if (h < 2.5) mast(P_PERI, 2.46, 0.16);
+  if (h > 2.15 && h < 2.7) {
+    float z = box(2.3, 3.15, -0.2, 0.2);
+    if (z > HZ) {
+      at(z, P_PHEAD);
+      boxNormal();
+    }
+  }
+  if (h < 3.3) mast(P_ANT, 0.43, 0.1);
+  float dl = h - 3.45;
+  if (dl > -0.22 && dl < 0.22) {
+    float z = circle(0.43, 0.0, sqrt(0.22 * 0.22 - dl * dl));
+    if (z > HZ) {
+      at(z, P_ANT_L);
+      HN = vec3(HU - 0.43, dl, HW);
+    }
+  }
+  if (h < 1.5) mast(P_SNORK, -0.725, 0.225);
+  else if (h < 1.72) mast(P_SCAP, -0.725, 0.325);
+}
+
+void tail() {
+  float V = RV;
+  if (V > 0.0 && V < ${f(RUD_TOP)}) {
+    float s = clamp((V - 2.0) / ${f(RUD_TOP - 2)}, 0.0, 1.0);
+    float T = ${f(RUD_T)} - 0.07 * s;
+    float z = box(${f(RUD_TE)}, -11.6 - 2.2 * s, -T, T);
+    if (z > HZ) {
+      at(z, P_RUD_U);
+      boxNormal();
+    }
+  } else if (V < 0.0 && V > ${f(RUD_BOT)}) {
+    float s = clamp((-V - 2.0) / ${f(-RUD_BOT - 2)}, 0.0, 1.0);
+    float T = ${f(RUD_T)} - 0.07 * s;
+    float z = box(${f(RUD_TE)}, -11.9 - 2.0 * s, -T, T);
+    if (z > HZ) {
+      at(z, P_RUD_L);
+      boxNormal();
+    }
+  }
+  float ds = V - ${f(STROBE_V)};
+  if (ds > -0.24 && ds < 0.24) {
+    float z = circle(${f(STROBE_U)}, 0.0, sqrt(0.24 * 0.24 - ds * ds));
+    if (z > HZ) {
+      at(z, P_STROBE);
+      HN = vec3(HU - ${f(STROBE_U)}, ds, HW);
+    }
+  }
+  if (V > ${f(-STERNP_T)} && V < ${f(STERNP_T)}) {
+    float le = ${f(STERNP_LE)} - (${f(STERNP_T)} - sqrt(${f(STERNP_T * STERNP_T)} - V * V));
+    wing(P_STERNP, 1.0, le, ${f(STERNP_SW)}, ${f(STERNP_TE)}, 0.0, ${f(STERNP_S)});
+    wing(P_STERNP, -1.0, le, ${f(STERNP_SW)}, ${f(STERNP_TE)}, 0.0, ${f(STERNP_S)});
+  }
+}
+
+void pod() {
+  float dv = RV - ${f(LAMP_V)};
+  if (dv >= ${f(POD_R)} || dv <= ${f(-POD_R)}) return;
+  float h = sqrt(${f(POD_R * POD_R)} - dv * dv);
+  float z = box(${f(POD_U0)}, ${f(POD_U1)}, -h, h);
+  if (z > HZ) {
+    at(z, P_POD);
+    HN = FACE == 0 ? vec3(DU > 0.0 ? 1.0 : -1.0, 0.0, 0.0) : vec3(0.0, dv, HW);
+  }
+  z = ellipse(${f(POD_U0)}, ${f(POD_BACK / POD_R)} * h, h);
+  if (z > HZ) {
+    at(z, P_POD);
+    HN = vec3((HU - ${f(POD_U0)}) / ${f(POD_BACK * POD_BACK)}, dv / ${f(POD_R * POD_R)}, HW / ${f(POD_R * POD_R)});
+  }
+}
+
+void prop() {
+  float V = RV;
+  if (V <= ${f(-PROP_R)} || V >= ${f(PROP_R)}) return;
+  if (V > ${f(-HUB_R0)} && V < ${f(HUB_R0)}) {
+    float A = DW * DW - ${f(HUB_B * HUB_B)} * DU * DU;
+    float a0 = ${f(HUB_A)} + ${f(HUB_B)} * OU;
+    float B = OW * DW - ${f(HUB_B)} * DU * a0;
+    float C = V * V + OW * OW - a0 * a0;
+    float z = NONE;
+    if (abs(A) > 1e-9) {
+      float d = B * B - A * C;
+      if (d >= 0.0) {
+        float sq = sqrt(d);
+        float z1 = (-B + sq) / A;
+        float z2 = (-B - sq) / A;
+        float hi = max(z1, z2);
+        float lo = min(z1, z2);
+        float uh = OU + hi * DU;
+        if (uh >= ${f(HUB_U)} && uh <= ${f(U_STERN)}) z = hi;
+        else {
+          float ul = OU + lo * DU;
+          if (ul >= ${f(HUB_U)} && ul <= ${f(U_STERN)}) z = lo;
+        }
+      }
+    } else if (B != 0.0) {
+      float z1 = -C / (2.0 * B);
+      float u1 = OU + z1 * DU;
+      if (u1 >= ${f(HUB_U)} && u1 <= ${f(U_STERN)}) z = z1;
+    }
+    if (z > HZ) {
+      at(z, P_HUB);
+      HN = vec3(${f(-HUB_B)} * (${f(HUB_A)} + ${f(HUB_B)} * HU), V, HW);
+    }
+    if (V > ${f(-HUB_R1)} && V < ${f(HUB_R1)}) {
+      float zs = circle(${f(HUB_U)}, 0.0, sqrt(${f(HUB_R1 * HUB_R1)} - V * V));
+      if (zs > HZ) {
+        at(zs, P_HUB);
+        HN = vec3(HU - ${f(HUB_U)}, V, HW);
+      }
+    }
+  }
   for (int k = 0; k < ${BLADES}; k++) {
-    float ph = u_prop + float(k) * TAU / ${f(BLADES)};
-    float c = cos(ph);
-    float s = sin(ph);
-    float span = v / (${f(PROP_R)} * c);
-    if (!(span > 0.15 && span < 1.0)) continue;
-    float w = (0.18 + 0.55 * abs(s)) * sin(PI * min(1.0, pow(span, 0.8))) + 0.06;
-    if (abs(du + 0.1 * c) > w) continue;
-    float vv = s > 0.0 ? 0.62 + 0.15 * (1.0 - span) : 0.3;
-    if (vv > hit) hit = vv;
+    float ph = u_prop + float(k) * ${f((Math.PI * 2) / BLADES)};
+    float cr = cos(ph);
+    float sr = sin(ph);
+    float nu = ${f(BLADE_S)};
+    float nv = sr * ${f(BLADE_C)};
+    float nw = -cr * ${f(BLADE_C)};
+    float den = nu * DU + nw * DW;
+    if (abs(den) < 1e-6) continue;
+    float z = -(nu * (OU - ${f(PROP_U)}) + nv * V + nw * OW) / den;
+    if (z <= HZ) continue;
+    float u = OU + z * DU;
+    float w = OW + z * DW;
+    float sp = (V * cr + w * sr) / ${f(PROP_R)};
+    if (!(sp > 0.15 && sp < 1.0)) continue;
+    float chord = (u - ${f(PROP_U)}) * ${f(BLADE_C)} + (w * cr - V * sr) * ${f(BLADE_S)};
+    float hc = 0.36 * sin(PI * min(1.0, pow(sp, 0.8))) + 0.07;
+    if (abs(chord - 0.08 * sp) > hc) continue;
+    at(z, P_BLADE);
+    float fl = nu * u_subK.y + nw * u_subK.x < 0.0 ? -1.0 : 1.0;
+    HN = vec3(nu, nv, nw) * fl;
   }
-  if (hit > 0.0) {
-    val = hit * (1.0 - 0.55 * blur) + 0.08 * blur;
+}
+
+float blurDisc() {
+  float V = RV;
+  if (V <= ${f(-PROP_R)} || V >= ${f(PROP_R)}) return NONE;
+  float h = sqrt(${f(PROP_R * PROP_R)} - V * V);
+  return box(${f(PROP_U - BLUR_D)}, ${f(PROP_U + BLUR_D)}, -h, h);
+}
+
+/** 命中點的亮度：法向量轉到畫面座標，照固定的光算（sub.ts 的 light） */
+float light() {
+  vec3 n = normalize(HN);
+  float k = u_subK.x;
+  float kz = u_subK.y;
+  float sx = n.x * k - n.z * kz;
+  float sy = n.y;
+  float nx = sx * u_flipCS.x - sy * u_flipCS.y;
+  float ny = sx * u_flipCS.y + sy * u_flipCS.x;
+  float nz = clamp(n.x * kz + n.z * k, 0.0, 1.0);
+  float diff = max(0.0, (nx * ${f(LX)} + ny * ${f(LY)} + nz * ${f(LZ)}) / ${f(LN)});
+  float r1 = 1.0 - nz;
+  float c = max(0.0, (nx * ${f(HX)} + ny * ${f(HY)} + nz * ${f(HZ0)}) / ${f(HN_)});
+  c *= c;
+  c *= c;
+  c *= c;
+  c *= c;
+  c *= c;
+  return 0.13 + 0.48 * diff + 0.3 * r1 * r1 + 0.42 * c;
+}
+
+void paintHull(float mps, float lineW, out float val, out int m) {
+  float u = HU;
+  float v = RV;
+  val = light();
+  m = M_HULL;
+  float grime = 0.1 * clamp((0.2 - mps) / 0.1, 0.0, 1.0);
+  if (grime > 0.0) val *= 1.0 - grime + 2.0 * grime * vnoise2(u * 1.4, v * 2.1, 7);
+  if (u > ${f(DOME_U0)}) {
+    m = M_DOME;
+    if (u < ${f(DOME_U0)} + lineW) val *= 0.55;
+    float fl = exp(-u_pingAge / 0.3);
+    if (fl > 0.01) val += 1.1 * fl;
+    return;
+  }
+  if (v < -1.7) {
+    m = M_HULL_RUST;
+    val *= 0.82;
+    if (abs(v + 1.7) < lineW) val *= 0.6;
+  }
+  float fu = u - 0.4;
+  float seam = fu - floor(fu / 2.6 + 0.5) * 2.6;
+  float seamK = mps > 0.18 ? 0.84 : 0.7;
+  if (abs(seam) < lineW * 0.5 && u > -14.5 && u < 12.8) val *= seamK;
+  if (abs(v + 1.25) < lineW * 0.5 && u > -13.0 && u < 12.0) val *= seamK + 0.02;
+  if (mps < 0.14 && abs(seam) < 0.5 && abs(seam) > 0.18) {
+    float rv = v - floor(v / 0.55 + 0.5) * 0.55;
+    float ru = abs(seam) - 0.32;
+    if (ru * ru + rv * rv < 0.07 * 0.07) val += 0.25;
+  }
+  float dv = v - ${f(PORT_V)};
+  if (dv > -2.95 && dv < ${f(RIM_R)}) {
+    for (int k = 0; k < ${PORTS.length}; k++) {
+      float du = u - PORTS[k];
+      if (abs(du) < 0.22 && v < ${f(PORT_V - RIM_R)} && v > -2.4) val *= 0.78 + 0.1 * vnoise2(u * 6.0, v * 2.0, 3);
+      float d2 = du * du + dv * dv;
+      if (d2 < ${f(RIM_R * RIM_R)}) {
+        if (d2 < ${f(PORT_R * PORT_R)}) {
+          val = u_power ? portGlow(k, u_subT) * (1.02 + 0.14 * (1.0 - sqrt(d2) / ${f(PORT_R)})) + (dv > 0.15 && du * u_subK.x < 0.0 ? 0.1 : 0.0) : 0.12;
+          m = M_PORT;
+        } else {
+          val = (0.3 + (dv > 0.0 ? 0.12 : 0.0)) * (0.6 + 0.4 * light() / ${f(FLAT)});
+          m = M_PROP;
+        }
+        return;
+      }
+    }
+  }
+}
+
+void paintSail(float mps, float lineW, out float val, out int m) {
+  float u = HU;
+  float v = RV;
+  m = M_HULL;
+  float nd = length(vec2(u - ${f(NAV_U)}, v - ${f(NAV_V)}));
+  if (nd < 0.27) {
+    val = u_power ? 1.1 : 0.2;
+    m = HW >= 0.0 ? M_NAV_G : M_NAV_R;
+    return;
+  }
+  float wv0 = ${f(SAIL_TOP - 1.5)};
+  float wv1 = ${f(SAIL_TOP - 0.8)};
+  float wu0 = ${f(SAIL_T0 + 1.1)};
+  float wu1 = ${f(SAIL_T1 - 0.45)};
+  if (v > wv0 && v < wv1 && u > wu0 && u < wu1) {
+    float pw = (wu1 - wu0) / 3.0;
+    float pane = (u - wu0) / pw;
+    float mull = abs(pane - floor(pane + 0.5)) * pw;
+    if (mull < max(0.09, 0.5 * mps) && pane > 0.5 && pane < 2.5) val = 0.22;
+    else {
+      val = u_power ? 0.82 + 0.12 * ((v - wv0) / (wv1 - wv0)) + 0.05 * sin(u_subT * 0.7 + pane) : 0.12;
+      m = M_GLASS;
+    }
+    return;
+  }
+  float s = max(0.0, (v - HULL_R) / ${f(SAIL_TOP - HULL_R)});
+  val = light() * (0.82 + 0.3 * s);
+  float rimW = max(0.22, 1.2 * mps);
+  if (${f(SAIL_TOP)} - v < rimW) val += 0.2 * (1.0 - (${f(SAIL_TOP)} - v) / rimW);
+  if (v < ${f(HULL_R + 0.35)}) val *= 0.7;
+  if (abs(v - ${f(SAIL_TOP - 2.2)}) < lineW * 0.5) val *= 0.72;
+  val *= 0.92 + 0.16 * vnoise2(u * 1.2, v * 1.2, 11);
+}
+
+void paint(float mps, out float val, out int m) {
+  float lineW = max(0.07, 0.55 * mps);
+  float u = HU;
+  float v = RV;
+  float t = u_subT;
+  m = M_HULL;
+  val = 0.0;
+  if (HP == P_HULL) paintHull(mps, lineW, val, m);
+  else if (HP == P_DECK) val = light() * 0.92 + (v > hullHalf(u) + ${f(DECK_H)} - lineW ? 0.22 : 0.0);
+  else if (HP == P_HATCH) val = light() * 0.8 + (v > ${f(HULL_R + HATCH_H)} - lineW ? 0.24 : 0.0);
+  else if (HP == P_SAIL) paintSail(mps, lineW, val, m);
+  else if (HP == P_FAIR || HP == P_STERNP) {
+    float tt = HP == P_FAIR ? (v - ${f(PLANE_V)}) / ${f(PLANE_T)} : v / ${f(STERNP_T)};
+    val = light() * (1.05 + 0.47 * tt);
+  } else if (HP == P_RUD_U || HP == P_RUD_L) {
+    bool up = HP == P_RUD_U;
+    float s = up ? (v - 2.0) / ${f(RUD_TOP - 2)} : (-v - 2.0) / ${f(-RUD_BOT - 2)};
+    float sc = clamp(s, 0.0, 1.0);
+    float le = up ? -11.6 - 2.2 * sc : -11.9 - 2.0 * sc;
+    float edge = min(min(le - u, u - ${f(RUD_TE)}), up ? ${f(RUD_TOP)} - v : v - ${f(RUD_BOT)});
+    float rimW = max(0.22, 1.2 * mps);
+    float base = 0.3 + 0.14 * (up ? sc : 0.2 - 0.6 * sc) + (edge < rimW ? 0.2 * (1.0 - edge / rimW) : 0.0);
+    val = base * light() / ${f(FLAT)} * (up ? 1.0 : 0.85);
+    m = up ? M_HULL : M_HULL_RUST;
+  } else if (HP == P_STROBE) {
+    float fl = u_power ? max(blink(t, 2.4, 0.07, 0.0), blink(t, 2.4, 0.07, -0.22)) : 0.0;
+    val = 0.35 + fl;
+    m = fl > 0.05 ? M_STROBE : M_HULL;
+  } else if (HP == P_PERI) val = light() * 1.05;
+  else if (HP == P_PHEAD) val = HN.x > 0.5 || u > 3.0 ? 0.15 : light() * 1.05 + (v > ${f(SAIL_TOP + 2.7)} - lineW ? 0.18 : 0.0);
+  else if (HP == P_ANT || HP == P_SNORK) val = light() * 0.9;
+  else if (HP == P_ANT_L) {
+    val = 0.3 + 0.95 * (u_power ? blink(t, 1.6, 0.18, 0.0) : blink(t, 0.5, 0.12, 0.0));
+    m = M_NAV_R;
+  } else if (HP == P_SCAP) val = light() * 1.1 + 0.08;
+  else if (HP == P_POD) {
+    if (u > ${f(LAMP_U - 0.3)}) {
+      val = u_lightOn ? 1.25 : 0.22;
+      m = M_LAMP;
+    } else val = light() * 0.85 + (u > ${f(LAMP_U - 0.3)} - lineW ? 0.15 : 0.0);
+  } else if (HP == P_HUB) {
+    val = light() * 1.05 + 0.05;
     m = M_PROP;
-    return true;
+  } else if (HP == P_BLADE) {
+    val = light() * 1.35;
+    m = M_PROP;
   }
-  if (blur > 0.05 && abs(du) < 0.55) {
+}
+
+/** 畫面座標 (X, V) 是潛水艇的話回傳 true：每個取樣點現算（sub.ts 的 shadeSub） */
+bool sub3(float X, float V, float mps, out float val, out int m) {
+  val = 0.0;
+  m = 0;
+  if (V < ${f(BV0)} || V > ${f(BV1)}) return false;
+  float k = u_subK.x;
+  float kz = u_subK.y;
+  RV = V;
+  OU = X * k;
+  OW = -X * kz;
+  DU = kz;
+  DW = k;
+  // 整艘的範圍（u、w 的長方形）都沒碰到就不用一個一個零件看
+  if (box(${f(BU0)}, ${f(BU1)}, ${f(-STERNP_S)}, ${f(STERNP_S)}) == NONE) return false;
+  HZ = NONE;
+  HP = 0;
+  HU = OU;
+  hull();
+  deck();
+  sail();
+  tail();
+  pod();
+  prop();
+  float blur = clamp((abs(u_propSpeed) - 5.0) / 10.0, 0.0, 1.0);
+  float zb = blur > 0.05 ? blurDisc() : NONE;
+  if (HP == 0) {
+    if (zb == NONE) return false;
     val = 0.12 * blur;
     m = M_PROP;
     return true;
   }
-  return false;
+  paint(mps, val, m);
+  if (HP == P_BLADE) val = val * (1.0 - 0.55 * blur) + 0.08 * blur;
+  else if (zb > HZ && HP != P_HUB) val = val * (1.0 - 0.3 * blur) + 0.12 * blur;
+  return true;
 }
 
-/** 局部座標 (u, v) 是潛水艇的話回傳 true（SubSprite.shade） */
-bool subShade(float u, float v, float mps, out float val, out int m) {
+/** 船身本身（SubSprite.shadeBody）：沒在轉身、翻覆的時候查表，會閃的、螺旋槳、轉身、翻覆的時候現算 */
+bool subBody(float X, float V, float mps, out float val, out int m) {
   val = 0.0;
   m = 0;
-  if (u < ${f(TU0)}) return propShade(u, v, mps, val, m);
-  int a = int(floor((u - ${f(TU0)}) / u_tabRes));
-  int b = int(floor((v - ${f(TV0)}) / u_tabRes));
-  if (a < 0 || b < 0 || a >= u_tabN.x || b >= u_tabN.y) return false;
-  vec2 e = texelFetch(u_tab, ivec2(a, b), 0).rg;
-  m = int(e.y + 0.5);
-  if (m == ${NOTHING}) return false;
-  val = e.x;
-  float t = u_subT;
-  if (m == M_PORT) {
-    // 舷窗：最近的那個，玻璃（燈會變）或銅框
-    int k = 0;
-    float bd = 1e9;
-    for (int n = 0; n < ${PORTS.length}; n++) {
-      float d = abs(u - PORTS[n]);
-      if (d < bd) {
-        bd = d;
-        k = n;
+  if (abs(u_subK.y) <= 1e-6 && (!u_flipped || u_flipFull)) {
+    bool left = u_subK.x < 0.0;
+    float u = left ? -X : X;
+    if (u >= ${f(TU0)}) {
+      int a = int(floor((u - ${f(TU0)}) / u_tabRes));
+      int b = int(floor((V - ${f(TV0)}) / u_tabRes));
+      if (a < 0 || b < 0 || a >= u_tabN.x || b >= u_tabN.y) return false;
+      vec2 e = texelFetch(u_tab, ivec2(a, b + (left ? u_tabN.y : 0) + (u_flipFull ? 2 * u_tabN.y : 0)), 0).rg;
+      m = int(e.y + 0.5);
+      if (m == ${NOTHING}) return false;
+      bool live = m == M_PORT || m == M_LAMP || m == M_NAV_R || m == M_NAV_G || m == M_STROBE || m == M_GLASS;
+      if (!live && !(m == M_DOME && u_pingAge < 1.6)) {
+        val = e.x;
+        return true;
       }
     }
-    float du = u - PORTS[k];
-    float dv = v - ${f(PORT_V)};
-    float d2 = du * du + dv * dv;
-    if (d2 < ${f(PORT_R * PORT_R)}) {
-      val = portGlow(k, t) * (1.02 + 0.14 * (1.0 - sqrt(d2) / ${f(PORT_R)})) + (dv > 0.15 && du < 0.0 ? 0.1 : 0.0);
-    } else if (d2 < ${f(RIM_R * RIM_R)}) {
-      val = 0.3 + (dv > 0.0 ? 0.12 : 0.0);
-      m = M_PROP;
-    }
-  } else if (m == M_LAMP) {
-    val = u_lightOn ? 1.25 : 0.22;
-  } else if (m == M_NAV_R) {
-    val = 0.3 + 0.95 * blink(t, 1.6, 0.18, 0.0);
-  } else if (m == M_STROBE) {
-    float fl = max(blink(t, 2.4, 0.07, 0.0), blink(t, 2.4, 0.07, -0.22));
-    val = 0.35 + fl;
-    m = fl > 0.05 ? M_STROBE : M_HULL;
-  } else if (m == M_GLASS) {
-    // 指揮塔的窗：三片，中間有窗框
-    float wv0 = ${f(SAIL_TOP - 1.5)};
-    float wv1 = ${f(SAIL_TOP - 0.8)};
-    float wu0 = ${f(SAIL_T0 + 1.1)};
-    float wu1 = ${f(SAIL_T1 - 0.45)};
-    float pw = (wu1 - wu0) / 3.0;
-    float pane = (u - wu0) / pw;
-    float mull = abs(pane - floor(pane + 0.5)) * pw;
-    if (mull < max(0.09, 0.5 * mps) && pane > 0.5 && pane < 2.5) {
-      val = 0.22;
-      m = M_HULL;
-    } else val = 0.82 + 0.12 * ((v - wv0) / (wv1 - wv0)) + 0.05 * sin(t * 0.7 + pane);
-  } else if (m == M_DOME && u_pingAge < 1.6) {
-    float fl = exp(-u_pingAge / 0.3);
-    if (fl > 0.01) val += 1.1 * fl;
   }
+  return sub3(X, V, mps, val, m);
+}
+
+/** 破洞（sub.ts 的 hole）：洞裡黑的、外面一圈翻起來的亮鋼板、放射狀的裂縫 */
+void subHole(float u, float v, float mps, inout float val, inout int m) {
+  float R = u_subHole.x;
+  float du = u - u_subHole.y;
+  float dv = v - u_subHole.z;
+  if (abs(du) > R * ${f(CRACK_R)} || abs(dv) > R * ${f(CRACK_R)}) return;
+  float d = sqrt(du * du + dv * dv);
+  if (d > R * ${f(CRACK_R)}) return;
+  float id = 1.0 / (d + 1e-6);
+  float ex = du * id;
+  float ey = dv * id;
+  float rr = R * (0.7 + 0.6 * vnoise2(ex * 1.6 + 5.0, ey * 1.6, 47));
+  if (d < rr) {
+    val = 0.02;
+    m = M_HULL;
+    return;
+  }
+  float lit = min(1.1, val);
+  if (d < rr + ${f(HOLE_EDGE)} + 0.5 * mps) {
+    val = 0.15 + 1.1 * lit * (0.75 + 0.5 * vnoise2(ex * 4.3, ey * 4.3, 53));
+    m = M_HULL;
+    return;
+  }
+  float len = R * (1.2 + ${f(CRACK_R - 1.2)} * vnoise2(ex * 2.2 + 3.0, ey * 2.2, 51));
+  if (d >= len) return;
+  float c = vnoise2(ex * 3.1 + 11.0, ey * 3.1, 49);
+  if (abs(c - 0.5) < (0.05 + 0.5 * mps) * id * (1.0 - d / len)) val = 0.25 * lit;
+}
+
+/** 冰殼、纏住的東西、破洞疊在船身上（sub.ts 的 overlay） */
+bool subOverlay(bool hit, float u, float v, float mps, inout float val, inout int m) {
+  if (u_subSnag > 0.0 && u > ${f(SNAG_U0)} && u < ${f(SNAG_U1)} && v > ${f(-SNAG_V)} && v < ${f(SNAG_V)}) {
+    float fr = (${f(SNAG_U1)} - u) / ${f(SNAG_U1 - SNAG_U0)};
+    float n1 = vnoise2(u * 1.1 + v * 0.4, v * 1.6, 41);
+    float n2 = vnoise2(u * 2.3, v * 0.9 - u * 0.5, 43);
+    float w = (0.035 + 0.05 * u_subSnag) * fr + 0.25 * mps * fr;
+    float hv = min(1.0, abs(v) / (1.2 + 3.4 * fr));
+    if (hv < 1.0 && (abs(n1 - 0.5) < w || abs(n2 - 0.5) < w * 0.7 * u_subSnag)) {
+      val = 0.24 + 0.16 * n2;
+      m = M_DEBRIS;
+      return true;
+    }
+  }
+  if (!hit) return false;
+  if (u_subIce > 0.0) {
+    float n = vnoise2(u * 0.45, v * 0.8, 31) * 0.75 + vnoise2(u * 1.7, v * 2.2, 33) * 0.25;
+    if (n < u_subIce * 1.2 - 0.1) {
+      float edge = u_subIce * 1.2 - 0.1 - n < 0.04 ? 0.18 : 0.0;
+      val = 0.38 + 0.45 * min(1.2, val) + edge;
+      m = M_ICE;
+    }
+  }
+  if (u_subHole.x > 0.0) subHole(u, v, mps, val, m);
   return true;
+}
+
+/** 畫面座標 (X, V) 是潛水艇的話回傳 true（SubSprite.shade）：船身 + 冰殼、纏住的東西 */
+bool subShade(float X, float V, float mps, out float val, out int m) {
+  bool hit = subBody(X, V, mps, val, m);
+  if (u_subIce <= 0.0 && u_subSnag <= 0.0 && u_subHole.x <= 0.0) return hit;
+  float u = hit && abs(u_subK.y) > 1e-6 ? HU : X * u_subK.x;
+  return subOverlay(hit, u, V, mps, val, m);
 }
 `
 
@@ -923,17 +1641,25 @@ void main() {
         v = bv;
         m = bm;
       }
+      if (u_nSnag > 0) {
+        int sm;
+        float sv = snagAt(x, y, sm);
+        if (sv > v) {
+          v = sv;
+          m = sm;
+        }
+      }
     }
   }
   // 潛水艇（蓋過前面的）；剛發出去的波前掃過船身亮一圈
   float dxs = x - u_sub.x;
   float dys = y - u_sub.y;
-  float su = (dxs * u_subCS.x + dys * u_subCS.y) * u_subIK;
-  float svv = -dxs * u_subCS.y + dys * u_subCS.x;
-  if (abs(su) < 22.0 && svv > -6.0 && svv < 14.0) {
+  float sX = dxs * u_subCS.x + dys * u_subCS.y;
+  float sV = -dxs * u_subCS.y + dys * u_subCS.x;
+  if (abs(sX) < 22.0 && sV > -6.0 && sV < 14.0) {
     float val;
     int mm;
-    if (subShade(su, svv, mps, val, mm)) {
+    if (subShade(sX, sV, mps, val, mm)) {
       for (int k = 0; k < NP; k++) {
         if (k >= u_np) break;
         vec4 P = u_ping[k];
@@ -1073,11 +1799,44 @@ bool sprite(int id, out ivec2 k, out int n) {
     float hx = hash2(kk, cyc, sd);
     float hy = hash2(kk, cyc, sd + 1);
     float x = C.x + (hx - 0.5) * 10.0 * pow(sc, 0.6) * (0.6 + 0.4 * C4.y) * tau;
-    float y = C.y + 0.5 + (8.0 + 10.0 * hy) * sqrt(sc) * (0.8 + 0.2 * C4.y) * tau - 3.4 * tau * tau;
+    float y = C.y + 0.5 + (8.0 + 10.0 * hy) * sqrt(pow(sc, 0.6)) * (0.8 + 0.2 * C4.y) * tau - 3.4 * tau * tau;
     k = sampleOf(x, y);
     if (k.x < 0 || objAt(k) != OBJ_WATER) return false;
     v_v = 1.25 - 0.3 * tau / sqrt(sc);
     v_m = M_EMBER;
+    return true;
+  }
+  if (u_kind == 5) {
+    // 火山彈（env.ts 的 bombAt）：第 nv 座火山的第 kk 顆，一個圓
+    int nv = id / ${BOMBS};
+    int kk = id - nv * ${BOMBS};
+    if (nv >= u_nVolc) return false;
+    vec4 C = u_volc[nv];
+    vec4 C2 = u_volc2[nv];
+    vec4 C4 = u_volc4[nv];
+    vec4 C5 = u_volc5[nv];
+    int type = int(C4.w + 0.5);
+    if (type != ${BURST} && type != ${DOUBLE}) return false;
+    float sc = C4.x;
+    bool second = C5.z > 0.0 && (kk & 1) == 1;
+    float tau = C2.y - (second ? C5.z : 0.0) - float(kk) / ${f(BOMBS)} * 0.5;
+    float sq = sqrt(pow(sc, 0.6));
+    if (tau < 0.0 || tau > 5.0 * sq) return false;
+    int cyc = int(C2.z);
+    int sd = int(C2.w);
+    float hx = hash2(kk + 100, cyc, sd);
+    float hy = hash2(kk + 100, cyc, sd + 1);
+    float hr = hash2(kk + 100, cyc, sd + 2);
+    float vx0 = (hx - 0.5) * 12.0 * sq * (0.6 + 0.4 * C4.y);
+    float vy0 = (9.0 + 8.0 * hy) * sq * (0.8 + 0.2 * C4.y);
+    float x = C.x + vx0 * tau;
+    float y = C.y + 0.5 + vy0 * tau - ${f(0.5 * BOMB_G)} * tau * tau;
+    float r = (0.35 + 0.45 * hr) * sq;
+    n = int(ceil(r / u_mps));
+    k = ivec2(int(floor(x / u_mps)), int(floor((u_y0 - y) / u_mps)));
+    v_v = 1.3 - 0.25 * tau / sq;
+    v_m = M_EMBER;
+    v_s = vec4(x, y, r, 3.0);
     return true;
   }
   vec4 d = dataAt(id);
@@ -1172,11 +1931,11 @@ void main() {
     float x = (float(p.x) + 0.5) * u_mps;
     float y = u_y0 - (float(p.y) + 0.5) * u_mps;
     float d = length(vec2(x - v_s.x, y - v_s.y));
-    if (v_s.w < 1.5) {
-      // 魚的回波：圓裡面、而且是海水
+    if (v_s.w < 1.5 || v_s.w > 2.5) {
+      // 魚的回波、火山彈：圓裡面、而且是海水（火山彈中間亮、邊上暗一點）
       if (d > v_s.z + 0.5 * u_mps) discard;
       if ((int(texelFetch(u_field, p, 0).g + 0.5) >> 6) != OBJ_WATER) discard;
-      v = v_v * (d < v_s.z ? 1.0 : 0.5);
+      v = v_v * (d < v_s.z ? (v_s.w > 2.5 ? 1.0 - 0.35 * d / v_s.z : 1.0) : 0.5);
     } else {
       // 大氣泡：一圈亮邊
       float dd = d / u_mps - v_s.z;

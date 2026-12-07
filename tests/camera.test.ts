@@ -116,7 +116,8 @@ describe('鏡頭：潛水艇固定在畫面中間附近', () => {
     for (const [vw, vh] of [[101, 63], [44, 176]]) {
       let turns = 0
       let face = 1
-      const drive = flip(1.5)
+      // 每 2 秒換方向：先煞車、再按住 TURN_HOLD 秒才轉，間隔太短的話來不及轉
+      const drive = flip(2)
       const r = track(open(vw, vh), 60, (w) => {
         drive(w)
         if (w.sub.face !== face) turns++

@@ -22,10 +22,10 @@
 import { SX, SY } from '../../core/field'
 import { GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
 import { aimBeam, BEAM_RAYS, envOf, makeAim, viewOf, type View } from '../../core/render'
-import { EMBERS, EnvFrame, FOG_F, NFLOE, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
+import { BOMBS, EMBERS, EnvFrame, FOG_F, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
-import { kDiv, SubSprite } from '../../core/sub'
+import { flippedFull, SubSprite } from '../../core/sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, Y0, type Chunk } from '../../core/terrain'
 import { vnoise2 } from '../../core/noise'
 import type { World } from '../../core/world'
@@ -85,6 +85,11 @@ class Prog {
   f2(name: string, a: number, b: number): this {
     const l = this.u.get(name)
     if (l) this.gl.uniform2f(l, a, b)
+    return this
+  }
+  f3(name: string, a: number, b: number, c: number): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform3f(l, a, b, c)
     return this
   }
   f4(name: string, a: number, b: number, c: number, d: number): this {
@@ -171,10 +176,11 @@ export class GpuRenderer {
   private readonly eu = {
     vent: new Float32Array(NVENT * 4), vent2: new Float32Array(NVENT * 4),
     volc: new Float32Array(NVOLC * 4), volc2: new Float32Array(NVOLC * 4), volc3: new Float32Array(NVOLC * 4),
-    volc4: new Float32Array(NVOLC * 4), volc5: new Float32Array(NVOLC * 4),
+    volc4: new Float32Array(NVOLC * 4), volc5: new Float32Array(NVOLC * 4), volc6: new Float32Array(NVOLC * 4), volc7: new Float32Array(NVOLC * 4),
     zone: new Float32Array(NZONE * 4), zone2: new Float32Array(NZONE * 4), zone3: new Float32Array(NZONE * 4),
     floe: new Float32Array(NFLOE * 4), floe2: new Float32Array(NFLOE * 4),
     veil: new Float32Array(NVEIL * 4), veil2: new Float32Array(NVEIL * 4),
+    snag: new Float32Array(NSNAG * 4), snag2: new Float32Array(NSNAG * 4),
   }
   private maxTex = 0
   /** 一個取樣點幾公尺（儀表用） */
@@ -416,20 +422,21 @@ export class GpuRenderer {
     this.fixG[4] = glyphOfCode(62)
   }
 
-  /** 潛水艇的表（密度、視窗大小變了才重算、重傳） */
-  private syncSub(mps: number): void {
-    const tab = this.sprite.table(mps)
+  /** 潛水艇的表（render() 先 prepare 過；密度、視窗大小變了、轉身的時候另一邊算好了才重傳） */
+  private syncSub(): void {
+    const tab = this.sprite.table()
     if (tab.version === this.tabVer) return
     this.tabVer = tab.version
-    const n = tab.nu * tab.nv
+    // 朝右、朝左、翻過去朝右、翻過去朝左四張表疊在一起（各 nv 列）
+    const n = 4 * tab.nu * tab.nv
     if (this.tabBuf.length < n * 2) this.tabBuf = new Float32Array(n * 2)
     const buf = this.tabBuf
     for (let k = 0; k < n; k++) {
       buf[2 * k] = tab.val[k]
       buf[2 * k + 1] = tab.mat[k]
     }
-    this.makeTex('tab', tab.nu, tab.nv, this.gl.RG32F, this.gl.RG, this.gl.FLOAT)
-    this.upload('tab', 0, 0, tab.nu, tab.nv, buf.subarray(0, n * 2))
+    this.makeTex('tab', tab.nu, 4 * tab.nv, this.gl.RG32F, this.gl.RG, this.gl.FLOAT)
+    this.upload('tab', 0, 0, tab.nu, 4 * tab.nv, buf.subarray(0, n * 2))
   }
 
   // ── 一格 ────────────────────────────────────────────────────────
@@ -447,9 +454,10 @@ export class GpuRenderer {
     const SW = W * SX
     const SH = H * SY
     // 取樣點那張圖、潛水艇的表比 GPU 最大的貼圖還大（?cols= 開很多欄）：這一格用 CPU 版
-    const tab = this.sprite.table(mps)
+    this.sprite.prepare(w.pose(), mps)
+    const tab = this.sprite.table()
     const mt = this.maxTex
-    if (SW > mt || SH > mt || tab.nu > mt || tab.nv > mt) return false
+    if (SW > mt || SH > mt || tab.nu > mt || 4 * tab.nv > mt) return false
     const viewW = SW * mps
     const viewH = SH * mps
     const t = w.t
@@ -462,7 +470,7 @@ export class GpuRenderer {
     this.syncTerrain(w, x0, x0 + viewW, kBase)
     const np = this.syncPings(w)
     this.syncStyle(st)
-    this.syncSub(mps)
+    this.syncSub()
     // 探照燈的光線（CPU 走，跟 CPU 版一樣長）
     const light = w.lamp
     const aim = this.aim
@@ -553,10 +561,12 @@ export class GpuRenderer {
     const pose = w.pose()
     pf.f2('u_sub', pose.x - x0, pose.y)
     pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
-    pf.f('u_subIK', 1 / kDiv(pose.k))
+    pf.f2('u_subK', pose.k, pose.kz)
+    pf.f2('u_flipCS', Math.cos(pose.flip), Math.sin(pose.flip)).i('u_flipped', pose.flip !== 0 ? 1 : 0).i('u_flipFull', flippedFull(pose) ? 1 : 0)
+    pf.f('u_subIce', pose.ice).f('u_subSnag', pose.snag).f3('u_subHole', pose.hole, pose.holeU, pose.holeV)
     this.bind(pf, 'u_tab', 'tab')
     pf.i2('u_tabN', tab.nu, tab.nv).f('u_tabRes', tab.res)
-    pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).i('u_lightOn', pose.light ? 1 : 0)
+    pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).i('u_lightOn', pose.light ? 1 : 0).i('u_power', pose.power ? 1 : 0)
     pf.f('u_prop', ((pose.prop % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)).f('u_propSpeed', pose.propSpeed)
     pf.f('u_portBurst', vnoise2(t * 0.6, 3.3, 99) > 0.62 ? 1 : 0)
     this.setEnv(pf)
@@ -582,6 +592,9 @@ export class GpuRenderer {
     if (nFish > 0) gl.drawArrays(gl.POINTS, 0, nFish)
     ps.i('u_quads', 0).i('u_kind', 4)
     if (E.nVolc > 0) gl.drawArrays(gl.POINTS, 0, E.nVolc * EMBERS)
+    // 火山彈：一顆一個圓（方塊裡切成圓）
+    ps.i('u_quads', 1).i('u_kind', 5)
+    if (E.nVolc > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * E.nVolc * BOMBS)
     ps.i('u_quads', 1).i('u_kind', 3).i('u_dataAt', AT_BUBBLE)
     if (bu.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bu.n)
     this.snow(ps, w, 2, snowK, x0, y0, viewW, viewH)
@@ -687,8 +700,19 @@ export class GpuRenderer {
       u.volc4[4 * k] = c.s
       u.volc4[4 * k + 1] = c.I
       u.volc4[4 * k + 2] = c.D
+      u.volc4[4 * k + 3] = c.type
       u.volc5[4 * k] = c.shR
       u.volc5[4 * k + 1] = c.sh
+      u.volc5[4 * k + 2] = c.t2
+      u.volc5[4 * k + 3] = c.room
+      u.volc6[4 * k] = c.flowA
+      u.volc6[4 * k + 1] = c.flowL
+      u.volc6[4 * k + 2] = c.flowR
+      u.volc6[4 * k + 3] = c.fume
+      u.volc7[4 * k] = c.floor
+      u.volc7[4 * k + 1] = c.h
+      u.volc7[4 * k + 2] = c.halfL
+      u.volc7[4 * k + 3] = c.halfR
     }
     for (let k = 0; k < E.nZone; k++) {
       const z = E.zones[k]
@@ -703,6 +727,7 @@ export class GpuRenderer {
       u.zone3[4 * k] = z.sx - x0
       u.zone3[4 * k + 1] = z.sw
       u.zone3[4 * k + 2] = z.sa
+      u.zone3[4 * k + 3] = z.smoke
     }
     for (let k = 0; k < E.nFloe; k++) {
       const f = E.floes[k]
@@ -722,6 +747,14 @@ export class GpuRenderer {
       u.veil[4 * k + 3] = v.ry
       u.veil2[4 * k] = v.d
     }
+    for (let k = 0; k < E.nSnag; k++) {
+      const n = E.snags[k]
+      u.snag[4 * k] = n.x - x0
+      u.snag[4 * k + 1] = n.y
+      u.snag[4 * k + 2] = n.r
+      u.snag[4 * k + 3] = n.kind
+      u.snag2[4 * k] = n.seed
+    }
     return E
   }
 
@@ -730,7 +763,7 @@ export class GpuRenderer {
     const E = this.env
     p.i('u_envOn', E.on ? 1 : 0)
     if (!E.on) {
-      p.i('u_nVent', 0).i('u_nVolc', 0).i('u_nZone', 0).i('u_nFloe', 0).i('u_nVeil', 0)
+      p.i('u_nVent', 0).i('u_nVolc', 0).i('u_nZone', 0).i('u_nFloe', 0).i('u_nVeil', 0).i('u_nSnag', 0)
       return
     }
     const x0 = this.view.x0
@@ -738,9 +771,11 @@ export class GpuRenderer {
     p.f('u_et', E.t).f('u_emps', E.mps)
     p.i('u_nVent', E.nVent).v4('u_vent', u.vent).v4('u_vent2', u.vent2)
     p.i('u_nVolc', E.nVolc).v4('u_volc', u.volc).v4('u_volc2', u.volc2).v4('u_volc3', u.volc3).v4('u_volc4', u.volc4).v4('u_volc5', u.volc5)
+    p.v4('u_volc6', u.volc6).v4('u_volc7', u.volc7)
     p.i('u_nZone', E.nZone).v4('u_zone', u.zone).v4('u_zone2', u.zone2).v4('u_zone3', u.zone3)
     p.i('u_nFloe', E.nFloe).v4('u_floe', u.floe).v4('u_floe2', u.floe2)
     p.i('u_nVeil', E.nVeil).v4('u_veil', u.veil).v4('u_veil2', u.veil2)
+    p.i('u_nSnag', E.nSnag).v4('u_snag', u.snag).v4('u_snag2', u.snag2)
     p.f2('u_eye', E.ex - x0, E.ey)
     p.f4('u_beacon', E.bx - x0, E.by, E.bFloor, E.beacon ? 1 : 0)
     p.f2('u_goal', E.gx - x0, E.gy)

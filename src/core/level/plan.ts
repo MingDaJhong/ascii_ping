@@ -9,7 +9,8 @@
  * 路線分成好幾大段「環境」（biome），每一段連著好幾格，所以一整片都是熱泉、一整片都是冰層：
  *   - cave 洞穴：彎彎曲曲的通道、很窄的窄縫、一上一下的蛇行、很多窄口（鐘乳石、石筍夾到只剩潛水艇過得去）、有魚的洞窟
  *   - vent 地熱：一長片的熱泉，好幾個連在一起，一個接一個噴（像一陣浪），豎井底下也有熱泉往上沖
- *   - volcano 火山：路線從火山上面經過（下面的盆地很深的話火山很大），噴發的時候會被沖到
+ *   - volcano 火山：路線從一群火山上面經過（主火山加幾座寄生火山；盆地挖到下一層的話是超級火山），濃濃的火山煙霧、
+ *     山坡上流著熔岩、有的火山一直冒氣泡（水變輕，潛水艇往下掉）；噴發的時候被噴到會過熱停機。危險等級比地熱高很多
  *   - ice 冰層：天花板是冰、冰脊垂下來只剩窄縫、冷泉往下流、浮冰擋住視線、螺旋槳會結冰
  *   - murk 濁水：很濁、海流很強、有時候一大團濁流沖過來
  * 每一格（橫的一條、直的一條）照環境選一種做法（ACTS_H、vertical），在「往前」的方向（b.d，往左就是左右顛倒）蓋出來，
@@ -158,8 +159,14 @@ export interface Vent {
 
 /**
  * 火山：火山口在 (x, y)，山腳在 floor，山高 h，左右兩邊的山腳各多遠（halfL、halfR，兩邊的坡度不一樣），
- * 火山口多寬（crater）、多大（s：噴發柱多高多寬、熔岩碎塊飛多遠、衝擊波多強都照這個）。
- * 每 period 秒一格，每一格噴不噴、噴哪一種（突然的爆發、很久的噴發、連兩次、只有地震）照雜湊（env.ts 的 volcNow）
+ * 火山口多寬（crater）、多大（s：噴發柱多高多寬、熔岩碎塊和火山彈飛多遠、衝擊波多強、噴完安靜多久都照這個；
+ * 小的寄生火山 0.4 左右、普通的 1～2、SUPER 以上是超級火山）。
+ * 每 period 秒一格，每一格噴不噴、噴哪一種（突然的爆發、很久的噴發、連兩次、只有地震）照雜湊（env.ts 的 volcNow）。
+ * 熔岩流（flowL、flowR）：從火山口沿著左、右的山坡往下流多遠（公尺，0 = 那邊沒有）；
+ * fume：沒噴的時候一直冒的濃煙多濃；degas：一直冒的氣泡柱多強（脫氣：水變輕，潛水艇往下掉；0 = 沒有）。
+ * 同一群的火山共用一個時鐘（clock：一輪多長、從哪裡開始、時間軸怎麼拉長壓短都一樣）：每一輪裡各噴各的，
+ * 但每一輪最後整群一起安靜至少 quiet 秒（照整群多寬算，全速穿得過去；0 = 照 env.ts 的 quietOf 自己算）。
+ * 有的輪是連鎖爆發：主火山先炸，其他的照離主火山多遠晚 lag 秒炸（lagMax：整群最晚的那一座；單獨的火山都是 0）
  */
 export interface Volcano {
   x: number
@@ -173,14 +180,28 @@ export interface Volcano {
   period: number
   phase: number
   seed: number
+  flowL: number
+  flowR: number
+  fume: number
+  degas: number
+  clock: number
+  quiet: number
+  lag: number
+  lagMax: number
+  /** 洞頂（噴發柱、煙、氣泡最高到這裡：不會穿過岩石噴到上面那一層） */
+  top: number
 }
+
+/** 多大算超級火山（警告、儀表、測試用） */
+export const SUPER = 3.5
 
 /** 岩壁的樣子（Zone.style）：火山（尖尖的脊）、冰（平滑）、泥沙（大大的、軟軟的鼓起）、地熱（一顆一顆的硬殼） */
 export const STYLE = { NONE: 0, VOLCANIC: 1, ICE: 2, SILT: 3, CRUST: 4 } as const
 
 /**
  * 一塊範圍（x0～x1、y0～y1，邊上 15 公尺慢慢變）的水：
- * fog 混濁多少（0.45 中等、0.8 很濁、1.1 以上幾乎什麼都看不到）、ice 上面是不是冰層（冰層的底在 top）、
+ * fog 混濁多少（0.45 中等、0.8 很濁、1.1 以上幾乎什麼都看不到）、smoke 火山的濃煙多濃（跟 fog 一樣擋視線，灰黑色、越低越濃）、
+ * ice 上面是不是冰層（冰層的底在 top）、
  * cold 多冷（螺旋槳每秒結多少冰）、fx fy 海流（公尺／秒）、gust 海流忽大忽小多少、
  * surge 濁流（每 surge 秒一格，有時候一大團泥沙從一頭沖到另一頭；0 = 沒有）、style 岩壁的樣子（STYLE）
  */
@@ -190,6 +211,7 @@ export interface Zone {
   y0: number
   y1: number
   fog: number
+  smoke: number
   ice: number
   top: number
   cold: number
@@ -216,6 +238,20 @@ export interface Floe {
   vx: number
   x0: number
   span: number
+}
+
+/**
+ * 會纏住螺旋槳的東西（混濁的水裡）：kind 0 漂流網（一團纏在一起的殘骸、纜線）、1 纏絲水母（外星的生物，拖著很長的絲，
+ * 自己微微發光）。在 (x, y) 附近慢慢漂（最多 amp 公尺），半徑 r；碰到船身就纏住螺旋槳，嚴重程度 sev（大的比較嚴重）
+ */
+export interface Snag {
+  x: number
+  y: number
+  r: number
+  amp: number
+  sev: number
+  kind: number
+  seed: number
 }
 
 /** 一團很濃的泥沙（橢圓）：遮住隱藏通道的入口、混濁的水裡一團一團的 */
@@ -247,6 +283,8 @@ export interface Leg {
 
 export interface LevelPlan {
   seed: number
+  /** 第幾串亂數（planLevel 重產過幾次；0 = 第一次就合格） */
+  salt: number
   name: string
   /** 路線的點（潛水艇的原點），第一個是起點、最後一個是終點 */
   route: { x: number; y: number }[]
@@ -260,6 +298,7 @@ export interface LevelPlan {
   zones: Zone[]
   floes: Floe[]
   veils: Veil[]
+  snags: Snag[]
   /** 信標：燈在 (x, y)，桿子插在 floor */
   beacon: { x: number; y: number; floor: number }
   start: { x: number; y: number }
@@ -313,16 +352,17 @@ class Builder {
   flowEnd = { x: NaN, y: NaN }
   readonly plan: LevelPlan
 
-  constructor(readonly seed: number, name: string) {
+  /** salt：同一個種子的第幾串亂數（planLevel 不合格的時候換下一串重產；0 跟以前一樣） */
+  constructor(readonly seed: number, name: string, readonly salt = 0) {
     this.plan = {
-      seed, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
-      veils: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
+      seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
+      veils: [], snags: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
     }
   }
 
   /** 0～1 的亂數（雜湊，不是 Math.random：同一個種子每次都一樣） */
   rnd(): number {
-    return hash1(this.n++, this.seed * 7919 + 101)
+    return hash1(this.n++, this.seed * 7919 + 101 + this.salt * 104729)
   }
 
   range(a: number, b: number): number {
@@ -416,7 +456,7 @@ class Builder {
     }
     const z: Zone = {
       x0: x0 - pad, x1: x1 + pad, y0: y0 - pad, y1: y1 + pad,
-      fog: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: Math.floor(this.rnd() * 1000), ...o,
+      fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: Math.floor(this.rnd() * 1000), ...o,
     }
     this.plan.zones.push(z)
     return z
@@ -487,7 +527,7 @@ class Builder {
     const v: Vent = {
       x, y: floor + h, floor, w: 1.0 + 1.7 * size,
       h: (14 + 30 * size) * this.range(0.85, 1.15) * (kind === GEYSER ? 1.3 : 1),
-      power: (10 + 13 * size) * k * (0.9 + 0.4 * this.diff),
+      power: (15 + 19 * size) * k * (0.9 + 0.4 * this.diff),
       dir: 1, kind,
       period: kind === PULSE ? this.range(8, 12) : kind === CHATTER ? this.range(4.4, 6.2) : this.range(14, 21),
       phase: 0, seed: Math.floor(this.rnd() * 1000),
@@ -525,7 +565,7 @@ class Builder {
   brine(x: number, base: number, tip: number): Vent {
     this.plan.spikes.push({ x, base, tip, w: this.range(1.4, 2.2), bend: 0, ice: true })
     const v: Vent = {
-      x, y: tip, floor: base, w: this.range(0.9, 1.5), h: this.range(18, 34), power: this.range(6, 11) * (0.9 + 0.4 * this.diff),
+      x, y: tip, floor: base, w: this.range(0.9, 1.5), h: this.range(18, 34), power: this.range(9, 16) * (0.9 + 0.4 * this.diff),
       dir: -1, kind: this.chance(0.6) ? PULSE : CHATTER, period: 0, phase: 0, seed: Math.floor(this.rnd() * 1000),
     }
     v.period = v.kind === PULSE ? this.range(8, 12) : this.range(4.4, 6.2)
@@ -579,18 +619,67 @@ function floe(b: Builder, wx: number, wy: number, camY: number, kind: number, fl
   })
 }
 
-/** 一座火山（山腳 floor、大小 s）：兩邊坡度不一樣，火山口寬窄不一樣；山腳最多 half 公尺寬 */
-function volcano(b: Builder, x: number, floor: number, s: number, h: number, half = Infinity): Volcano {
+/**
+ * 一座火山（山腳 floor、大小 s）：兩邊坡度不一樣，火山口寬窄不一樣；山腳最多 half 公尺寬。
+ * 越大的火山一輪越長（噴得久、噴完也安靜得久：env.ts 的 quietOf）；大一點的山坡上常常有熔岩流，
+ * 每座都冒濃煙，有的一直冒氣泡（脫氣）
+ */
+function volcano(b: Builder, x: number, floor: number, s: number, h: number, top: number, half = Infinity): Volcano {
+  const halfL = Math.min(half, h / b.range(0.42, 0.85))
+  const halfR = Math.min(half, h / b.range(0.42, 0.85))
+  const flow = (hw: number): number => (s > 0.7 && b.chance(0.35 + 0.15 * s) ? hw * b.range(0.45, 0.95) : 0)
   const v: Volcano = {
-    x, y: floor + h - 1.2 * Math.sqrt(s), floor, h,
-    halfL: Math.min(half, h / b.range(0.42, 0.85)), halfR: Math.min(half, h / b.range(0.42, 0.85)),
+    x, y: floor + h - 1.2 * Math.sqrt(s), floor, h, halfL, halfR,
     crater: b.range(1.6, 2.8) * Math.sqrt(s), s,
-    period: b.range(17, 27), phase: 0, seed: Math.floor(b.rnd() * 1000),
+    period: b.range(10, 17) * (1 + 0.3 * Math.max(0, s - 1.5)), phase: 0, seed: Math.floor(b.rnd() * 1000),
+    flowL: flow(halfL), flowR: flow(halfR), fume: b.range(0.35, 0.85), degas: b.chance(0.4) ? b.range(0.6, 1) : 0,
+    clock: 0, quiet: 0, lag: 0, lagMax: 0, top,
   }
+  v.clock = v.seed
+  // 超級火山兩邊一定有熔岩流、一定冒氣泡
+  if (s >= SUPER) {
+    v.flowL = Math.max(v.flowL, halfL * b.range(0.7, 0.95))
+    v.flowR = Math.max(v.flowR, halfR * b.range(0.7, 0.95))
+    v.degas = Math.max(v.degas, 0.8)
+  }
+  // 一輪至少放得下「地震 + 噴很久 + 安靜的空檔」（大的火山噴得久、空檔也長；不然噴很久的那種會被壓短，長短都差不多）
+  const big = Math.max(0, s - 1.5)
+  v.period = Math.max(v.period, 1.35 * (QUIET_C0 + QUIET_S0 * Math.max(0, s - 1)) + 16 * (1 + 0.15 * big))
   v.phase = b.range(0, v.period)
   b.plan.volcanoes.push(v)
   return v
 }
+
+/**
+ * 一群火山（plan.volcanoes 的第 i0 個以後）共用一個時鐘：一輪一樣長、一起開始，每一輪最後整群一起安靜 quiet 秒。
+ * quiet 照整群多寬（加上最大那座的噴發柱、船身）算，全速（CROSS 公尺／秒，比全速慢一點留餘裕）穿得過去；
+ * 一輪至少放得下噴完（連鎖爆發的話最晚那一座炸完）再安靜。連鎖：照離主火山多遠，每秒傳 CHAIN_V 公尺
+ */
+function cluster(b: Builder, i0: number): void {
+  const vs = b.plan.volcanoes.slice(i0)
+  if (vs.length < 2) return
+  const main = vs.reduce((a, v) => (v.s > a.s ? v : a), vs[0])
+  const x0 = Math.min(...vs.map((v) => v.x))
+  const x1 = Math.max(...vs.map((v) => v.x))
+  const plume = 2 * (1.6 + 0.42 * 20) * main.s ** 0.6
+  const quiet = QUIET_C0 + QUIET_S0 * Math.max(0, main.s - 1) + (x1 - x0 + plume + 36) / CROSS
+  const lagMax = Math.max(...vs.map((v) => Math.abs(v.x - main.x))) / CHAIN_V
+  const period = Math.max(...vs.map((v) => v.period), 1.35 * quiet + 16 + lagMax)
+  for (const v of vs) {
+    v.clock = main.seed
+    v.quiet = quiet
+    v.period = period
+    v.phase = main.phase
+    v.lag = Math.abs(v.x - main.x) / CHAIN_V
+    v.lagMax = lagMax
+  }
+}
+/** 跟 env.ts 的 QUIET_C、QUIET_S 一樣（env.ts 會 import 這個檔案，不能反過來 import） */
+const QUIET_C0 = 3.5
+const QUIET_S0 = 1.8
+/** 算火山群一起安靜多久的時候，假設潛水艇穿過去多快（全速約 21 m/s，留一點餘裕）；連鎖爆發傳多快 */
+const CROSS = 17
+const CHAIN_V = 22
 
 // ── 橫的一格 ──────────────────────────────────────────────────────
 interface Wander {
@@ -780,14 +869,17 @@ function ventPipe(b: Builder, B: Pt): void {
 }
 
 /**
- * 火山：路線從火山上面經過，下面是盆地。大小先決定（小的、中的、很大的；很大的要下面那一層沒用到，盆地挖到那一層），
- * 盆地的深度、路線的高度照大小調
+ * 火山群：路線從一群火山上面經過，下面是盆地。主火山的大小先決定（普通的、大的；下面那一層沒用到的話盆地挖到那一層，
+ * 是超級火山），盆地的深度、路線的高度照大小調；旁邊再長一到三座寄生火山（各噴各的）。整片是濃濃的火山煙霧
  */
-function volcanoCave(b: Builder, B: Pt, deep: boolean): void {
+function volcanoCave(b: Builder, B: Pt, deep: boolean, sup: boolean): void {
   const r = b.rnd()
-  let s = r < 0.3 ? b.range(0.9, 1.3) : r < 0.7 || !deep ? b.range(1.4, 2.1) : b.range(2.2, 2.9)
-  let h = 6.5 * s + b.range(0, 2)
-  const fill = b.range(0.65, 0.9)
+  const big = deep || sup
+  let s = big ? b.range(3.6, 4.4) : r < 0.25 ? b.range(1.0, 1.4) : b.range(1.5, 2.4)
+  const hk = big ? 7 : 6.5
+  let h = hk * s + b.range(0, big ? 4 : 2)
+  // 超級火山要很深的盆地：山填滿盆地多一點
+  const fill = big ? b.range(0.85, 0.95) : b.range(0.65, 0.9)
   const top = b.range(4, 7)
   // 路線的高度：盆地的底在這一格的底上面 3 公尺，火山口在核心下面 3 公尺以上
   const [lo, hi] = b.yr(top)
@@ -803,20 +895,27 @@ function volcanoCave(b: Builder, B: Pt, deep: boolean): void {
   // 盆地：路線（核心的底）下面到這一格的底
   const yr = Math.min(seg.ay, seg.by)
   const floor = Math.max(b.band.lo + 3, yr - ED - 3 - h / fill)
-  h = Math.min(h, (yr - ED - 3 - floor) * 0.95)
-  s = clamp((h - 1) / 6.5, 0.8, s)
+  const room = (yr - ED - 3 - floor) * 0.95
+  h = Math.min(h, room)
+  s = clamp((h - 1) / hk, 0.8, s)
   const half = len / 2 - 4
   b.room({ x0: xm - half, x1: xm + half, y0: floor, y1: yr, r: 10, rough: 0 })
-  volcano(b, xm, floor + 1, s, Math.max(5, h), half - 3)
-  if (b.chance(0.4) && half > 40) {
-    // 旁邊一座小的（寄生火山），自己噴自己的
-    const xs = xm + (b.chance(0.5) ? -1 : 1) * b.range(0.45, 0.7) * half
-    const ss = s * b.range(0.35, 0.55)
-    volcano(b, xs, floor + 1, ss, 6.5 * ss + 1, half * 0.3)
+  const i0 = b.plan.volcanoes.length
+  volcano(b, xm, floor + 1, s, Math.max(5, h), b.band.hi, half - 3)
+  // 寄生火山：兩、三座，左右輪流擺在主火山的山腳、山坡上（各噴各的，有的很小一直冒煙）
+  const n = 2 + Math.floor(b.rnd() * 2)
+  let side = b.chance(0.5) ? -1 : 1
+  for (let k = 0; k < n && half > 16; k++, side = -side) {
+    const xs = xm + side * b.range(0.35, 0.85) * half
+    const ss = s * b.range(0.22, 0.5)
+    const hs = Math.min(6.5 * ss + 1, room * 0.8)
+    if (hs < 3) continue
+    volcano(b, xs, floor + 1, Math.max(0.3, ss), hs, b.band.hi, half * 0.35)
   }
+  cluster(b, i0)
   b.decorate(seg, 12)
   all.push(...wander(b, B.x, B.y, 4, { step: [p.tail + 1, p.tail + 2] }))
-  b.zone(all, { fog: 0.1, style: STYLE.VOLCANIC }, 8).y0 = floor - 4
+  b.zone(all, { fog: 0.08, smoke: big ? b.range(0.25, 0.4) : b.range(0.15, 0.3), style: STYLE.VOLCANIC }, 8).y0 = floor - 4
 }
 
 // 冰層下面的通道：天花板是冰、冰脊垂下來（有的垂到只剩窄縫）、冰柱尖端往下流冷鹵水、浮冰擋住視線；越冷螺旋槳越快結冰
@@ -866,11 +965,11 @@ function murk(b: Builder, B: Pt): void {
   // 海流順著或逆著往前的方向；接著上一段濁水的話通常跟它同一個方向
   const cont = Math.hypot(x0 - b.flowEnd.x, y0 - b.flowEnd.y) < 1 && b.chance(0.8)
   const sign = cont ? Math.sign(b.flow) : b.chance(0.55) ? -b.d : b.d
-  const fx = sign * b.range(1.4, 3.6) * (0.8 + 0.4 * b.diff)
+  const fx = sign * b.range(2.5, 6) * (0.8 + 0.4 * b.diff)
   b.flow = fx
   b.flowEnd = { x: B.x, y: B.y }
   b.zone(segs, {
-    fog, fx, fy: b.range(-0.6, 0.6), gust: b.range(0.4, 0.9), surge: b.chance(0.45 + 0.4 * b.diff) ? b.range(24, 40) : 0, style: STYLE.SILT,
+    fog, fx, fy: b.range(-0.6, 0.6), gust: b.range(0.4, 0.9), surge: b.chance(0.45 + 0.4 * b.diff) ? b.range(16, 30) : 0, style: STYLE.SILT,
   }, 8)
   // 漂來漂去的泥沙、碎屑（擋住視線）
   const lo = Math.min(x0, B.x)
@@ -916,7 +1015,7 @@ const sgn = (v: number): number => (v > 0.5 ? 1 : v < -0.5 ? -1 : 0)
  * 照環境加東西：地熱、火山的井底有熱泉往上沖；冰層的牆上有冰、上面有冷泉往下流；濁水很濁、有往上或往下的水流；
  * 洞穴的井裡有窄口。回傳用了哪一種、從 A、B 出去往哪邊斜
  */
-function vertical(b: Builder, B: Pt, biome: Biome, mode: 'any' | 'straight' | 'hidden', banA: number[], banB: number[]):
+function vertical(b: Builder, B: Pt, biome: Biome, mode: 'any' | 'straight' | 'hidden' | 'shaft', banA: number[], banB: number[]):
   { act: string; leanA: number; leanB: number } {
   const A = { x: b.x, y: b.y }
   const dx = B.x - A.x
@@ -976,15 +1075,17 @@ function vertical(b: Builder, B: Pt, biome: Biome, mode: 'any' | 'straight' | 'h
     const nv = 1 + Math.floor(b.rnd() * 3)
     for (let k = 0; k < nv; k++) pts.push([xv + b.range(-12, 12), lower.y - ED - 3.2, 1.5])
     pts.sort((p, q) => p[0] - q[0])
+    // 三個的話中間那個靠向一邊（隨便擺偶爾會剛好等距，看起來像排好的）
+    if (pts.length === 3) pts[1][0] = pts[0][0] + (pts[2][0] - pts[0][0]) * (b.chance(0.5) ? b.range(0.2, 0.36) : b.range(0.64, 0.8))
     const up = B.y > A.y
     for (const v of b.chain(pts, 0.6, 1.1)) v.h = up ? Math.max(v.h, (upper.y - lower.y) * b.range(0.6, 0.95)) : Math.min(v.h, b.range(10, 16))
-    b.zone(segs, { fog: 0.12, style: biome === 'vent' ? STYLE.CRUST : STYLE.VOLCANIC })
+    b.zone(segs, { fog: 0.12, smoke: biome === 'volcano' ? b.range(0.12, 0.25) : 0, style: biome === 'vent' ? STYLE.CRUST : STYLE.VOLCANIC })
   } else if (ice) {
     // 上面那個點的天花板垂下冷泉
     b.brine(upper.x + b.range(-8, 8), upper.y + EU + 3.2 + 4, upper.y + EU + 3.2 - b.range(1, 2))
     b.zone(segs, { cold: b.range(0.3, 0.6), fog: 0.05, style: STYLE.ICE })
   } else if (biome === 'murk') {
-    b.zone(segs, { fog: b.range(0.5, 0.9), fy: (b.chance(0.5) ? 1 : -1) * b.range(1, 2.2), gust: 0.6, style: STYLE.SILT })
+    b.zone(segs, { fog: b.range(0.5, 0.9), fy: (b.chance(0.5) ? 1 : -1) * b.range(1.8, 4), gust: 0.6, style: STYLE.SILT })
     floe(b, (xs0 + xs1) / 2, (A.y + B.y) / 2, (A.y + B.y) / 2, 1, b.range(-0.5, 0.5), xs0, xs1)
   }
   return { act, leanA, leanB }
@@ -1007,8 +1108,9 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
   let s = 0
   let h = 0
   if (big) {
-    s = b.range(2.2, 2.8)
-    h = 9.5 * s
+    // 超級火山：一百多公尺寬、四、五十公尺高，噴發柱沖到天花板
+    s = b.range(4.4, 5.4)
+    h = 9 * s
   }
   const lo = yb + ED + 14
   const hi = yt - EU - 14
@@ -1017,8 +1119,18 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
   const mid = b.go(xv + b.range(-20, 20), ym, 'vast', 3, 4)
   const ex = b.go(B.x, B.y, 'vast', 3, 4)
   const routeY = (x: number): number => yOn(covers(mid, x) ? mid : ex, x)
-  if (big) volcano(b, xv, yb + 2, s, h)
-  else if (biome === 'vent' || biome === 'cave') {
+  if (big) {
+    const v = volcano(b, xv, yb + 2, s, h, yt)
+    // 洞窟的地板上一群小火山（離超級火山的山腳遠一點，各噴各的）：噴發柱碰不到路線（PLUME_H 55 × 大小 × 最多 1.12），
+    // 不然很寬的洞窟裡一直有東西在噴，沒有空檔過去
+    for (let x = x0 + b.range(30, 50); x < x1 - 30; x += b.range(45, 80)) {
+      if (x > xv - v.halfL - 12 && x < xv + v.halfR + 12) continue
+      let ss = b.range(0.6, 1.6)
+      const hs = Math.min(6.5 * ss + 1, routeY(x) - ED - 6 - yb)
+      ss = Math.min(ss, (routeY(x) - ED - 6 - (yb + 2 + hs)) / (55 * 1.15))
+      if (hs > 4 && ss >= 0.4) volcano(b, x, yb + 2, ss, hs, yt, 40)
+    }
+  } else if (biome === 'vent' || biome === 'cave') {
     // 地板上一片熱泉：噴得很高，但路線（一定過得去的那條）在噴發柱上面 3 公尺以上；想抄近路貼著地板開的話會被沖到
     const n = biome === 'vent' ? 9 : 4
     for (let k = 0, x = x0 + b.range(40, 80); k < n && x < x1 - 40; k++, x += b.chance(0.35) ? b.range(8, 16) : b.range(25, 70)) {
@@ -1049,10 +1161,10 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
     const y = b.chance(0.5) ? ry + EU + 16 + rr + b.range(0, 30) : ry - ED - 16 - rr - b.range(0, 30)
     if (y - rr > yb + 10 && y + rr < yt - 10) b.plan.blobs.push({ x, y, rx, ry: rr, ice: false })
   }
-  const fx = b.range(-1.6, 1.6)
+  const fx = b.range(-3, 3)
   const z = b.zone([mid, ex], {
-    fog: biome === 'murk' ? b.range(0.45, 0.7) : 0.03, fx: biome === 'murk' ? fx * 2 : fx, fy: b.range(-0.4, 0.4), gust: b.range(0.6, 1.0),
-    surge: biome === 'murk' ? b.range(30, 44) : 0, cold: biome === 'ice' ? 0.25 : 0,
+    fog: biome === 'murk' ? b.range(0.45, 0.7) : 0.03, smoke: big ? b.range(0.12, 0.2) : 0, fx: biome === 'murk' ? fx * 2 : fx, fy: b.range(-0.4, 0.4), gust: b.range(0.6, 1.0),
+    surge: biome === 'murk' ? b.range(20, 32) : 0, cold: biome === 'ice' ? 0.25 : 0,
   }, 0)
   z.x0 = x0
   z.x1 = x1
@@ -1141,7 +1253,8 @@ function walk(b: Builder, G: Grid, target: number): Step[] {
         const n = same ? Math.abs(hRun) : 0
         add({ kind: 'h', a: k, b: id(cc, r) }, n >= 3 ? 0 : n === 2 ? 0.35 : 1.25, same ? hRun + dx : dx, 0)
       }
-      if (steps.length > 0) {
+      // 第一步也可以是直的（一開始就往上、往下），不只往左右
+      {
         for (const dy of [-1, 1]) {
           const rr = r + dy
           if (rr < 0 || rr >= LAYERS || used[id(c, rr)]) continue
@@ -1198,10 +1311,13 @@ function shuffle<T>(b: Builder, a: T[]): T[] {
   return a
 }
 
-/** 每一步在哪個環境：一開始一小段平靜的洞穴，之後每一段環境連著三到五步，每一種都輪到 */
+/**
+ * 每一步在哪個環境：大約一半的關卡一開始一小段平靜的洞穴，另一半一開始就是熱泉、火山、冰層或濁水
+ * （每一關的開頭才不會都長得一樣）；之後每一段環境連著三到五步，每一種都輪到
+ */
 function assignBiomes(b: Builder, steps: Step[], def: LevelDef): Biome[] {
   const out: Biome[] = []
-  const n0 = 1 + Math.floor(b.rnd() * 2)
+  const n0 = b.chance(0.45) ? 0 : 1
   for (let k = 0; k < n0 && out.length < steps.length; k++) out.push('cave')
   let pool: Biome[] = shuffle(b, def.biomes.filter((x) => x !== 'cave'))
   let prev: Biome = 'cave'
@@ -1216,7 +1332,10 @@ function assignBiomes(b: Builder, steps: Step[], def: LevelDef): Biome[] {
     for (let k = 0; k < len && out.length < steps.length; k++) out.push(bio)
     prev = bio
   }
-  // 火山至少三座（橫的格子）、冰層至少三步、地熱至少四步：不夠的話把旁邊的格子換過去
+  // 超大洞窟大多是火山（中間一座超級火山）
+  const vk = steps.findIndex((st) => st.kind === 'vast')
+  if (vk >= 0 && def.biomes.includes('volcano') && b.chance(0.7)) out[vk] = 'volcano'
+  // 火山群至少三格（橫的格子；一格就有兩、三座火山）、冰層至少三步、地熱至少四步：不夠的話把旁邊的格子換過去
   const want: [Biome, number, boolean][] = [['volcano', 3, true], ['ice', 3, false], ['vent', 4, false]]
   for (const [bio, m, hOnly] of want) {
     if (!def.biomes.includes(bio)) continue
@@ -1250,9 +1369,49 @@ function assignBiomes(b: Builder, steps: Step[], def: LevelDef): Biome[] {
   return out
 }
 
-/** 產生一個關卡（同一個種子、同一個配方每次都一樣） */
+/** 很深的豎井（往上 up、往下）有沒有：34 公尺以上 */
+const deepShaft = (p: LevelPlan, up: boolean): boolean =>
+  p.segs.some((s) => s.kind === 'shaft' && (up ? s.by - s.ay : s.ay - s.by) >= 34)
+
+/**
+ * 一關一定要有的東西（亂數剛好沒排到的話換一串亂數重產）：每一種環境、至少三格火山群、一條隱藏通道（很窄的豎井，
+ * 井口有一條假路）、中途的窄縫或蛇行
+ */
+function complete(p: LevelPlan, def: LevelDef): boolean {
+  if (!def.biomes.every((bio) => p.legs.some((l) => l.biome === bio))) return false
+  if (def.biomes.includes('volcano') && p.legs.filter((l) => l.act === 'volcano').length < 3) return false
+  // 冰層至少三步、地熱至少四步（assignBiomes 補過，但後面換成洞穴的那兩步可能又把它吃掉）
+  if (def.biomes.includes('ice') && p.legs.filter((l) => l.biome === 'ice').length < 3) return false
+  if (def.biomes.includes('vent') && p.legs.filter((l) => l.biome === 'vent').length < 4) return false
+  const hidden = p.segs.some((sh) => sh.kind === 'shaft' && sh.padX <= 1.8 &&
+    p.spurs.some((sp) => sp.kind === 'decoy' && Math.hypot(sp.segs[0].ax - sh.ax, sp.segs[0].ay - sh.ay) < 0.01))
+  if (!hidden) return false
+  return p.legs.some((l, i) => i > 0 && i < p.legs.length - 1 && (l.act === 'squeeze' || l.act === 'slalom'))
+}
+
+/**
+ * 產生一個關卡（同一個種子、同一個配方每次都一樣）。一定有的東西（complete）沒排到的話換一串亂數重產（最多 40 次）；
+ * 一定有很深的豎井（往上、往下各一口 34 公尺以上）：沒有的話用同一串亂數再產一次，指定一格夠高的直格子做成豎井
+ */
 export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
-  const b = new Builder(seed, def.name)
+  let first: LevelPlan | null = null
+  for (let salt = 0; salt < 40; salt++) {
+    let p = build(seed, def, salt, false, false)
+    first ??= p
+    if (!complete(p, def)) continue
+    const up = !deepShaft(p, true)
+    const down = !deepShaft(p, false)
+    if (up || down) {
+      p = build(seed, def, salt, up, down)
+      if (!complete(p, def) || !deepShaft(p, true) || !deepShaft(p, false)) continue
+    }
+    return p
+  }
+  return first!
+}
+
+function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forceDown: boolean): LevelPlan {
+  const b = new Builder(seed, def.name, salt)
   const plan = b.plan
   const G = makeGrid(b)
   const steps = walk(b, G, def.length)
@@ -1277,18 +1436,25 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
   const dirOf = (s: Step): number => Math.sign(G.x[s.b] - G.x[s.a])
   const inStep = (q: number): boolean => steps.some((t) => t.a === q || t.b === q || (t.block?.includes(q) ?? false))
 
-  // 起點：一個房間（在往前的反方向），潛水艇停在中間
+  // 起點：一個房間，大小不一定。第一步是橫的話房間在往前的反方向，直的（一開始就往上、往下）的話左右對稱
   const s0 = steps[0]
-  const d0 = dirOf(s0)
+  const d0 = s0.kind === 'h' ? dirOf(s0) : 0
   const S = P(s0.a)
   b.x = S.x
   b.y = S.y
   plan.route.push({ x: S.x, y: S.y })
   plan.start = { x: S.x, y: S.y }
-  const sx0 = S.x - d0 * (EL + 14)
-  const sx1 = S.x + d0 * 34
-  b.room({ x0: Math.min(sx0, sx1), x1: Math.max(sx0, sx1), y0: S.y - ED - 6, y1: S.y + EU + 6, r: 7, rough: 0 })
-  lean(s0.a, -d0)
+  const back = EL + b.range(10, 22)
+  const fwd = b.range(22, 46)
+  const sx0 = d0 !== 0 ? S.x - d0 * back : S.x - back
+  const sx1 = d0 !== 0 ? S.x + d0 * fwd : S.x + back
+  const sy = b.range(4, 12)
+  b.room({ x0: Math.min(sx0, sx1), x1: Math.max(sx0, sx1), y0: S.y - ED - sy, y1: S.y + EU + sy, r: 7, rough: 0 })
+  if (d0 !== 0) lean(s0.a, -d0)
+  else {
+    lean(s0.a, -1)
+    lean(s0.a, 1)
+  }
 
   // 轉角直直往前的假路：橫著進來、直的出去、直直往前那一格沒人用 → 那一格留給假路（出去的井要直的，在轉角上）
   const decoyAt = new Map<number, number>()
@@ -1314,6 +1480,23 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
   const caveMid = steps.map((_, i) => i).filter((i) => i > 0 && i < steps.length - 1 && steps[i].kind === 'h' && bios[i] === 'cave')
   if (caveMid.length > 0) forced.set(caveMid[Math.floor(b.rnd() * caveMid.length)], b.chance(0.6) ? 'squeeze' : 'slalom')
 
+  // 指定做成豎井的直格子（planLevel：照常產生的關卡沒有很深的豎井才指定）
+  const shaftAt = new Set<number>()
+  for (const up of [true, false]) {
+    if (up ? !forceUp : !forceDown) continue
+    const ks = steps.map((_, i) => i).filter((i) => {
+      const st = steps[i]
+      const dy = G.y[st.b] - G.y[st.a]
+      return st.kind === 'v' && !hiddenAt.has(st.a) && !decoyAt.has(st.a) && (up ? dy >= 36 : dy <= -36)
+    })
+    if (ks.length > 0) shaftAt.add(ks[Math.floor(b.rnd() * ks.length)])
+  }
+  // 每一關至少一座超級火山：超大洞窟不是火山的話，挑一格火山群（不是第一步、最後一步）讓主火山長成超級火山
+  let superAt = -1
+  if (!steps.some((st, i) => st.kind === 'vast' && bios[i] === 'volcano')) {
+    const ks = steps.map((_, i) => i).filter((i) => i > 0 && i < steps.length - 1 && steps[i].kind === 'h' && bios[i] === 'volcano')
+    if (ks.length > 0) superAt = ks[Math.floor(b.rnd() * ks.length)]
+  }
   steps.forEach((s, i) => {
     b.diff = steps.length > 1 ? i / (steps.length - 1) : 0
     const A = P(s.a)
@@ -1333,7 +1516,7 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
       if (bio === 'volcano' && rowOf(s.a) > 0) {
         const qa = id(colOf(s.a), rowOf(s.a) - 1)
         const qb = id(colOf(s.b), rowOf(s.a) - 1)
-        if (!use[qa] && !use[qb] && !inStep(qa) && !inStep(qb) && b.chance(0.6)) {
+        if (!use[qa] && !use[qb] && !inStep(qa) && !inStep(qb) && b.chance(0.75)) {
           b.band.lo = bandOf(rowOf(s.a) - 1).lo + 4
           use[qa] = use[qb] = 3
           deep = true
@@ -1342,7 +1525,7 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
       act = forced.get(i) ?? (bio === 'volcano' ? 'volcano' : b.pick(ACTS_H[bio]))
       // 第一步、最後一步不要太難（起點、終點旁邊）
       if ((i === 0 || i === steps.length - 1) && (act === 'squeeze' || act === 'slalom')) act = 'tunnel'
-      if (act === 'volcano') volcanoCave(b, B, deep)
+      if (act === 'volcano') volcanoCave(b, B, deep, i === superAt)
       else H_FN[act](b, B)
       lean(s.a, b.d)
       lean(s.b, -b.d)
@@ -1353,7 +1536,7 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
       b.d = 1
       const next = steps[i + 1]
       const banB = next && next.kind !== 'v' ? [dirOf(next)] : []
-      const mode = hiddenAt.has(s.a) ? 'hidden' : decoyAt.has(s.a) ? 'straight' : 'any'
+      const mode = hiddenAt.has(s.a) ? 'hidden' : decoyAt.has(s.a) ? 'straight' : shaftAt.has(i) ? 'shaft' : 'any'
       const v = vertical(b, B, bio, mode, bans(s.a), banB)
       act = v.act
       lean(s.a, v.leanA)
@@ -1555,7 +1738,113 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
       }
     } else if (b.chance(0.08)) b.keyhole(s, s.ax + (s.bx - s.ax) * b.range(0.3, 0.7))
   }
+  combos(b)
+  safeStart(plan)
   return plan
+}
+
+/**
+ * 起點是安全的地方（剛開始、R 重來的時候不會一出來就被沖走、被噴到）：起點附近 SAFE 公尺以內的熱泉拿掉，
+ * 有海流、濁流、很冷的水域把靠起點的那一邊往外縮（一開始就是濁水、冰層的話，開一小段才進去）
+ */
+const SAFE = 30
+function safeStart(plan: LevelPlan): void {
+  const { x, y } = plan.start
+  plan.vents = plan.vents.filter((v) => Math.hypot(v.x - x, v.y - y) > SAFE)
+  plan.snags = plan.snags.filter((n) => Math.hypot(n.x - x, n.y - y) > SAFE + n.r + n.amp + 17)
+  for (const z of plan.zones) {
+    if (z.fx === 0 && z.fy === 0 && z.surge <= 0 && z.cold <= 0) continue
+    // zoneW：左右 15、上下 10 公尺慢慢變；起點在權重 0 的地方
+    if (x < z.x0 - 15 || x > z.x1 + 15 || y < z.y0 - 10 || y > z.y1 + 10) continue
+    const cands = [
+      { d: x - (z.x0 - 15), f: (): void => void (z.x0 = x + SAFE) },
+      { d: z.x1 + 15 - x, f: (): void => void (z.x1 = x - SAFE) },
+      { d: y - (z.y0 - 10), f: (): void => void (z.y0 = y + SAFE) },
+      { d: z.y1 + 10 - y, f: (): void => void (z.y1 = y - SAFE) },
+    ]
+    // 往最近的那一邊縮（縮完範圍還在的話）
+    cands.sort((a, b) => a.d - b.d)
+    cands[0].f()
+  }
+  plan.zones = plan.zones.filter((z) => z.x1 > z.x0 && z.y1 > z.y0)
+}
+
+/**
+ * 漂流網、纏絲水母：沿著 s 每隔一段放一團（chance 的機會）。有的在路線正中間（躲不太掉，要邊開邊修），
+ * 有的在旁邊（看得到、躲得掉）。中心一定在潛水艇能過的範圍裡（海水裡），垂下來的絲碰到岩石就不畫。
+ * keep：放好以後再照雜湊留幾成（亂數照樣用掉：後面的危險組合、位置都不會因為少放幾團而改變）
+ */
+function snags(b: Builder, s: Seg, chance: number, jelly: number, gap: [number, number], keep = 1): void {
+  const lo = Math.min(s.ax, s.bx)
+  const hi = Math.max(s.ax, s.bx)
+  for (let x = lo + b.range(8, gap[0]); x < hi - 6; x += b.range(gap[0], gap[1])) {
+    if (!b.chance(chance)) continue
+    const r = b.range(1.2, 2.7)
+    const kind = b.chance(jelly) ? 1 : 0
+    const n = {
+      x, y: yOn(s, x) + BODY_MID + b.range(-5, 6 + s.padY), r, amp: b.range(0.5, 2.5), sev: r < 1.65 ? 1 : r < 2.25 ? 2 : 3, kind,
+      seed: Math.floor(b.rnd() * 1000),
+    }
+    if (keep >= 1 || hash1(Math.floor(x * 7 + n.y * 13), b.plan.seed + 6007) < keep) b.plan.snags.push(n)
+  }
+}
+
+/**
+ * 加上去的海流只在這一段的中間：兩端各縮 COMBO_TRIM 公尺（海流的邊緣還有 15 公尺慢慢變），不會蓋到接著的豎井、轉角
+ * （在豎井裡被橫的海流推著很難對準）。縮完太短就不要了
+ */
+const COMBO_TRIM = 25
+function inner(b: Builder, z: Zone): void {
+  z.x0 += COMBO_TRIM
+  z.x1 -= COMBO_TRIM
+  if (z.x1 - z.x0 < 30) b.plan.zones.splice(b.plan.zones.indexOf(z), 1)
+}
+
+/**
+ * 危險的組合（整個關卡排好以後最後才加，前面的地形、危險不會因為這裡多用了亂數而改變）：
+ * - 濁水 + 漂流網、纏絲水母：看不到，碰到就纏住螺旋槳；濁水本來就有海流，修的時候被沖走
+ * - 火山 + 強烈的海流（快一半的火山盆地；豎井、轉角不放）：被沖向噴發柱，或要頂著海流抓噴發的空檔
+ * - 冰層 + 濃霧、更冷（一半的冰層段）：看不清楚的時候船殼結冰；有的冰層段漂著纏絲水母
+ * - 地熱 + 側流（四成的橫的地熱段）：一邊被熱水柱往上推、一邊被海流推向下一根
+ * - 窄縫、蛇行裡的熱泉（四成）：很窄的地方還被往上推
+ * - 洞穴偶爾也有一兩隻纏絲水母（危險不會只在固定的環境）
+ * 都避開起點（safeStart），也不會放進核心的岩石裡（危險是水裡的東西，核心一定是水）
+ */
+function combos(b: Builder): void {
+  const plan = b.plan
+  for (const leg of plan.legs) {
+    const segs = plan.segs.slice(leg.seg0, leg.seg1 + 1).filter((s) => s.ax !== s.bx)
+    if (segs.length === 0) continue
+    const flat = segs.filter((s) => s.kind !== 'shaft' && Math.abs(s.bx - s.ax) >= 20)
+    if (leg.biome === 'murk') {
+      // 濁水裡纏住的機會原本有點太高（一關纏十幾次）：照雜湊拿掉兩成
+      for (const s of flat) snags(b, s, 0.5, 0.4, [34, 66], 0.8)
+    } else if (leg.biome === 'volcano') {
+      // 只放在橫的火山盆地（豎井、轉角被海流沖著很難對準）
+      if (leg.act === 'volcano' && leg.kind !== 'v' && flat.length > 0 && b.chance(0.45)) {
+        const fx = (b.chance(0.5) ? 1 : -1) * b.range(3, 6.5)
+        inner(b, b.zone(flat, { fx, fy: b.range(-0.8, 0.8), gust: b.range(0.5, 0.9) }, 2))
+      }
+    } else if (leg.biome === 'ice') {
+      if (b.chance(0.5)) b.zone(segs, { fog: b.range(0.5, 0.85), cold: b.range(0.15, 0.35), style: STYLE.ICE }, 4)
+      if (b.chance(0.35)) for (const s of flat) snags(b, s, 0.35, 1, [40, 70])
+    } else if (leg.biome === 'vent') {
+      if (leg.kind === 'h' && flat.length > 0 && b.chance(0.4)) {
+        inner(b, b.zone(flat, { fx: (b.chance(0.5) ? 1 : -1) * b.range(2.5, 4.5), gust: b.range(0.4, 0.8) }, 2))
+      }
+    } else if (leg.act === 'squeeze' || leg.act === 'slalom') {
+      if (b.chance(0.4)) {
+        const sq = segs.filter((s) => s.kind === 'squeeze')
+        for (let k = 0; k < 1 + (b.chance(0.4) ? 1 : 0) && sq.length > 0; k++) {
+          const s = sq[Math.floor(b.rnd() * sq.length)]
+          const x = s.ax + (s.bx - s.ax) * b.range(0.25, 0.75)
+          if (!plan.vents.some((v) => Math.abs(v.x - x) < 18 && Math.abs(v.y - yOn(s, x)) < 30)) b.vent(x, b.floor(s, x), 0.4, b.range(0.15, 0.4), CHATTER)
+        }
+      }
+    } else if (leg.biome === 'cave' && b.chance(0.15)) {
+      for (const s of flat) snags(b, s, 0.25, 1, [40, 80])
+    }
+  }
 }
 
 /** 路線全長（公尺） */

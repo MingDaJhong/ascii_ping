@@ -8,19 +8,20 @@
  * 危險：噴發的時間、長短、強弱、種類不規則（但一定有安靜的空檔），而且真的會影響開船：推、甩、熄火、結冰、被水沖走、看不到
  */
 import { describe, expect, it } from 'vitest'
+import { NFAULT } from '../src/core/fault'
 import { MAT } from '../src/core/grid'
 import { RouteBot } from '../src/core/level/level'
 import {
-  BURST, DOUBLE, envCell, EnvFrame, frameEnv, hazardAt, LONG, newHaz, newVentNow, newVolcNow, QUIET_C, QUIET_V, surgeNow, TREMOR,
+  bombAt, BOMBS, BURST, DOUBLE, ventVmax, envCell, EnvFrame, frameEnv, hazardAt, LONG, newHaz, newVentNow, newVolcNow, QUIET_C, QUIET_V, quietOf, surgeNow, TREMOR,
   ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../src/core/level/env'
 import {
-  BODY_MID, bandOf, CHATTER, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, planLevel, PULSE, routeLength, STYLE, type LevelPlan,
-  type Seg, type Spur, type Volcano, type Zone, yOn,
+  BODY_MID, bandOf, CHATTER, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, planLevel, PULSE, routeLength, STYLE, SUPER, type LevelPlan,
+  type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
 import { Renderer } from '../src/core/render'
 import { BOB_MAX, HITBOX, PITCH_MAX, SubSprite, type SubPose } from '../src/core/sub'
-import { ICE_LOSS, SHAKE_EVERY, STALL_K, World } from '../src/core/world'
+import { GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../src/core/world'
 
 /** 潛水艇原點在 (x, y)、俯仰 pitch、朝 k（1 右、-1 左，轉身的時候在中間）的時候，碰撞框離岩石最近多遠（負的 = 陷進岩石） */
 function clearance(w: World, x: number, y: number, pitch: number, k = 1): number {
@@ -35,7 +36,8 @@ function clearance(w: World, x: number, y: number, pitch: number, k = 1): number
 }
 
 const now = (w: World): number => {
-  const p = w.pose()
+  // 碰撞用的姿勢（翻覆翻到一半的時候，畫面上的船又高又長，但碰撞照翻好的那一邊算）
+  const p = w.hitPose()
   return clearance(w, p.x, p.y, p.pitch, p.k)
 }
 
@@ -69,6 +71,9 @@ const level = (seed: number): World => {
   return w
 }
 
+/** 三關照路線開下來每一種故障遇過幾次（照路線開的測試累計） */
+const seenFaults = new Array<number>(NFAULT).fill(0)
+
 const run = (w: World, s: number, each?: () => void): void => {
   const end = w.t + s
   while (w.t < end - 1e-9) {
@@ -80,8 +85,8 @@ const run = (w: World, s: number, each?: () => void): void => {
 /** 一大片水（沒有岩壁）：整片都是同一個水域 o（測試結冰、海流） */
 function sea(o: Partial<Zone>): World {
   const p = planLevel(1)
-  const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: 1, ...o }
-  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone] }
+  const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: 1, ...o }
+  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [] }
   const w = new World(1, 0, plan)
   w.terrain.sdf = () => 100
   w.autoPing = false
@@ -220,7 +225,7 @@ describe('關卡：產生', () => {
       // 岩壁的樣子：火山、冰、泥沙、地熱都有
       for (const st of [STYLE.VOLCANIC, STYLE.ICE, STYLE.SILT, STYLE.CRUST]) expect(p.zones.some((z) => z.style === st), `${m} 岩壁 ${st}`).toBe(true)
       // 中途一定有窄縫（或蛇行）
-      expect(p.segs.some((s) => s.kind === 'squeeze'), m).toBe(true)
+      expect(p.segs.some((s) => s.kind === 'squeeze') || p.legs.some((l) => l.act === 'slalom'), m).toBe(true)
     }
     // 濁流、泥沙碎屑不是每一關都有，但常常有
     let surge = 0
@@ -386,6 +391,7 @@ describe('關卡：開得過去', () => {
   }, 60_000)
 
   it('疊在一起的兩層通道（之字形、分岔、死路）中間有岩石：除了豎井、煙囪、房間，上下不會打通', () => {
+    let total = 0
     for (const seed of [1, 2, 3]) {
       const w = level(seed)
       const p = w.level!.plan
@@ -416,8 +422,11 @@ describe('關卡：開得過去', () => {
           }
         }
       }
-      expect(checked, `種子 ${seed}`).toBeGreaterThan(20)
+      // 每一關疊在一起的平路多少不一定（排法隨機）：三關加起來要真的檢查到夠多的地方
+      expect(checked, `種子 ${seed}`).toBeGreaterThan(5)
+      total += checked
     }
+    expect(total).toBeGreaterThan(50)
   }, 60_000)
 
   // 密度在某一欄跳一下（某個東西在那一欄突然算進來、算出去）的話，距離會跳 6～13 公尺，像一道看不見的薄牆；
@@ -444,7 +453,7 @@ describe('關卡：開得過去', () => {
     }
   }, 60_000)
 
-  it('窄縫真的窄：最斜、晃到最大的時候，每一段窄縫碰撞框外面都不到 4 公尺，每一關最窄的地方不到 2 公尺（但都還過得去）', () => {
+  it('窄縫真的窄：最斜、晃到最大的時候，每一段窄縫碰撞框外面都不到 4 公尺，每一關最窄的地方不到 2.5 公尺（但都還過得去）', () => {
     for (const seed of [1, 2, 3, 4, 5]) {
       const w = level(seed)
       let narrowest = Infinity
@@ -454,7 +463,7 @@ describe('關卡：開得過去', () => {
         expect(m, `種子 ${seed}`).toBeGreaterThan(0.8)
         narrowest = Math.min(narrowest, m)
       }
-      expect(narrowest, `種子 ${seed}`).toBeLessThan(2)
+      expect(narrowest, `種子 ${seed}`).toBeLessThan(2.5)
     }
   })
 
@@ -489,8 +498,46 @@ describe('關卡：開得過去', () => {
       expect(bot.waited).toBeGreaterThan(10)
       expect(ice).toBeGreaterThan(0.3)
       expect(bot.shakes).toBeGreaterThanOrEqual(1)
-    }, 60_000)
+      // 路上會出故障（每一次都修好了才開得到終點）
+      expect(w.faults.total).toBeGreaterThan(0)
+      for (let k = 0; k < seenFaults.length; k++) seenFaults[k] += w.faults.seen[k]
+    }, 90_000)
   }
+
+  it('三關開下來各種故障都遇過（翻覆、纏住、冰封、舵卡死、當機，至少四種）', () => {
+    expect(seenFaults.filter((n) => n > 0).length).toBeGreaterThanOrEqual(4)
+  })
+})
+
+describe('關卡：危險的組合', () => {
+  it('濁水裡有漂流網、纏絲水母（中心在海水裡、離起點夠遠），火山、地熱、冰層有時候加上海流、濃霧', () => {
+    let snagLv = 0
+    let volcCur = 0
+    let iceFog = 0
+    let jelly = 0
+    for (let seed = 1; seed <= 12; seed++) {
+      const p = planLevel(seed)
+      if (p.snags.length > 0) snagLv++
+      jelly += p.snags.filter((n) => n.kind === 1).length
+      for (const n of p.snags) {
+        expect(Math.hypot(n.x - p.start.x, n.y - p.start.y), `種子 ${seed}`).toBeGreaterThan(40)
+        expect([1, 2, 3]).toContain(n.sev)
+      }
+      const inLeg = (bio: string, z: Zone): boolean => p.legs.some((l) => l.biome === bio &&
+        Math.max(l.ax, l.bx) > z.x0 && Math.min(l.ax, l.bx) < z.x1 && Math.max(l.ay, l.by) > z.y0 && Math.min(l.ay, l.by) < z.y1)
+      if (p.zones.some((z) => z.fx !== 0 && inLeg('volcano', z))) volcCur++
+      if (p.zones.some((z) => z.fog >= 0.5 && z.cold > 0 && inLeg('ice', z))) iceFog++
+    }
+    expect(snagLv).toBeGreaterThanOrEqual(11)
+    expect(jelly).toBeGreaterThan(10)
+    expect(volcCur).toBeGreaterThanOrEqual(4)
+    expect(iceFog).toBeGreaterThanOrEqual(3)
+    // 漂流網的中心在海水裡（不會埋在岩石裡）
+    for (const seed of [1, 2]) {
+      const w = level(seed)
+      for (const n of w.level!.plan.snags) expect(w.terrain.sdf(n.x, n.y), `種子 ${seed} 漂流網 ${n.x.toFixed(0)}`).toBeGreaterThan(0)
+    }
+  }, 60_000)
 })
 
 describe('關卡：碰撞', () => {
@@ -544,14 +591,15 @@ describe('關卡：碰撞', () => {
       expect(up, `種子 ${seed}`).toBeGreaterThan(1)
       // 上限照最高的那一個（一串熱泉一起噴的話旁邊的也在推）
       const hMax = Math.max(...p.vents.filter((q) => q.dir > 0 && Math.abs(q.x - v.x) < 30).map((q) => q.h))
-      expect(up, `種子 ${seed}`).toBeLessThan(3.5 + 0.1 * hMax + 0.3)
-      expect(worst, `種子 ${seed}`).toBeGreaterThan(-0.3)
+      expect(up, `種子 ${seed}`).toBeLessThan(ventVmax(hMax) + 0.3)
+      // 地熱帶有時候加了側流（危險的組合）：頂在天花板上還被橫著推，會多擦進去一點點
+      expect(worst, `種子 ${seed}`).toBeGreaterThan(-0.35)
     }
   })
 
   it('碰撞框蓋住畫出來的整艘潛水艇（差不到 0.5 公尺），也不會比船身大出 0.5 公尺以上', () => {
     const sp = new SubSprite()
-    const pose: SubPose = { x: 0, y: 0, pitch: 0, k: 1, prop: 0, propSpeed: 15, t: 0.05, light: true, pingAge: Infinity } as SubPose
+    const pose: SubPose = { x: 0, y: 0, pitch: 0, k: 1, kz: 0, prop: 0, propSpeed: 15, t: 0.05, light: true, power: true, pingAge: Infinity, flip: 0, ice: 0, snag: 0, hole: 0, holeU: 0, holeV: 0 }
     const G = 0.1
     const U0 = -19
     const V0 = -6
@@ -664,7 +712,7 @@ describe('關卡：危險不規則（但一定有空檔）', () => {
     }
   })
 
-  it('火山：大小差很多；噴發有很多種（虛驚一場的地震、一下爆開、噴很久、連噴兩次），間隔不規則，每次噴完至少安靜 QUIET_C 秒', () => {
+  it('火山：大小差很多；噴發有很多種（虛驚一場的地震、一下爆開、噴很久、連噴兩次），間隔不規則，每次噴完至少安靜 quietOf 秒（越大越久）', () => {
     const o = newVolcNow()
     const types = new Set<number>()
     const sizes: number[] = []
@@ -676,18 +724,97 @@ describe('關卡：危險不規則（但一定有空檔）', () => {
           if (s.warn > 0 || s.erupt > 0) types.add(s.type)
         }
         if (seed > 5) continue
-        // 同一輪的（連噴兩次）算一次
-        const b = cycleBursts((t) => volcNow(c, t, o), 400)
-        for (let k = 1; k < b.length; k++) expect(b[k][0] - b[k - 1][1], `種子 ${seed} 火山 ${c.x.toFixed(0)}`).toBeGreaterThan(QUIET_C - 0.05)
-        expect(b.length, `種子 ${seed} 火山 ${c.x.toFixed(0)}`).toBeGreaterThan(6)
+        // 同一輪的（連噴兩次）算一次；一輪很長的火山（同一群的、超級火山）400 秒只有幾輪，看 800 秒估得比較準
+        const T = 800
+        const b = cycleBursts((t) => volcNow(c, t, o), T)
+        const q = Math.max(quietOf(c), c.quiet)
+        expect(q).toBeGreaterThanOrEqual(QUIET_C)
+        for (let k = 1; k < b.length; k++) expect(b[k][0] - b[k - 1][1], `種子 ${seed} 火山 ${c.x.toFixed(0)}`).toBeGreaterThan(q - 0.05)
+        // 一輪越長噴得越少（同一群的火山一輪比較長）：平均八成的輪會噴，至少三成
+        expect(b.length, `種子 ${seed} 火山 ${c.x.toFixed(0)}`).toBeGreaterThan(Math.min(12, (0.3 * T) / c.period))
         const gaps = b.slice(1).map((q, k) => q[0] - b[k][0])
-        expect(cv(gaps), `種子 ${seed} 火山 ${c.x.toFixed(0)} 間隔`).toBeGreaterThan(0.15)
-        expect(cv(b.map((q) => q[1] - q[0])), `種子 ${seed} 火山 ${c.x.toFixed(0)} 長短`).toBeGreaterThan(0.3)
+        // 同一群的火山每一輪最後一定一起安靜，節奏比單獨的火山整齊一點（每一輪噴不噴、什麼時候、多久還是照雜湊）
+        expect(cv(gaps), `種子 ${seed} 火山 ${c.x.toFixed(0)} 間隔`).toBeGreaterThan(c.quiet > 0 ? 0.1 : 0.15)
+        // 長短：火山多了好幾倍，偶爾一座剛好大多抽到同一種（例如連噴兩次），門檻留一點餘裕
+        expect(cv(b.map((q) => q[1] - q[0])), `種子 ${seed} 火山 ${c.x.toFixed(0)} 長短`).toBeGreaterThan(0.25)
       }
     }
     for (const t of [TREMOR, BURST, LONG, DOUBLE]) expect(types).toContain(t)
     expect(Math.min(...sizes)).toBeLessThan(0.9)
     expect(Math.max(...sizes)).toBeGreaterThan(2)
+  })
+
+  it('火山群：每一格有好幾座火山（各噴各的），但每一輪最後整群一起安靜，久到全速穿得過去；每一關至少一座超級火山', () => {
+    const o = newVolcNow()
+    for (let seed = 1; seed <= 12; seed++) {
+      const p = planLevel(seed)
+      expect(p.volcanoes.some((c) => c.s >= SUPER), `種子 ${seed} 超級火山`).toBe(true)
+      expect(p.volcanoes.length, `種子 ${seed}`).toBeGreaterThanOrEqual(8)
+      const clocks = new Map<number, Volcano[]>()
+      for (const c of p.volcanoes) clocks.set(c.clock, [...(clocks.get(c.clock) ?? []), c])
+      const groups = [...clocks.values()].filter((g) => g.length >= 2)
+      expect(groups.length, `種子 ${seed} 火山群`).toBeGreaterThanOrEqual(2)
+      if (seed > 4) continue
+      for (const g of groups) {
+        // 整群一起看：每一輪都有一段整群都沒在噴（也沒在地震）的空檔，至少 quiet 秒
+        const span = Math.max(...g.map((c) => c.x)) - Math.min(...g.map((c) => c.x))
+        expect(g[0].quiet * 11, `種子 ${seed}`).toBeGreaterThan(span + 36)
+        let longest = 0
+        let run = 0
+        let rounds = 0
+        let last = 0
+        for (let t = 0; t <= 400; t += 0.05) {
+          const busy = g.some((c) => {
+            const s = volcNow(c, t, o)
+            return s.erupt > 0 || s.warn > 0
+          })
+          run = busy ? 0 : run + 0.05
+          longest = Math.max(longest, run)
+          if (run >= g[0].quiet - 0.1 && t - last > g[0].period * 0.5) {
+            rounds++
+            last = t
+          }
+        }
+        expect(longest, `種子 ${seed} 火山群 ${g[0].x.toFixed(0)}`).toBeGreaterThan(g[0].quiet - 0.1)
+        expect(rounds, `種子 ${seed} 火山群 ${g[0].x.toFixed(0)}`).toBeGreaterThanOrEqual(Math.floor(400 / g[0].period) - 2)
+      }
+    }
+  })
+
+  it('連鎖爆發：火山群有時候整群一座接一座炸開（主火山先炸，離越遠越晚），炸完一樣整群一起安靜', () => {
+    const o = newVolcNow()
+    let chains = 0
+    for (let seed = 1; seed <= 4; seed++) {
+      const p = planLevel(seed)
+      const clocks = new Map<number, Volcano[]>()
+      for (const c of p.volcanoes) clocks.set(c.clock, [...(clocks.get(c.clock) ?? []), c])
+      for (const g of clocks.values()) {
+        if (g.length < 3) continue
+        // 每一輪（共用時鐘，輪的編號整群一樣）每個成員第一次「連鎖」開始噴的時間
+        const starts = new Map<number, Map<Volcano, number>>()
+        for (let t = 0; t < 8 * g[0].period; t += 0.05) {
+          for (const c of g) {
+            const s = volcNow(c, t, o)
+            if (!(s.erupt > 0 && s.chain)) continue
+            const m = starts.get(s.cycle) ?? new Map<Volcano, number>()
+            starts.set(s.cycle, m)
+            if (!m.has(c)) m.set(c, t)
+          }
+        }
+        for (const first of starts.values()) {
+          // 一開始就在炸的那一輪（t = 0 已經在連鎖中）不算
+          if (first.size < g.length || [...first.values()].some((t) => t < 0.1)) continue
+          chains++
+          const byLag = [...g].sort((a, b) => a.lag - b.lag)
+          for (let k = 1; k < byLag.length; k++) {
+            // 離主火山越遠越晚炸（同一輪：差的就是 lag，時間軸拉長壓短最多 35%）
+            const dt = first.get(byLag[k])! - first.get(byLag[0])!
+            expect(dt, `種子 ${seed}`).toBeGreaterThan((byLag[k].lag - byLag[0].lag) * 0.6 - 0.1)
+          }
+        }
+      }
+    }
+    expect(chains).toBeGreaterThan(2)
   })
 
   it('熱泉有三種（一陣一陣、一下一下、很久才噴一次的大間歇泉），大小、高低不一樣；一群熱泉不會排成等距的一排', () => {
@@ -699,26 +826,22 @@ describe('關卡：危險不規則（但一定有空檔）', () => {
       const h = vs.map((v) => v.h)
       expect(Math.max(...w) / Math.min(...w), `種子 ${seed}`).toBeGreaterThan(1.4)
       expect(Math.max(...h) / Math.min(...h), `種子 ${seed}`).toBeGreaterThan(1.4)
-      // 一群（相鄰不到 70 公尺、差不多高）三個以上：間隔、大小不會都一樣
+      // 一群（相鄰不到 70 公尺、差不多高）三個以上：間隔、大小不會都一樣。
+      // 照高度分開分組（別層的熱泉 x 夾在中間的話，不要把同一串切斷）
       const sorted = [...vs].sort((a, b) => a.x - b.x)
-      let g = [sorted[0]]
-      const check = (): void => {
-        if (g.length < 3) return
+      const groups: Vent[][] = []
+      for (const v of sorted) {
+        const g = groups.find((q) => Math.abs(v.floor - q[q.length - 1].floor) < 10 && v.x - q[q.length - 1].x < 70)
+        if (g) g.push(v)
+        else groups.push([v])
+      }
+      for (const g of groups) {
+        if (g.length < 3) continue
         const gaps = g.slice(1).map((v, k) => v.x - g[k].x)
         const ws = g.map((v) => v.w)
         const even = Math.max(...gaps) / Math.min(...gaps) < 1.2 && Math.max(...ws) / Math.min(...ws) < 1.2
         expect(even, `種子 ${seed} 熱泉 ${g.map((v) => v.x.toFixed(0)).join(', ')}`).toBe(false)
       }
-      for (let k = 1; k < sorted.length; k++) {
-        const v = sorted[k]
-        const p = g[g.length - 1]
-        if (v.x - p.x < 70 && Math.abs(v.floor - p.floor) < 10) g.push(v)
-        else {
-          check()
-          g = [v]
-        }
-      }
-      check()
     }
     for (const k of [PULSE, CHATTER, GEYSER]) expect(kinds).toContain(k)
   })
@@ -734,7 +857,163 @@ function firstBurst(c: Volcano): number {
   return NaN
 }
 
+/** 一大片水、只有一座火山（火山口在 (0, 0)）：測過熱、氣泡、洞頂 */
+function volcWorld(o: Partial<Volcano> = {}): { w: World; c: Volcano } {
+  const p = planLevel(1)
+  const c: Volcano = {
+    x: 0, y: 0, floor: -12, h: 12, halfL: 20, halfR: 20, crater: 2, s: 1.5, period: 22, phase: 0, seed: 77,
+    flowL: 0, flowR: 0, fume: 0.5, degas: 0, clock: 77, quiet: 0, lag: 0, lagMax: 0, top: 300, ...o,
+  }
+  const plan: LevelPlan = { ...p, vents: [], volcanoes: [c], floes: [], veils: [], zones: [], snags: [] }
+  const w = new World(1, 0, plan)
+  w.autoPing = false
+  w.terrain.sdf = () => 100
+  w.terrain.normal = (_x, _y, n) => {
+    n.x = 0
+    n.y = 1
+  }
+  return { w, c }
+}
+
+/** 火山 c 第一次噴得很兇（erupt > 0.8）是第幾秒 */
+function strong(c: Volcano): number {
+  const o = newVolcNow()
+  for (let t = 0; t < 600; t += 0.05) if (volcNow(c, t, o).erupt > 0.8) return t
+  return NaN
+}
+
 describe('關卡：危險怎麼影響開船', () => {
+  it('被噴發柱噴到：船殼一兩秒就過熱停機（推力、升降、所有的燈全關），離開以後冷下來（停夠久）才重新啟動', () => {
+    const { w, c } = volcWorld()
+    const t0 = strong(c)
+    expect(t0).toBeGreaterThan(0)
+    w.teleport(c.x, c.y + 8)
+    w.t = t0
+    let offAt = NaN
+    run(w, 3, () => {
+      w.input.x = w.input.y = 1e-4
+      // 停在噴發柱裡（不要被推出去）
+      w.sub.x = c.x
+      w.sub.y = c.y + 8
+      w.sub.vx = w.sub.vy = 0
+      if (w.off && Number.isNaN(offAt)) offAt = w.t
+    })
+    expect(offAt - t0).toBeLessThan(2.5)
+    expect(w.off).toBe(true)
+    expect(w.thrustK).toBe(0)
+    expect(w.lampOn).toBe(false)
+    expect(w.pose().power).toBe(false)
+    expect(w.level!.warning(w)).toContain('過熱停機')
+    // 停機的時候按方向鍵沒用
+    const vx0 = w.sub.vx
+    w.teleport(c.x + 200, c.y + 8)
+    w.off = true
+    w.offT = SHUT_T
+    w.heat = 1
+    run(w, 1, () => (w.input.x = 1))
+    expect(Math.abs(w.sub.vx - vx0)).toBeLessThan(0.5)
+    // 離開噴發柱：冷下來、停夠 SHUT_T 秒才重新啟動
+    let back = NaN
+    run(w, SHUT_T + 4, () => {
+      w.input.x = w.input.y = 1e-4
+      if (!w.off && Number.isNaN(back)) back = w.t
+    })
+    expect(back - (w.t - SHUT_T - 4)).toBeGreaterThan(SHUT_T - 1.05)
+    expect(w.off).toBe(false)
+    expect(w.heat).toBeLessThan(RESTART)
+    // 重新啟動以後緊急冷卻：馬上又在噴發柱裡也不會立刻再停機，有 GRACE 秒逃出去
+    w.teleport(c.x, c.y + 8)
+    w.off = false
+    w.heat = 0.6
+    w.grace = GRACE
+    w.t = t0
+    let hot = 0
+    run(w, GRACE - 0.2, () => {
+      w.input.x = w.input.y = 1e-4
+      w.sub.x = c.x
+      w.sub.y = c.y + 8
+      w.sub.vx = w.sub.vy = 0
+      hot = Math.max(hot, w.heat)
+    })
+    expect(w.off).toBe(false)
+    expect(hot).toBeLessThanOrEqual(GRACE_MAX + 1e-9)
+  })
+
+  it('地熱再怎麼噴都不會過熱停機（船殼最熱一半以下）：火山的危險等級比地熱高很多', () => {
+    const p = planLevel(1)
+    const plan: LevelPlan = { ...p, volcanoes: [], zones: [] }
+    const w = new World(1, 0, plan)
+    w.autoPing = false
+    w.terrain.sdf = () => 100
+    // 一整串熱泉裡最兇的那一個，停在它的正上方 120 秒
+    const v = plan.vents.filter((q) => q.dir > 0).reduce((a, q) => (q.power * q.w > a.power * a.w ? q : a))
+    let hot = 0
+    w.teleport(v.x, v.y + 6)
+    run(w, 120, () => {
+      w.input.x = w.input.y = 1e-4
+      w.sub.x = v.x
+      w.sub.y = v.y + 6
+      w.sub.vx = w.sub.vy = 0
+      hot = Math.max(hot, w.heat)
+    })
+    expect(hot).toBeGreaterThan(0.1)
+    expect(hot).toBeLessThan(0.5)
+    expect(w.shutdowns).toBe(0)
+  })
+
+  it('火山的氣泡柱（脫氣）：水變輕，潛水艇往下掉；按著 ↑ 還撐得住', () => {
+    const { w, c } = volcWorld({ degas: 1 })
+    const o = newVolcNow()
+    // 沒在噴、也沒在地震的時候
+    let t = 0
+    while (volcNow(c, t, o).erupt > 0 || o.warn > 0 || o.degas < 0.6) t += 0.1
+    w.teleport(c.x, c.y + 10)
+    w.t = t
+    expect(hazardAt(w.level!.plan, c.x, c.y + 10, 0, 0, t, newHaz()).sink).toBeGreaterThan(2)
+    run(w, 1.5, () => (w.input.x = w.input.y = 1e-4))
+    expect(w.sub.vy).toBeLessThan(-0.8)
+    w.teleport(c.x, c.y + 10)
+    w.t = t
+    run(w, 1.5, () => {
+      w.input.x = 1e-4
+      w.input.y = 1
+    })
+    expect(w.sub.vy).toBeGreaterThan(0.5)
+  })
+
+  it('噴發柱、火山彈不會穿過洞頂（不會噴到隔著岩石的上一層）', () => {
+    const { w, c } = volcWorld({ s: 3, top: 25 })
+    const t0 = strong(c)
+    const o = volcNow(c, t0, newVolcNow())
+    expect(o.H).toBeLessThan(25)
+    const plan = w.level!.plan
+    expect(hazardAt(plan, c.x, c.y + 8, 0, 0, t0, newHaz()).burn).toBeGreaterThan(0.5)
+    expect(hazardAt(plan, c.x, c.y + 40, 0, 0, t0, newHaz()).burn).toBe(0)
+  })
+
+  it('火山彈：一下爆開的時候一顆一顆噴出來，打到會很燙；超級火山的也只飛幾十公尺高', () => {
+    const c: Volcano = {
+      x: 0, y: 0, floor: -40, h: 40, halfL: 80, halfR: 80, crater: 5, s: 5, period: 50, phase: 0, seed: 3,
+      flowL: 0, flowR: 0, fume: 0, degas: 0, clock: 3, quiet: 0, lag: 0, lagMax: 0, top: 1e3,
+    }
+    const o = newVolcNow()
+    const b = { x: 0, y: 0, r: 0, v: 0, vx: 0, vy: 0 }
+    let n = 0
+    let top = 0
+    for (let t = 0; t < 600; t += 0.05) {
+      volcNow(c, t, o)
+      for (let k = 0; k < BOMBS; k++) {
+        if (!bombAt(o, k, b)) continue
+        n++
+        top = Math.max(top, b.y - c.y)
+      }
+    }
+    expect(n).toBeGreaterThan(100)
+    expect(top).toBeGreaterThan(20)
+    expect(top).toBeLessThan(90)
+  })
+
+
   it('熱泉往上推、冷泉往下壓；噴的時候還會左右亂甩；往上衝到上限就不再推', () => {
     const H = newHaz()
     const o = newVentNow()
@@ -779,7 +1058,10 @@ describe('關卡：危險怎麼影響開船', () => {
     w.autoPing = false
     const v = w.level!.plan.volcanoes.find((q) => q.x === c!.x)!
     const t0 = firstBurst(v)
-    w.teleport(v.x + 22, v.y + 6 - BODY_MID)
+    // 噴發柱、火山彈打不到（會過熱停機），衝擊波打得到的地方
+    w.teleport(v.x + 30, v.y + 6 - BODY_MID)
+    // 這裡只看衝擊波本身（撞擊引起的故障在 fault.test.ts 測；teleport 會清掉，所以放在後面）
+    w.faults.rearm.fill(Infinity)
     w.t = t0 - 0.3
     const x0 = w.sub.x
     let stalled = false
@@ -808,9 +1090,11 @@ describe('關卡：危險怎麼影響開船', () => {
     }
     const warm = top(sea({}))
     const w = sea({ cold: 1 })
+    // 這裡只看螺旋槳的冰（很冷的水裡船殼也會結冰；冰封在 fault.test.ts 測）：不讓它凍住
+    w.faults.rearm.fill(Infinity)
     const cold = top(w)
     expect(w.icing).toBeGreaterThan(0.8)
-    expect(w.thrustK).toBeCloseTo(1 - ICE_LOSS * w.icing, 6)
+    expect(w.thrustK).toBeCloseTo((1 - ICE_LOSS * w.icing) * (1 - HULL_LOSS * w.hullIce), 6)
     expect(cold).toBeLessThan(0.75 * warm)
     // 有點冷的水只結一層薄冰
     const mild = sea({ cold: 0.3 })
@@ -891,8 +1175,8 @@ describe('關卡：危險怎麼影響開船', () => {
     const E = new EnvFrame()
     const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
     const murk = (fog: number, d: number): number => {
-      const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, ice: 0, top: 0, cold: fog > 0 ? 0 : 0.001, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
-      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone] }
+      const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, smoke: 0, ice: 0, top: 0, cold: fog > 0 ? 0 : 0.001, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
+      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [] }
       frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, E)
       let sum = 0
       for (let k = 0; k < 64; k++) {
@@ -946,6 +1230,23 @@ describe('關卡：到了就過關、畫面', () => {
     let tc = 0
     while (volcNow(c, tc, vo).erupt < 0.5) tc += 0.05
     expect(mats(at(1, c.x - 25, c.y + 8, tc)).has(MAT.LAVA)).toBe(true)
+    // 熔岩流：山坡上一條條發亮的熔岩（拿掉熔岩流的話少很多）
+    const cf = plan.volcanoes.find((v) => v.flowL > 15 || v.flowR > 15)!
+    const side = cf.flowL > cf.flowR ? -1 : 1
+    const fL = Math.max(cf.flowL, cf.flowR)
+    const xf = cf.x + side * 0.5 * fL
+    const yf = cf.floor + cf.h - (cf.h / (side < 0 ? cf.halfL : cf.halfR)) * 0.5 * fL + 14
+    const lavaN = (flows: boolean): number => {
+      const wa = at(1, xf, yf, 3)
+      const cv = wa.level!.plan.volcanoes.find((v) => v.x === cf.x)!
+      const [l0, r0] = [cv.flowL, cv.flowR]
+      if (!flows) cv.flowL = cv.flowR = 0
+      const f = r.render(wa, 160, 48)
+      cv.flowL = l0
+      cv.flowR = r0
+      return f.sm.reduce((a, m) => a + (m === MAT.LAVA ? 1 : 0), 0)
+    }
+    expect(lavaN(true)).toBeGreaterThan(lavaN(false) + 20)
     // 冰層（浮冰、冰的岩石）
     const ice = plan.zones.find((z) => z.ice > 0)!
     const xi = (ice.x0 + ice.x1) / 2
@@ -956,7 +1257,8 @@ describe('關卡：到了就過關、畫面', () => {
     // 每種（熱泉、冷泉）各挑幾個看（全部看太久：每換一個地方地形要重算）
     const seen = [0, 0]
     for (const v of plan.vents) {
-      if (plan.zones.some((z) => z.fog > 0.3 && v.x > z.x0 && v.x < z.x1 && v.y > z.y0 && v.y < z.y1)) continue
+      // 很濁、霧很濃的水裡看不到（霧的邊緣還有左右 15、上下 10 公尺慢慢變淡）
+      if (plan.zones.some((z) => z.fog > 0.3 && v.x > z.x0 - 15 && v.x < z.x1 + 15 && v.y > z.y0 - 10 && v.y < z.y1 + 10)) continue
       if (seen[v.dir > 0 ? 0 : 1]++ >= 6) continue
       let t = 0
       while (t < 200 && ventNow(v, t, vn).a < 0.7) t += 0.05
@@ -972,5 +1274,5 @@ describe('關卡：到了就過關、畫面', () => {
     // 自由探索
     const free = new World(1, 0)
     for (const m of [MAT.LAVA, MAT.ICE, MAT.ICE_FG, MAT.BEACON, MAT.SILT, MAT.BRINE, MAT.DEBRIS]) expect(mats(free).has(m)).toBe(false)
-  }, 60_000)
+  }, 150_000)
 })

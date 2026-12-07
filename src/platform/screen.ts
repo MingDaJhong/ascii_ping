@@ -75,6 +75,7 @@ const PALETTE: Record<keyof typeof MAT, RGB> = {
   BEACON: [255, 96, 214],
   BRINE: [215, 245, 255],
   DEBRIS: [120, 104, 80],
+  SNAG: [205, 120, 255],
 }
 
 /** 光暈：比 threshold 亮的部分才發光；模糊的半徑以格為單位（格子是 1 : 2，直的半徑一半，看起來才是圓的） */

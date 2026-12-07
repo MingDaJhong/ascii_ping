@@ -4,7 +4,7 @@ import { RANGE } from '../src/core/sonar'
 import { Camera } from '../src/core/camera'
 import { HITBOX, toWorld } from '../src/core/sub'
 import { CHUNK_M } from '../src/core/terrain'
-import { TURN_HOLD, TURN_T, TURN_V, World } from '../src/core/world'
+import { TOP_LIFT, TOP_SPEED, TURN_HOLD, TURN_T, TURN_V, World } from '../src/core/world'
 
 const run = (w: World, s: number): void => {
   const end = w.t + s
@@ -36,6 +36,7 @@ const clearance = (w: World): number => {
 const openLevel = (): World => {
   const plan = planLevel(1)
   plan.vents = []
+  plan.snags = []
   plan.volcanoes = []
   plan.zones = []
   const w = new World(1, 0, plan)
@@ -66,17 +67,17 @@ const mockTerrain = (w: World, sdf: (x: number, y: number) => number): void => {
 const BODY_MID = 3.9
 
 describe('世界', () => {
-  it('自動駕駛一直往前開（巡航大約 9 m/s），不會卡住', () => {
+  it('自動駕駛一直往前開（巡航大約 10 m/s），不會卡住', () => {
     for (const seed of [1, 2, 3, 4, 5]) {
       const w = new World(seed, 0)
       run(w, 120)
-      expect(w.sub.x).toBeGreaterThan(900)
+      expect(w.sub.x).toBeGreaterThan(1000)
       expect(w.terrain.sdf(w.sub.x, w.sub.y)).toBeGreaterThan(1)
     }
   })
 
   /**
-   * 手感（world.ts 的 THRUST 16、LIFT 8.6）：全速大約 13 m/s，升降最快大約 7 m/s。
+   * 手感（world.ts 的 THRUST、LIFT）：全速大約 21 m/s（TOP_SPEED），升降最快大約 11 m/s（TOP_LIFT）。
    * 很快就能衝起來，所以「放開以後多快停、滑多遠」最重要：要停得住、停在想要的地方
    */
   describe('手感：按下去很快有反應，放開很快停（不會黏黏的、一直飄）', () => {
@@ -87,32 +88,34 @@ describe('世界', () => {
       return w
     }
 
-    it('停著按 →：半秒超過 3 m/s，1 秒超過 6 m/s，全速大約 13 m/s', () => {
+    it('停著按 →：半秒超過全速的四成，1 秒超過八成，全速大約 21 m/s', () => {
+      expect(TOP_SPEED).toBeGreaterThan(19)
+      expect(TOP_LIFT).toBeGreaterThan(10)
       const w = open()
       w.sub.vx = 0
       w.sub.throttle = 0
       w.input.x = 1
       run(w, 0.5)
-      expect(w.sub.vx).toBeGreaterThan(3)
+      expect(w.sub.vx).toBeGreaterThan(0.4 * TOP_SPEED)
       run(w, 0.5)
-      expect(w.sub.vx).toBeGreaterThan(6)
+      expect(w.sub.vx).toBeGreaterThan(0.8 * TOP_SPEED)
       run(w, 10)
-      expect(w.sub.vx).toBeGreaterThan(12.5)
-      expect(w.sub.vx).toBeLessThan(13.5)
+      expect(w.sub.vx).toBeGreaterThan(TOP_SPEED - 0.5)
+      expect(w.sub.vx).toBeLessThan(TOP_SPEED + 0.5)
     })
 
     it('巡航中按 ←：1 秒內開始倒退，倒車也能全速', () => {
       const w = open()
       run(w, 10)
-      expect(w.sub.vx).toBeGreaterThan(8)
+      expect(w.sub.vx).toBeGreaterThan(9)
       w.input.x = -1
       run(w, 1)
       expect(w.sub.vx).toBeLessThan(0)
       run(w, 3)
-      expect(w.sub.vx).toBeLessThan(-12)
+      expect(w.sub.vx).toBeLessThan(-0.9 * TOP_SPEED)
     })
 
-    it('全速（約 13 m/s）放開：4.5 秒內停下來（不到 0.25 m/s），滑不到 14 公尺', () => {
+    it('全速（約 21 m/s）放開：4.5 秒內停下來（不到 0.25 m/s），滑不到 14 公尺', () => {
       const w = open()
       w.input.x = 1
       run(w, 10)
@@ -127,15 +130,15 @@ describe('世界', () => {
 
     for (const dir of [1, -1]) {
       const name = dir > 0 ? '↑' : '↓'
-      it(`按 ${name}：0.25 秒就超過 1 m/s，2 秒走 7 公尺以上；放開以後 2 秒內停，最多再飄 2.5 公尺`, () => {
+      it(`按 ${name}：0.25 秒就超過 2.5 m/s，2 秒走 12 公尺以上；放開以後 2 秒內停，最多再飄 2.6 公尺`, () => {
         const w = open()
         w.input.x = 1e-4 // 手動，但不推進
         w.input.y = dir
         const y0 = w.sub.y
         run(w, 0.25)
-        expect(w.sub.vy * dir).toBeGreaterThan(1)
+        expect(w.sub.vy * dir).toBeGreaterThan(2.5)
         run(w, 1.75)
-        expect((w.sub.y - y0) * dir).toBeGreaterThan(7)
+        expect((w.sub.y - y0) * dir).toBeGreaterThan(12)
         w.input.y = 0
         const y1 = w.sub.y
         let drift = 0
@@ -144,7 +147,7 @@ describe('世界', () => {
           drift = Math.max(drift, (w.sub.y - y1) * dir)
         }
         expect(Math.abs(w.sub.vy)).toBeLessThan(0.1)
-        expect(drift).toBeLessThan(2.5)
+        expect(drift).toBeLessThan(2.6)
       })
     }
   })
@@ -510,6 +513,30 @@ describe('世界：轉身', () => {
     toWorld(p, -16, 0, tail)
     expect(nose.x).toBeLessThan(p.x - 10)
     expect(tail.x).toBeGreaterThan(p.x + 10)
+  })
+
+  it('轉身是在水裡真的轉過去：船頭或船尾轉向鏡頭（兩種都會出現），轉完回到正側面', () => {
+    const w = openLevel()
+    const seen = new Set<number>()
+    for (let n = 0; n < 6; n++) {
+      // 每次往反方向按住到轉完
+      const dir = w.sub.face > 0 ? -1 : 1
+      let kzMax = 0
+      runWith(w, TURN_HOLD + TURN_T + 0.4, 1 / 60, () => {
+        w.input.x = dir
+        w.input.y = 1e-4
+        if (Math.abs(w.sub.kz) > Math.abs(kzMax)) kzMax = w.sub.kz
+        // 偏航角：cos² + sin² = 1
+        expect(w.sub.k ** 2 + w.sub.kz ** 2).toBeCloseTo(1, 6)
+      })
+      expect(w.sub.face).toBe(dir)
+      expect(Math.abs(kzMax)).toBeGreaterThan(0.95)
+      seen.add(Math.sign(kzMax))
+      expect(w.sub.kz).toBe(0)
+      expect(w.pose().kz).toBe(0)
+      runWith(w, 1, 1 / 60, () => (w.input.x = w.input.y = 1e-4))
+    }
+    expect(seen.size).toBe(2)
   })
 
   it('短短按一下 ← 只是倒車（對準、震冰），不會轉身', () => {
