@@ -7,9 +7,10 @@
  * - 回波：波前掃過岩壁表面的那一刻，把「什麼時候、多強」寫進地形的回波記憶（terrain.ts 的 echoT、echoA），
  *   畫面每一格再照經過的時間算亮度（echoDecay：先亮一下，再慢慢褪掉）。所以畫面上看到的是聲納「記得」的樣子，
  *   潛水艇開走了，回波還留在原地慢慢變暗，跟真的聲納螢幕一樣
- * - 回波多亮：正對著聲納的岩壁比斜的亮（法向量），越遠越暗
+ * - 回波多亮：正對著聲納的岩壁比斜的亮（法向量），越遠越暗；礦石（關卡的礦脈區）吸收聲波：
+ *   回波只有一半（ORE_ECHO），而且消散得非常快（ORE_FADE：閃一下就沒了）
  */
-import { CHUNK, CHUNK_M, ROWS, SKIN, STRIDE, TEX, Y0, type Terrain } from './terrain'
+import { CHUNK, CHUNK_M, ROWS, SKIN, STRIDE, TEX, TMAT, Y0, type Terrain } from './terrain'
 
 /**
  * 波前的速度（公尺／秒，畫面上看得到的速度）。潛水艇全速大約 13 m/s：波前太慢的話，
@@ -29,10 +30,20 @@ export const ECHO_KEEP = 20
 export const ECHO_PINGS = 16
 /** 越遠越暗：回波強度乘 exp(-r / ATTEN) */
 export const ATTEN = 230
+/** 礦石吸收聲波：回波是一般岩石的幾倍。GPU 版（platform/gpu/）用同一個 */
+export const ORE_ECHO = 0.5
+/**
+ * 礦石的回波消散得快幾倍：褪色的時間乘這個（echoDecay(age × ORE_FADE)）。一般的岩壁先閃 0.2 秒、1～2 秒褪掉、
+ * 殘影留 5 秒左右；礦石只閃一下，半秒多就幾乎看不到，一秒就沒了：波前掃過的那一瞬間看得到，之後馬上忘掉，
+ * 不能靠聲納記住岩壁在哪裡。光是強度減半看不出來（畫面把亮度換成字的時候取 0.55 次方，一半只暗兩成左右）
+ */
+export const ORE_FADE = 8
 
 export class Ping {
   /** 每個方向最先碰到岩石的距離（Infinity = 沒碰到） */
   readonly hit = new Float32Array(BINS)
+  /** 每個方向最先碰到的是不是礦石（1 = 是：小聲納螢幕上的回波很快就消失） */
+  readonly ore = new Uint8Array(BINS)
   /** 回波已經寫到多遠（每一格寫這一格波前新掃過的那一圈） */
   lastR = 0
 
@@ -83,7 +94,12 @@ export function binOf(dx: number, dy: number): number {
 export function cast(p: Ping, terrain: Terrain): void {
   for (let b = 0; b < BINS; b++) {
     const a = ((b + 0.5) / BINS) * Math.PI * 2
-    p.hit[b] = terrain.march(p.ox, p.oy, Math.cos(a), Math.sin(a), RANGE + 5)
+    const c = Math.cos(a)
+    const s = Math.sin(a)
+    const r = terrain.march(p.ox, p.oy, c, s, RANGE + 5)
+    p.hit[b] = r
+    // 碰到的那一點再往岩石裡 0.3 公尺（剛好在表面上的那一格可能還算水）
+    p.ore[b] = r < RANGE + 5 && terrain.matAt(p.ox + c * (r + 0.3), p.oy + s * (r + 0.3)) === TMAT.ORE ? 1 : 0
   }
 }
 
@@ -164,7 +180,8 @@ const noteNear = new Float32Array(NOTE_N + 2)
 
 /**
  * 聲音用的回波：這個 ping 會在什麼時候、多大聲地「聽到」岩壁（最多 max 個，照時間排）。
- * 每個方向碰到岩石的距離分成 4 公尺一格，數每一格有幾個方向：一大片正對著的岩壁 = 很多方向差不多遠 = 很大聲。
+ * 每個方向碰到岩石的距離分成 4 公尺一格，數每一格有幾個方向：一大片正對著的岩壁 = 很多方向差不多遠 = 很大聲
+ * （礦石的方向只算半個）。
  * 只挑比兩邊都多的那幾格（一面牆響一聲，不要同一面牆響好幾聲）。
  * 時間是波前掃到那面牆最近的地方的時間，跟畫面上岩壁亮起來同時（不是真的聲音來回的時間，那樣會對不上畫面）。
  * 每個 ping 只算一次，可以配置記憶體
@@ -178,7 +195,7 @@ export function echoNotes(p: Ping, max = 4): EchoNote[] {
     const r = p.hit[b]
     if (!(r < RANGE)) continue
     const k = 1 + Math.floor(r / NOTE_BIN)
-    c[k]++
+    c[k] += p.ore[b] === 1 ? ORE_ECHO : 1 // 礦石的回波只有一半：聽起來也比較小聲
     if (r < near[k]) near[k] = r
   }
   const out: EchoNote[] = []
@@ -240,11 +257,13 @@ export function updateEcho(terrain: Terrain, p: Ping, t: number): void {
         const r = Math.sqrt(dx * dx + dy2)
         if (r > p.hit[binOf(dx, dy)] + SKIN) continue // 聲影
         // 正對著聲納的岩壁比較亮：法向量（往外）跟「往聲納的方向」的夾角
+        const ore = ch.mat[o] === TMAT.ORE
         const face = -(ch.nx[o] * dx + ch.ny[o] * dy) / (r || 1)
-        const A = (0.3 + 0.7 * Math.max(0, face)) * Math.exp(-r / ATTEN)
+        const A = (0.3 + 0.7 * Math.max(0, face)) * Math.exp(-r / ATTEN) * (ore ? ORE_ECHO : 1)
         const e = b * CHUNK + a
         const tHit = p.t0 + r / SPEED
-        const cur = ch.echoA[e] * echoDecay(t - ch.echoT[e])
+        // 舊的回波現在剩多亮（礦石褪得快：畫面也是照 ORE_FADE 倍的時間褪）
+        const cur = ch.echoA[e] * echoDecay((t - ch.echoT[e]) * (ore ? ORE_FADE : 1))
         if (A >= cur) {
           ch.echoA[e] = A
           ch.echoT[e] = tHit

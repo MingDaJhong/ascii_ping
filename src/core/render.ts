@@ -27,7 +27,7 @@ import { GOAL_R } from './level/plan'
 import { type Field, makeField, OBJ, resolve, SX, SY } from './field'
 import { clamp, hashInt, smoothstep, vnoise2 } from './noise'
 import { eachSnow, SNOW_LAYERS } from './ocean'
-import { blipDecay, echoDecayFast, RANGE, RING_TAIL, ringAmp, ringProfile, SPEED, type Ping } from './sonar'
+import { blipDecay, echoDecayFast, ORE_FADE, RANGE, RING_TAIL, ringAmp, ringProfile, SPEED, type Ping } from './sonar'
 import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, TMAT, Y0 } from './terrain'
 import {
@@ -81,6 +81,12 @@ const PROF_MAX = 4096
 export const SKIN_FADE = 2.2
 /** 光照進冰多深（公尺）：冰是半透明的，照到的一片比岩石厚、亮 */
 export const ICE_DEPTH = 7
+/**
+ * 礦石上反光的金屬顆粒：每個地形格（25 公分）擲一次雜湊（0～255），比這個小的是顆粒（大約 2%），朝著燈才反光。
+ * 跟著地形格走，不是跟著取樣點：密度、畫質換了，顆粒還在岩壁的同一個地方（取樣點大的話只取到其中幾顆）。
+ * 不能太多：一個字的顏色照最亮的取樣點（一個字 8 個取樣點），9% 的話一半的字都變金色
+ */
+export const ORE_GLINT = 6
 /** 畫面四周暗多少（關卡；像從舷窗看出去） */
 export const VIGNETTE = 0.3
 
@@ -432,18 +438,24 @@ export class Renderer {
             let age = 1e9
             let face = 0.6 // 地形塊還沒算好、沒有法向量的時候
             let ice = false
+            let ore = false
+            let glint = false
             lava.g = lava.l = 0
             if (ch) {
               const a = Math.min(CHUNK - 1, Math.floor((x - kk * CHUNK_M) / TEX))
               const b = Math.max(0, Math.min(ROWS - 1, Math.floor((y - Y0) / TEX)))
               const e = b * CHUNK + a
               const o = b * STRIDE + a
-              ice = ch.mat[o] === TMAT.ICE
+              const tm = ch.mat[o]
+              ice = tm === TMAT.ICE
+              ore = tm === TMAT.ORE
+              if (ore) glint = hashInt(a + kk * CHUNK, b, 31) >>> 24 < ORE_GLINT
               // 火山口的熔岩、被照紅的岩壁（只在表面：跟回波一樣 SKIN_FADE 以內）
               if (E.nVolc > 0 && ds > -SKIN_FADE) lavaAt(E, x, y, ds, ch.nx[o], ch.ny[o], lava)
               const A = ch.echoA[e]
               if (A > 0) {
-                age = t - ch.echoT[e]
+                // 礦石的回波消散得非常快：照 ORE_FADE 倍的時間褪（剛打到那一下的亮綠色也短很多）
+                age = (t - ch.echoT[e]) * (ore ? ORE_FADE : 1)
                 // 顆粒：每個地形格（25 公分）一個亂數，像聲納影像的斑點
                 // 越往岩石裡越暗（表面最亮，SKIN_FADE 公尺深就沒了）
                 if (age >= 0) {
@@ -472,7 +484,12 @@ export class Renderer {
                 if (layer) lit *= 1.18
               } else {
                 lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * (0.5 + 0.65 * tex) * Math.exp(ds / BEAM_DEPTH)
-                if (layer) lit *= 1.12
+                // 礦石：暗一點的金屬色（沒有岩層）；金屬顆粒朝著燈的那一面特別亮，燈掃過去的時候一閃一閃
+                if (ore) {
+                  glint = glint && face > 0.4
+                  lit *= glint ? 0.9 + 1.4 * face * face : 0.8
+                }
+                else if (layer) lit *= 1.12
               }
             }
             sv[k] = ev + lit + lava.g + lava.l
@@ -480,7 +497,11 @@ export class Renderer {
             // 熔岩、被熔岩照紅的比較亮的話用熔岩的顏色
             if (lava.g > 0.05 && lava.g >= lava.l && lava.g > ev && lava.g > lit) sm[k] = MAT.LAVA
             else if (lava.l > 0.04 && lava.l > ev && lava.l > lit) sm[k] = MAT.LAVA_LIT
-            else sm[k] = lit * 2 >= ev ? (ice ? MAT.ICE : layer ? MAT.ROCK_LAYER : MAT.ROCK) : age < 0.35 ? MAT.ECHO_HOT : MAT.ECHO
+            else {
+              sm[k] = lit * 2 >= ev
+                ? ice ? MAT.ICE : ore ? (glint ? MAT.ORE_GLINT : MAT.ORE) : layer ? MAT.ROCK_LAYER : MAT.ROCK
+                : age < 0.35 ? MAT.ECHO_HOT : MAT.ECHO
+            }
             so[k] = OBJ.ROCK
           }
         }

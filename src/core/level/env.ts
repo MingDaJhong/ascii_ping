@@ -540,6 +540,11 @@ export function zoneW(z: { x0: number; x1: number; y0: number; y1: number }, x: 
 export interface Haz {
   /** 火山打到多猛（噴發柱正面、衝擊波、火山彈；0 = 沒有）：World 照這個決定會不會故障（翻覆、當機、舵卡死） */
   hit: number
+  /**
+   * 熱泉、冷泉、噴發柱推在船身的哪一頭（力矩，公尺／秒² × 離中間多遠的比例；正的 = 右邊那一頭被往上推）：
+   * 只噴到船頭（或船尾）的時候那一頭翹起來（World 的傾斜）；整艘一起被推的話左右抵消，不會斜
+   */
+  tq: number
   ax: number
   ay: number
   ux: number
@@ -554,7 +559,7 @@ export interface Haz {
   bomb: number
 }
 
-export const newHaz = (): Haz => ({ hit: 0, ax: 0, ay: 0, ux: 0, uy: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0 })
+export const newHaz = (): Haz => ({ hit: 0, tq: 0, ax: 0, ay: 0, ux: 0, uy: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0 })
 
 const vTmp = newVentNow()
 const cTmp = newVolcNow()
@@ -577,8 +582,9 @@ const turbN = (t: number, seed: number): number => vnoise1(t * 3.1, seed)
  * 但不會快到穿牆。衝擊波很短（零點幾秒），一下把潛水艇推開幾公尺
  */
 export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy: number, t: number, o: Haz, volcOnly = false): Haz {
-  o.ax = o.ay = o.ux = o.uy = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = 0
+  o.ax = o.ay = o.ux = o.uy = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = o.tq = 0
   let vb = 0
+  let vtq = 0
   let vay = 0
   let vax = 0
   for (const v of volcOnly ? NO_VENTS : plan.vents) {
@@ -593,17 +599,24 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
     }
     if (s.a <= 0) continue
     let k = 0
+    // 力矩：每一點被推多少 × 離船身中間多遠（船頭、船尾 ±14 公尺是 ±1）
+    let kt = 0
     for (const [u, w] of PTS) {
       const h = (y + w - v.y) * v.dir
       if (h < 0 || h > v.h) continue
       const wd = (2.5 + 0.3 * h) * (v.w / 1.6)
       const dx = Math.abs(x + u - v.x)
-      if (dx < wd) k += PT_W * (1 - dx / wd) * Math.sqrt(1 - h / v.h)
+      if (dx < wd) {
+        const c = PT_W * (1 - dx / wd) * Math.sqrt(1 - h / v.h)
+        k += c
+        kt += (c * u) / 14
+      }
     }
     k = Math.min(1, k)
     if (k <= 0) continue
     const push = v.power * s.a * k
     const vmax = ventVmax(v.h)
+    vtq += v.dir * v.power * s.a * kt
     vay += v.dir * push * Math.max(0, 1 - (vy * v.dir) / vmax)
     vax += push * 0.6 * turbN(t, v.seed)
     o.turb = Math.max(o.turb, Math.min(1, s.a * k))
@@ -615,6 +628,7 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
   // 熱泉：再怎麼噴也只熱到一半以下（火山才會過熱停機）；一串一起噴的時候推力加起來有上限
   // （再大的話被壓在天花板上，碰撞每一步推出來的追不上，會陷進岩石裡）
   o.burn += Math.min(VENT_BURN, vb)
+  o.tq += Math.max(-PUSH_MAX, Math.min(PUSH_MAX, vtq))
   o.ay += Math.max(-PUSH_MAX, Math.min(PUSH_MAX, vay))
   o.ax += Math.max(-0.4 * PUSH_MAX, Math.min(0.4 * PUSH_MAX, vax))
   for (const c of plan.volcanoes) {
@@ -623,16 +637,22 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
     const s = volcNow(c, t, cTmp)
     if (s.erupt > 0) {
       let k = 0
+      let kt = 0
       for (const [u, w] of PTS) {
         const h = y + w - c.y
         if (h < 0 || h > s.H) continue
         const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
         const dx = Math.abs(x + u - c.x)
-        if (dx < wd) k += PT_W * (1 - dx / wd) * (1 - h / s.H)
+        if (dx < wd) {
+          const q = PT_W * (1 - dx / wd) * (1 - h / s.H)
+          k += q
+          kt += (q * u) / 14
+        }
       }
       k = Math.min(1, k)
       if (k > 0) {
         const push = Math.min(PLUME_MAX, VOLC_ACC * Math.sqrt(c.s) * s.erupt * k)
+        o.tq += Math.max(-PLUME_MAX, Math.min(PLUME_MAX, VOLC_ACC * Math.sqrt(c.s) * s.erupt * kt))
         o.ay += push * Math.max(0, 1 - vy / (8 + 3 * c.s))
         o.ax += push * 0.7 * turbN(t * 1.3, c.seed)
         o.ay += push * 0.3 * turbN(t * 1.7, c.seed + 5)
@@ -755,23 +775,36 @@ export function snagPos(n: Snag, t: number, o: { x: number; y: number }): void {
 const snTmp = { x: 0, y: 0 }
 
 /**
- * 潛水艇（原點 x, y，船頭朝 k）碰到哪一團漂流網、纏絲水母：回傳最嚴重的那團的 sev（沒碰到是 0）。
+ * 潛水艇（原點 x, y，船頭朝 k）有沒有碰到這一團漂流網、纏絲水母（pad：範圍再放大幾公尺）。
  * 船身當成從船尾（螺旋槳）到船頭的一條線、粗 SNAG_HULL 公尺（大部分是被螺旋槳吸進去纏住）
  */
-export function snagTouch(plan: LevelPlan, x: number, y: number, k: number, t: number): number {
-  let sev = 0
+export function snagOn(n: Snag, x: number, y: number, k: number, t: number, pad = 0): boolean {
+  if (Math.abs(n.x - x) > 40 + pad) return false
   const sx = x - 17 * (k < 0 ? -1 : 1)
   const ex = x + 16 * (k < 0 ? -1 : 1)
-  const x0 = Math.min(sx, ex)
-  const x1 = Math.max(sx, ex)
-  for (const n of plan.snags) {
-    if (Math.abs(n.x - x) > 40 || n.sev <= sev) continue
-    snagPos(n, t, snTmp)
-    const cx = Math.max(x0, Math.min(x1, snTmp.x))
-    const d = Math.hypot(snTmp.x - cx, snTmp.y - y)
-    if (d < n.r + SNAG_HULL) sev = n.sev
+  snagPos(n, t, snTmp)
+  const cx = Math.max(Math.min(sx, ex), Math.min(Math.max(sx, ex), snTmp.x))
+  return Math.hypot(snTmp.x - cx, snTmp.y - y) < n.r + SNAG_HULL + pad
+}
+
+/**
+ * 剛甩掉的那一團漂流網要離開多遠（比碰到的範圍再多幾公尺）才會再被它纏上：
+ * 濁水的海流很強，修的時候船被沖得在網子邊上前前後後，只差一點點就算離開的話，一被沖回來又纏上
+ */
+export const SNAG_LEAVE = 8
+
+/**
+ * 潛水艇碰到哪一團漂流網、纏絲水母（plan.snags 的第幾個；碰到好幾團的話取最嚴重的，沒碰到是 -1）。
+ * skip 那一團不算（剛甩掉的那一團：還沒離開它以前不會再纏上）
+ */
+export function snagTouch(plan: LevelPlan, x: number, y: number, k: number, t: number, skip = -1): number {
+  let hit = -1
+  for (let i = 0; i < plan.snags.length; i++) {
+    const n = plan.snags[i]
+    if (i === skip || (hit >= 0 && n.sev <= plan.snags[hit].sev)) continue
+    if (snagOn(n, x, y, k, t)) hit = i
   }
-  return sev
+  return hit
 }
 
 /** 碰到漂流網的船身粗細（半徑，公尺）：比船身細一些（擦過邊邊不算；太粗的話濁水裡纏住的機會太高） */

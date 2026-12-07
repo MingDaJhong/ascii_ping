@@ -83,6 +83,18 @@ describe('聲納', () => {
     expect(echoNotes(p, 1).length).toBe(1)
   })
 
+  it('聲音的回波：礦石的牆比一般的岩石小聲（方向只算半個）', () => {
+    // 前面 40 公尺一面不大的牆（一成的方向），其他方向都沒有岩石
+    const p = new Ping(1, 0, 0, 0)
+    p.hit.fill(Infinity)
+    for (let b = 0; b < BINS * 0.1; b++) p.hit[(b - Math.floor(BINS * 0.05) + BINS) % BINS] = 40
+    const rock = echoNotes(p, 1)[0].gain
+    p.ore.fill(1)
+    const ore = echoNotes(p, 1)[0].gain
+    expect(ore).toBeLessThan(rock * 0.8)
+    expect(ore).toBeGreaterThan(0)
+  })
+
   it('四周都沒有岩石：沒有回波的聲音', () => {
     const p = new Ping(1, 0, 0, 0)
     p.hit.fill(Infinity)

@@ -2,8 +2,9 @@
  * 故障與緊急搶修（關卡用；core 不碰 DOM，按鍵由畫面那一層轉成 press()）。
  *
  * 六種故障，每種有輕微、嚴重、危急三級（sev 1～3），各有自己的修法（都只用原本就有的鍵：方向鍵、空白鍵）：
- * - 翻覆（FLIP）：火山的衝擊波、噴發柱正面打到，整艘翻過去（上下顛倒）。壓艙水反了（↑ 變往下）、推力剩一半不到。
- *   修法：← → 交替快按（左右輪流灌壓艙水，把船搖正）。不按的話進度慢慢退回去（水把船壓回去）
+ * - 翻覆（FLIP）：火山的衝擊波、噴發柱正面打到，壓艙水全衝到一頭：船頭（或船尾）整個翹起來，輕微的大約 70°、
+ *   嚴重的超過垂直、危急的整個翻過去（上下顛倒）。推力剩一半不到；超過垂直的時候壓艙水反了（↑ 變往下），沒超過的話升降很弱。
+ *   修法：← → 交替快按（前後輪流灌壓艙水，把船搖平）。不按的話進度慢慢退回去（水把船壓回去）
  * - 螺旋槳纏住（TANGLE）：混濁的水裡的漂流網、纏絲水母。推力剩五成～一成、阻力變大。
  *   修法：↑ ↓ 連按（螺旋槳一正一反地抖，把纏住的東西甩掉）。纏著還全速硬推的話會越纏越緊（變更嚴重）
  * - 船殼冰封（FREEZE）：在冰冷的鹵水、很冷的冰層裡待太久，冰結滿整艘船（World.hullIce 到 1）：推進、升降全部凍住，
@@ -12,7 +13,7 @@
  *   修法：照畫面上的順序按方向鍵（手動校正）；按錯從頭來。拖太久（JAM_WORSEN 秒）沒修好會更嚴重、順序更長
  * - 系統當機（POWER）：火山的衝擊、火山彈打到，電力系統跳掉：聲納、燈全暗，推進器時有時無。
  *   過幾秒會自己恢復（暫時的）；空白鍵抓時機重新開機可以快一點
- * - 船殼破洞（BREACH）：撞岩壁的損傷累積到滿（World.dent，不會自己消退）就破一個洞，開始進水：越來越重、往下沉，
+ * - 船殼破洞（BREACH）：撞岩壁、被火山打到的損傷累積到滿（World.dent，不會自己消退）就破一個洞，開始進水：越來越重、往下沉，
  *   水滿了整艘斷電、沉到底。修法：空白鍵抓時機（游標掃到亮的那一格的時候按，焊一片補丁）；補好以後抽水機把水抽掉，
  *   水位降下來才恢復電力。沉到底、斷電了也修得好（補丁是手動焊的，不用電）
  *
@@ -66,8 +67,15 @@ export const TANGLE_WORSEN = 5
 export const REARM = 8
 /** 同時最多幾種故障 */
 export const MAX_ACTIVE = 2
-/** 翻過去、翻回來要幾秒 */
+/** 翹起來、放回來要幾秒 */
 export const FLIP_T = 0.7
+/**
+ * 翻覆翹多高（弧度，照嚴重程度）：輕微 70°、嚴重 95°（超過垂直）、危急整個翻過去（180°，上下顛倒）。
+ * 是在畫面上的俯仰（船頭或船尾往上翹），不是轉體：船頭一直朝原來那邊
+ */
+export const FLIP_ANG = [0, 1.22, 1.66, Math.PI]
+/** 扶正的進度到滿的時候翹的角度剩幾成（每交替一次放低一點，修好才整個放平） */
+const FLIP_DOWN = 0.6
 /** 每種故障的推力剩幾成（照嚴重程度；冰封是 0） */
 const TANGLE_K = [1, 0.55, 0.3, 0.12]
 export const FLIP_K = 0.45
@@ -107,9 +115,13 @@ export class Faults {
   readonly prog = new Float64Array(NFAULT)
   readonly age = new Float64Array(NFAULT)
   readonly rearm = new Float64Array(NFAULT)
-  /** 翻到哪裡了（0 正的、1 整個翻過去；畫面、碰撞用）、往哪邊翻（1、-1：每次照雜湊） */
+  /**
+   * 翹到哪裡了（0 平的、1 翹到底；畫面用，碰撞一律照平的）、往哪邊翹（1 逆時針、-1 順時針：每次照雜湊，
+   * 朝右的時候逆時針是船頭往上）、翹到底是幾度（弧度，含方向；修好以後照這個角度放回來，不會一下子跳平）
+   */
   flipE = 0
   flipDir = 1
+  flipA = 0
   /** 扶正的時候搖一下（每交替一次往另一邊晃，慢慢回來；畫面用，弧度） */
   rock = 0
   private rockSign = 1
@@ -166,6 +178,7 @@ export class Faults {
     this.age.fill(0)
     this.rearm.fill(0)
     this.flipE = 0
+    this.flipA = 0
     this.rock = 0
     this.jamY = 0
     this.seqN = this.seqK = 0
@@ -190,7 +203,10 @@ export class Faults {
     this.age[k] = 0
     this.total++
     this.seen[k]++
-    if (k === FAULT.FLIP) this.flipDir = this.rnd() < 0.5 ? 1 : -1
+    if (k === FAULT.FLIP) {
+      this.flipDir = this.rnd() < 0.5 ? 1 : -1
+      this.flipA = FLIP_ANG[sev] * this.flipDir
+    }
     if (k === FAULT.JAM) this.jam(sev)
     if (k === FAULT.POWER) this.powerLeft = POWER_T[sev]
     if (k === FAULT.BREACH) {
@@ -248,6 +264,16 @@ export class Faults {
   get qteW(): number {
     const k = this.qteFor
     return k < 0 ? 0 : QTE_W[this.sev[k]]
+  }
+
+  /** 翻覆：下一下要按哪一邊才算（-1 ←、1 →；交替，同一邊連按不算；還沒按過是 0：哪一邊都可以）。按鍵提示用 */
+  get wantLR(): number {
+    return -this.lastLR
+  }
+
+  /** 纏住：下一下按哪一個最快（1 ↑、-1 ↓；交替算一下、同一個連按只算半下；還沒按過是 0）。按鍵提示用 */
+  get wantUD(): number {
+    return -this.lastUD
   }
 
   /** 游標現在在不在亮的那一格裡（RouteBot、測試用） */
@@ -348,13 +374,19 @@ export class Faults {
    */
   step(dt: number, t: number, throttle: number): void {
     for (let k = 0; k < NFAULT; k++) if (this.sev[k] > 0) this.age[k] += dt
-    // 翻過去、翻回來（扶正的時候每按一下搖一下：rock；修好才整個翻回來）
+    // 翹起來、放回來（扶正的時候每按一下搖一下：rock，翹的角度放低一點；修好才整個放平）
     const fl = this.sev[FAULT.FLIP] > 0
     const want = fl ? 1 : 0
     const r = dt / FLIP_T
     this.flipE = this.flipE < want ? Math.min(want, this.flipE + r) : Math.max(want, this.flipE - r)
     this.rock *= Math.exp(-dt * 4)
+    // 搖完了就是 0（一直剩一點點的話翻過去的時候永遠不是剛好 180°，查不到翻過去的表）
+    if (Math.abs(this.rock) < 1e-3) this.rock = 0
     if (fl && this.flipE > 0.8) this.prog[FAULT.FLIP] = Math.max(0, this.prog[FAULT.FLIP] - DECAY * dt)
+    if (fl) {
+      const a = FLIP_ANG[this.sev[FAULT.FLIP]] * this.flipDir * (1 - FLIP_DOWN * this.prog[FAULT.FLIP])
+      this.flipA += (a - this.flipA) * Math.min(1, dt * 6)
+    }
     if (this.sev[FAULT.TANGLE] > 0) {
       this.prog[FAULT.TANGLE] = Math.max(0, this.prog[FAULT.TANGLE] - DECAY * 0.5 * dt)
       this.strain = Math.abs(throttle) > 0.75 ? this.strain + dt : Math.max(0, this.strain - dt * 0.5)

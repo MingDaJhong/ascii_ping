@@ -57,8 +57,10 @@ export const MAT = {
   BRINE: 36, // 冷泉往下流的冷鹵水（白白冷冷的）
   DEBRIS: 37, // 混濁的水裡飄過去的一團團泥沙、碎屑（暗的土色）；漂流網、纏在螺旋槳上的東西
   SNAG: 38, // 纏絲水母（外星的生物，自己微微發著紫光）
+  ORE: 39, // 被探照燈照到的礦石（礦脈區：暗暗的金屬色）
+  ORE_GLINT: 40, // 礦石上一點一點反光的金屬顆粒
 } as const
-export const MAT_COUNT = 39
+export const MAT_COUNT = 41
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */

@@ -20,8 +20,8 @@ import { EDGE_REL, EDGE_T, OBJ, SX, SY } from '../../core/field'
 import { MAT } from '../../core/grid'
 import { TILE } from '../../core/ocean'
 import { BAYER, CONTRAST, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
-import { BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, HAZE, ICE_DEPTH, ROCK_LIT, SKIN_FADE, VIGNETTE } from '../../core/render'
-import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
+import { BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, HAZE, ICE_DEPTH, ORE_GLINT, ROCK_LIT, SKIN_FADE, VIGNETTE } from '../../core/render'
+import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, ORE_ECHO, ORE_FADE, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
 import {
   BLADE_C, BLADE_S, BLADES, BLUR_D, BOW0, BOW_P, BU0, BU1, BV0, BV1, DECK_H, DECK_U0, DECK_U1, DECK_W, DOME_U0, FAIR_LE, FAIR_S, FAIR_SWL, FAIR_SWT, FAIR_TE,
   FLAT, HATCH_H, HATCH_R, HATCH_U, HN as HN_, HUB_A, HUB_B, HUB_R0, HUB_R1, HUB_U, HULL_R, HX, HY, HZ0, LAMP_U, LAMP_V, LN, LX, LY, LZ, NAV_U, NAV_V,
@@ -87,6 +87,9 @@ const float TILE = ${f(TILE)};
 const int NP = ${NP};
 const int NSLOT = ${NSLOT};
 const float ICE_DEPTH = ${f(ICE_DEPTH)};
+const float ORE_ECHO = ${f(ORE_ECHO)};
+const float ORE_FADE = ${f(ORE_FADE)};
+const uint ORE_GLINT = ${ORE_GLINT}u;
 const float VIGNETTE = ${f(VIGNETTE)};
 const int NVENT = ${NVENT};
 const int NVOLC = ${NVOLC};
@@ -703,6 +706,9 @@ void main() {
   vec4 T = terrAt(kr, a, b);
   // 岩壁表面（SKIN 以內）才記回波
   if (T.r > 0.35 || T.r < -SKIN) return;
+  // 礦石：回波只有一半、消散得非常快（照 ORE_FADE 倍的時間褪：誰比較亮、輸出的「過了幾秒」都照這個算）
+  bool ore = T.a > 1.5;
+  float fade = ore ? ORE_FADE : 1.0;
   float xr = (float(g) + 0.5) * TEX - u_xoff;
   float y = Y0 + (float(b) + 0.5) * TEX;
   float A = 0.0;
@@ -716,8 +722,8 @@ void main() {
     if (r > min(RANGE, P.z * SPEED)) continue; // 波前還沒掃到
     if (r > hitOf(k, dx, dy) + SKIN) continue; // 聲影
     float face = -(T.g * dx + T.b * dy) / (r > 0.0 ? r : 1.0);
-    float An = (0.3 + 0.7 * max(0.0, face)) * exp(-r / ATTEN);
-    float an = P.z - r / SPEED; // 打到以後過了幾秒
+    float An = (0.3 + 0.7 * max(0.0, face)) * exp(-r / ATTEN) * (ore ? ORE_ECHO : 1.0); // 礦石的回波只有一半
+    float an = (P.z - r / SPEED) * fade; // 打到以後過了幾秒（礦石乘 ORE_FADE）
     // 跟 updateEcho 一樣：新的比舊的現在剩下的亮才換掉（兩個 ping 誰先掃到這裡，就照誰先寫）
     if (A <= 0.0) {
       A = An;
@@ -796,8 +802,8 @@ const SUB = `
 uniform vec2 u_sub;      // 位置（離畫面左邊幾公尺、y）
 uniform vec2 u_subCS;    // 俯仰角的 cos、sin
 uniform vec2 u_subK;     // 偏航角的 cos（k：1 朝右、-1 朝左）、sin（kz：船頭往鏡頭多少）
-uniform vec2 u_flipCS;   // 翻覆翻了多少的 cos、sin（打光轉回世界的方向）
-uniform bool u_flipped;  // 有沒有翻（SubPose.flip ≠ 0：翻到一半的時候不查表）
+uniform vec2 u_flipCS;   // 打光轉回來多少的 cos、sin（SubPose.flip：船身翹起來的時候打光照世界的方向）
+uniform bool u_flipped;  // 打光有沒有轉（SubPose.flip ≠ 0：翹起來的時候不查表，整個翻過去的時候查翻過去的表）
 uniform bool u_flipFull; // 整個翻過去了（查翻過去的表）
 uniform float u_subIce;  // 船殼的冰（0～1）
 uniform float u_subSnag; // 纏在螺旋槳上的東西（0～1）
@@ -1419,7 +1425,7 @@ bool sub3(float X, float V, float mps, out float val, out int m) {
   return true;
 }
 
-/** 船身本身（SubSprite.shadeBody）：沒在轉身、翻覆的時候查表，會閃的、螺旋槳、轉身、翻覆的時候現算 */
+/** 船身本身（SubSprite.shadeBody）：沒在轉身、翹起來的時候查表，會閃的、螺旋槳、轉身、翹起來的時候現算 */
 bool subBody(float X, float V, float mps, out float val, out int m) {
   val = 0.0;
   m = 0;
@@ -1551,6 +1557,8 @@ void main() {
     float age = 1e9;
     float face = 0.6;
     bool ice = false;
+    bool ore = false;
+    bool glint = false;
     vec2 lav = vec2(0.0);
     if (slotOf(kr) >= 0) {
       ivec2 e = ivec2(g - u_e0.x, b - u_e0.y);
@@ -1567,7 +1575,9 @@ void main() {
       bool hot = u_nVolc > 0 && ds > -SKIN_FADE;
       if (rq > 0.004 || hot) {
         vec4 T = terrAt(kr, a, b);
-        ice = T.a > 0.5;
+        ice = T.a > 0.5 && T.a < 1.5;
+        ore = T.a > 1.5;
+        if (ore) glint = (hashU(u_gBase + g, b, 31) >> 24u) < ORE_GLINT;
         if (hot) lav = lavaAt(x, y, ds, T.g, T.b);
         if (rq > 0.004) {
           float ex = x - u_lampP.x;
@@ -1596,13 +1606,17 @@ void main() {
         if (layer) lit *= 1.18;
       } else {
         lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * (0.5 + 0.65 * tex) * exp(ds / BEAM_DEPTH);
-        if (layer) lit *= 1.12;
+        if (ore) {
+          glint = glint && face > 0.4;
+          lit *= glint ? 0.9 + 1.4 * face * face : 0.8;
+        }
+        else if (layer) lit *= 1.12;
       }
     }
     v = ev + lit + lav.x + lav.y;
     if (lav.x > 0.05 && lav.x >= lav.y && lav.x > ev && lav.x > lit) m = M_LAVA;
     else if (lav.y > 0.04 && lav.y > ev && lav.y > lit) m = M_LAVA_LIT;
-    else m = lit * 2.0 >= ev ? (ice ? M_ICE : layer ? M_ROCK_LAYER : M_ROCK) : age < 0.35 ? M_ECHO_HOT : M_ECHO;
+    else m = lit * 2.0 >= ev ? (ice ? M_ICE : ore ? (glint ? M_ORE_GLINT : M_ORE) : layer ? M_ROCK_LAYER : M_ROCK) : age < 0.35 ? M_ECHO_HOT : M_ECHO;
     obj = OBJ_ROCK;
   }
   // 聲納的波前（只在海水裡）

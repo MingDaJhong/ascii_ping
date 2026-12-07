@@ -7,10 +7,10 @@ import { MAT } from '../grid'
 import { HULL_COLD, POWER_BACK, RESTART, type World } from '../world'
 import { CaveShape } from './cave'
 import {
-  envCell, EnvFrame, frameEnv, hazardAt, newHaz, newVentNow, newVolcNow, shakeAt, surgeNow, ventNow, volcNow, zoneW,
+  envCell, EnvFrame, frameEnv, hazardAt, newHaz, shakeAt, surgeNow, zoneW,
   type EnvCell, type SurgeNow,
 } from './env'
-import { BODY_MID, GOAL_R, LEVEL_1, planLevel, routeLength, SUPER, type LevelDef, type LevelPlan } from './plan'
+import { BODY_MID, GOAL_R, LEVEL_1, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
 
 export class Level {
   readonly shape: CaveShape
@@ -110,8 +110,6 @@ export class Level {
     if (!this.done && this.goalDist(w.sub.x, w.sub.y) < GOAL_R) this.doneAt = w.t
   }
 
-  private readonly vn = newVentNow()
-  private readonly cn = newVolcNow()
   private readonly sn: SurgeNow = { x: 0, w: 20, a: 0, dir: 1 }
   private readonly E = new EnvFrame()
   private readonly ec: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
@@ -123,7 +121,7 @@ export class Level {
     const t = w.t
     const pct = Math.round(w.heat * 100)
     if (w.off) return `過熱停機：引擎、升降、燈全關，冷卻到 ${Math.round(RESTART * 100)}% 以下才重新啟動（船殼 ${pct}%）`
-    // 故障（怎麼修在搶修面板）：最要緊的先說
+    // 故障（怎麼修：船上方的按鍵提示、下面的搶修面板）：最要緊的先說
     const F = w.faults
     if (w.blackout) {
       return F.has(FAULT.BREACH) ? '進水斷電：沉到底了！先把洞補起來'
@@ -131,35 +129,18 @@ export class Level {
     }
     if (F.has(FAULT.BREACH)) return `船殼破洞：進水 ${Math.round(w.flood * 100)}%，越來越重、往下沉！`
     if (F.has(FAULT.FREEZE)) return '冰封：整艘凍住了！'
-    if (F.has(FAULT.FLIP)) return '翻覆：船身上下顛倒！'
+    if (F.has(FAULT.FLIP)) return '翻覆：船翹起來了！'
     if (F.has(FAULT.JAM)) return '舵卡死：升降不聽使喚！'
     if (F.has(FAULT.TANGLE)) return '螺旋槳被纏住：推不動！'
     if (F.has(FAULT.POWER)) return '系統當機：聲納、燈全暗！'
     if (w.heat > 0.55) return `船殼過熱 ${pct}%：快離開噴發柱、熔岩（到 100% 會停機）`
     if (w.stall > 0) return '被衝擊波打到：引擎熄火、燈不穩，推力剩三成'
-    for (const c of this.plan.volcanoes) {
-      if (Math.abs(c.x - x) > 110 + 60 * c.s || Math.abs(c.y - yc) > 120 + 20 * c.s) continue
-      const s = volcNow(c, t, this.cn)
-      if ((s.erupt > 0 || s.warn > 0) && s.chain) return '連鎖爆發：整群火山一座接一座炸開，衝擊波一波接一波'
-      if (s.erupt > 0) {
-        if (c.s >= SUPER) return s.I > 1.8 ? '超級火山特大爆發：最強的衝擊波、滿天的火山彈' : '超級火山噴發：熔岩柱、火山彈、衝擊波，被噴到會過熱停機'
-        return c.s > 2 ? '大火山噴發：衝擊波、火山彈，被噴到會過熱停機' : '火山噴發：被噴發柱、火山彈打到會過熱停機'
-      }
-      if (s.warn > 0) return c.s >= SUPER ? '強烈地震：超級火山快要噴發了' : '地震：火山快要噴發了（也可能只是地震）'
-    }
+    // 火山、熱泉、冷泉本身（要噴了、噴發中、地震）不另外寫字：畫面上看得到（噴發柱、黑煙、畫面晃），寫出來的字太多
     for (const z of this.plan.zones) {
       if (z.surge <= 0 || zoneW(z, x, yc) <= 0) continue
       const s = surgeNow(z, t, this.sn)
       if (s.a > 0 && Math.abs(s.x - x) < 110 && (s.x - x) * s.dir < s.w) return '濁流沖過來了：一大團泥沙、水流很急'
     }
-    for (const v of this.plan.vents) {
-      if (Math.abs(v.x - x) > 40 || Math.abs(v.y - yc) > v.h + 20) continue
-      const s = ventNow(v, t, this.vn)
-      const cold = v.dir < 0
-      if (s.a > 0) return cold ? '冷泉：冰冷的鹵水往下沖，螺旋槳很快結冰' : '熱泉噴發：會把潛水艇往上推'
-      if (s.pre > 0) return cold ? '冷泉要流下來了' : '熱泉要噴了'
-    }
-    if (w.haz.sink > 1.2) return '火山的氣泡：水變輕，潛水艇往下掉（按 ↑ 撐住）'
     if (w.hullIce > 0.5) return `船殼結冰 ${Math.round(w.hullIce * 100)}%：快離開冰冷的水（結滿會整艘凍住）`
     if (w.haz.cold > HULL_COLD) return '水冷到會讓船殼結冰：不要停太久'
     for (const n of this.plan.snags) {
@@ -175,7 +156,7 @@ export class Level {
     }
     if (envCell(E, x + 20, yc, 0, this.ec).m > 0.5) return this.ec.mat === MAT.ASH ? '濃煙：看不到前面，發聲納看地形' : '水很混濁：看不到前面，發聲納看地形'
     // 船殼的損傷不會消退，一直很高的話放最後（不然會蓋掉其他的警告）
-    if (w.dent >= 0.75) return `船殼受損 ${Math.round(w.dent * 100)}%：再猛撞幾下就會破洞（慢慢開，別撞岩壁）`
+    if (w.dent >= 0.75) return `船殼受損 ${Math.round(w.dent * 100)}%：再猛撞幾下、被火山打到幾次就會破洞（慢慢開，別撞岩壁、別靠近火山）`
     return null
   }
 
@@ -397,8 +378,8 @@ export class RouteBot {
     const vyDes = Math.max(-9, Math.min(9, 0.6 * ey + 0.5 * Math.sign(ey) * Math.min(1, Math.abs(ey))))
     w.input.x = Math.max(-1, Math.min(1, (vxDes - vx) * 0.9 + vxDes * 0.145)) || 1e-4
     w.input.y = Math.max(-1, Math.min(1, (vyDes - vy) * 1.2 + vyDes * 0.14)) || 1e-4
-    // 翻覆的時候壓艙水反了（World 把 ↑ 變成往下）：照反的按，才會往想要的方向
-    if (w.faults.has(FAULT.FLIP)) w.input.y = -w.input.y
+    // 翻覆翹過垂直的時候壓艙水反了（World 把 ↑ 變成往下）：照反的按，才會往想要的方向
+    if (w.faults.has(FAULT.FLIP) && Math.abs(w.tilt) > Math.PI / 2) w.input.y = -w.input.y
     if (!back && !retreat) w.input.face = L.faceAt(this.s, w.sub.face)
     // 震冰：0.35 秒全速前進、0.45 秒全速倒車
     if (w.icing > 0.45 && !rush && !this.waiting && t > this.shakeAt + 4) {

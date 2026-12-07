@@ -6,7 +6,8 @@
  * 畫的東西都來自世界裡同一份資料，跟主畫面同步：
  * - 波前：一個往外擴大的圓
  * - 岩壁的回波：每個 ping 發出去的時候往四周量過「最先碰到岩石有多遠」（Ping.hit），波前掃過那個距離才出現，
- *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）
+ *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）；
+ *   礦石（Ping.ore）的回波消散得快很多（ORE_FADE 倍），波前掃過那一下才看得到
  * - 魚群的回波、中間一個小小的潛水艇
  * - 關卡：目的地的信標（粉紅色，一閃一閃）；在 RANGE 外面的話畫在外圈上、指出方向
  *
@@ -15,7 +16,7 @@
  * 用 ResizeObserver 量（不在每一格裡讀版面，不會逼瀏覽器重排）；藏起來的時候（手機直拿）不畫
  */
 import { hash2 } from '../core/noise'
-import { BINS, RANGE, SPEED, type Ping } from '../core/sonar'
+import { BINS, ORE_FADE, RANGE, SPEED, type Ping } from '../core/sonar'
 import { DOME_U, toWorld } from '../core/sub'
 import type { World } from '../core/world'
 
@@ -184,13 +185,15 @@ export class Scope {
         const r = p.hit[bin]
         if (!(r < RANGE) || r > R) continue
         const age = t - p.t0 - r / SPEED
-        if (age > KEEP * (0.3 + 0.7 * hash2(a, p.id, 5))) continue
+        // 礦石的回波消散得非常快（跟主畫面一樣快 ORE_FADE 倍）：波前掃過那一下才看得到
+        const ore = p.ore[bin] === 1
+        if (age > (ore ? KEEP / ORE_FADE : KEEP) * (0.3 + 0.7 * hash2(a, p.id, 5))) continue
         // 跟 cast() 一樣的方向：第 b 格是 (b + 0.5) / BINS 圈
         const th = ((bin + 0.5) / BINS) * Math.PI * 2
         const x = CX + (ox + Math.cos(th) * r) * kx
         const y = CY - (oy + Math.sin(th) * r) * ky
         plot(echo, x, y)
-        if (age < 0.35) plot(echo, x + 1, y) // 剛打到的那一下粗一點
+        if (age < 0.35 && !ore) plot(echo, x + 1, y) // 剛打到的那一下粗一點（礦石不會）
       }
     }
     // 魚群的回波（世界座標）：剛被掃到的這幾秒

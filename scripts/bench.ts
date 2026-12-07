@@ -4,7 +4,7 @@
  * 先跑 20 秒讓聲納掃過一輪，再連續畫幾格，印出每個步驟的平均時間。環境變數 SEED=地形、T=先跑幾秒、
  * LEVEL=1 關卡（種子 1）、AT=250 放到路線上 250 公尺的地方（停在那裡，例如火山旁邊）、
  * YAW=60 潛水艇一直轉在某個偏航角（度；轉身的時候整艘每個取樣點現算，比平常查表重）、
- * FAULT=flip,tangle,ice=0.6 讓它故障（關卡；翻覆的時候整艘每個取樣點現算）
+ * FAULT=flip,tangle,ice=0.6 讓它故障（關卡）、SEV=2 嚴重程度（預設 3；翻覆翹起來、沒剛好翻過去 180° 的時候整艘每個取樣點現算）
  */
 import { Classic } from '../src/core/classic'
 import { Grid } from '../src/core/grid'
@@ -29,7 +29,8 @@ const r = new Renderer()
 r.render(world, W, H, dens)
 const T = Number(process.env.T ?? 20)
 while (world.t < T) world.step(1 / 60)
-if (process.env.FAULT) world.debugFault(process.env.FAULT, 3)
+const sev = Number(process.env.SEV ?? 3)
+if (process.env.FAULT) world.debugFault(process.env.FAULT, sev)
 const grid = new Grid(W, H, true)
 const classic = new Classic(null)
 // 精緻模式：Node 量不到字型，只有自己畫的字（點字、方塊）有形狀；其他的字當成空的，只看花多久
@@ -46,7 +47,7 @@ const yaw = process.env.YAW ? (Number(process.env.YAW) * Math.PI) / 180 : NaN
 for (let k = 0; k < N; k++) {
   world.step(1 / 60)
   // 故障會被修好、會自己恢復：一直維持
-  if (process.env.FAULT) world.debugFault(process.env.FAULT, 3)
+  if (process.env.FAULT) world.debugFault(process.env.FAULT, sev)
   if (!Number.isNaN(yaw)) {
     world.sub.k = Math.cos(yaw)
     world.sub.kz = Math.sin(yaw)

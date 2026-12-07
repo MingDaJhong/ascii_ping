@@ -6,7 +6,8 @@
  *   LEVEL=7 關卡（種子 7）：照路線開的自動駕駛（RouteBot）開到第幾秒；AT=400 直接放到路線上 400 公尺的地方；HOLD=1 停在原地
  *   FACE=-1 船頭朝左（配 HOLD=1：停在原地看朝左的樣子）
  *   YAW=60 把潛水艇轉到某個偏航角（度：0 朝右、90 船頭正對鏡頭、180 朝左、-90 船尾正對鏡頭），看轉身轉到一半的樣子
- *   FAULT=flip,tangle,ice=0.6 最後讓它故障（關卡；翻覆直接翻好）、SEV=3 嚴重程度、FLIPE=0.5 翻到一半
+ *   FAULT=flip,tangle,ice=0.6 最後讓它故障（關卡；翻覆直接翹到底）、SEV=3 嚴重程度、FLIPE=0.5 翹到一半
+ *   NOORE=1 拿掉關卡的礦脈區（同一個畫面跟有礦石的比回波）
  */
 import { Classic } from '../src/core/classic'
 import { Grid, MAT } from '../src/core/grid'
@@ -22,7 +23,7 @@ const H = Number(process.argv[4] ?? 48)
 const lv = process.env.LEVEL ? Number(process.env.LEVEL) : NaN
 const world = Number.isNaN(lv)
   ? new World(Number(process.env.SEED ?? 1), Number(process.env.X ?? 0))
-  : new World(lv, 0, planLevel(lv))
+  : new World(lv, 0, process.env.NOORE ? { ...planLevel(lv), ores: [] } : planLevel(lv))
 const bot = world.level ? new RouteBot(world.level) : null
 if (world.level && process.env.AT) {
   const p = { x: 0, y: 0 }
@@ -54,7 +55,7 @@ const s2 = performance.now()
 
 if (process.env.SHOW === 'mat' || process.env.SHOW === 'obj') {
   const names = Object.keys(MAT)
-  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlO'
+  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObdjo$'
   const lines: string[] = []
   for (let j = 0; j < H; j++) {
     let line = ''

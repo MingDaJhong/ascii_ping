@@ -5,7 +5,8 @@
  *   自由探索  一直往右的峽谷，放著不管會自動駕駛
  *   關卡      core/level/：照種子產生的洞穴，從起點開到信標（目的地）。路上有熱泉、火山、冰層、混濁的水；
  *             儀表多一塊「目的地」（還有多遠、方向、時間），附近有危險的時候畫面上出現警告。R 重來、N 換一個地形。
- *             出故障（core/fault.ts）的時候下面出現搶修面板：方向鍵、空白鍵剛按下去的那一下拿去修（World.press）
+ *             出故障（core/fault.ts）的時候船上壞掉的地方閃 /!\（marks.ts）、船的正上方出現按鍵提示（keys.ts），
+ *             每一種故障這一關第一次出現的時候下面的搶修面板說明幾秒：方向鍵、空白鍵剛按下去的那一下拿去修（World.press）
  *
  *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
  *         M 聲音 開／關（預設關，platform/audio.ts）、
@@ -35,8 +36,8 @@ import { CHARS, Grid, MAT } from '../core/grid'
 import { GLYPHS as HI_GLYPHS, HiFrame, HiStyle, PRESETS, presetByKey, type HiKey } from '../core/hifi'
 import { Renderer } from '../core/render'
 import { echoNotes, RANGE, SPEED } from '../core/sonar'
-import { POWER_BACK, World } from '../core/world'
-import { FAULT, FAULT_NAME, JAM_WORSEN, SEQ_KEYS, SEV_NAME, type FaultKey } from '../core/fault'
+import { World } from '../core/world'
+import { FAULT, FAULT_NAME, SEV_NAME, type FaultKey } from '../core/fault'
 import { RouteBot } from '../core/level/level'
 import { BODY_MID, LEVEL_1, planLevel } from '../core/level/plan'
 import { Sound } from '../platform/audio'
@@ -45,6 +46,8 @@ import { glyphCovers } from '../platform/hifi-atlas'
 import { bindButton, inputMode, onInputMode } from '../platform/input'
 import { cycleLook, display, LOOK_NAME, onDisplay, toggleCrt, toggleGlow } from '../platform/settings'
 import { getWebGL } from '../platform/webgl'
+import { KeyPrompt } from './keys'
+import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
 
@@ -64,12 +67,12 @@ const STEER: Record<string, [number, number]> = { left: [-1, 0], right: [1, 0], 
 const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
 /** 秒 → 分:秒.十分之一秒 */
 const clock = (t: number): string => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`
-/** 搶修面板：方向鍵的箭頭、進度條多長、抓時機的條多長 */
-const KEY_ARROW: Record<string, string> = { left: '←', right: '→', up: '↑', down: '↓' }
+/** 進度條多長（格） */
 const BAR_N = 16
-const QTE_N = 25
 /** 搶修面板裡故障的順序（最要緊的先：破洞一直在進水） */
 const FAULT_ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+/** 搶修面板的說明：每一種故障這一關第一次出現的時候顯示幾秒 */
+const EXPLAIN_T = 7
 /** 儀表的船殼量表多長（格） */
 const DENT_N = 8
 /** 進度條：[████····] */
@@ -159,8 +162,12 @@ export class SonarScene {
   private goalTitle = h('span', {})
   private goalPanel: HTMLElement
   private warnEl = h('div', { class: 'warn' })
-  /** 搶修面板（關卡出故障的時候：哪裡壞了、多嚴重、怎麼修、修到哪裡） */
+  /** 這一格的警告（關卡；沒有是 null） */
+  private warnText: string | null = null
+  /** 搶修面板（每一種故障這一關第一次出現的時候說明幾秒：壞了什麼、怎麼修；要按的鍵在船的正上方：keys.ts） */
   private repairEl = h('div', { class: 'repair' })
+  private keys = new KeyPrompt()
+  private marks = new FaultMarks()
   private sonarPanel!: HTMLElement
   private banner = h('div', { class: 'banner' })
   private modeBtn = h('button', { class: 'btn small', title: '自由探索／關卡' })
@@ -253,7 +260,7 @@ export class SonarScene {
         this.goalPanel,
         (this.sonarPanel = h('div', { class: 'panel sonar' }, h('div', { class: 'title' }, '主動聲納', this.pingLamp),
           row('模式', this.sonarMode), row('ping', this.pingNo), row('波前', this.front), this.scope.el))),
-      this.warnEl, this.repairEl, this.banner, this.hint, this.perf)
+      this.marks.el, this.keys.el, this.warnEl, this.repairEl, this.banner, this.hint, this.perf)
     this.root = h('div', { class: 'scene' }, h('div', { class: 'view' }, this.stage.el, hud), controls)
 
     // PING 鈕跟空白鍵一樣：有要抓時機的故障就拿去修，不然發聲納
@@ -618,7 +625,7 @@ export class SonarScene {
     this.tempRow.classList.toggle('hidden', !w.level)
     this.tempRow.classList.toggle('hot', w.heat > 0.5 || w.off)
     this.tempRow.classList.toggle('off', w.off)
-    // 船殼的損傷（撞岩壁累積、不會消退）：七成以上變紅；滿了（破洞、等著破洞）閃；剛撞出損傷的那一下閃白
+    // 船殼的損傷（撞岩壁、被火山打到累積，不會消退）：七成以上變紅；滿了（破洞、等著破洞）閃；剛撞出損傷的那一下閃白
     const breach = w.faults.has(FAULT.BREACH)
     setText(this.hull, breach ? `破洞 進水 ${Math.round(w.flood * 100)}%` : `${bar(w.dent, DENT_N)} ${Math.round(w.dent * 100)}%`)
     this.hullRow.classList.toggle('hidden', !w.level)
@@ -633,7 +640,13 @@ export class SonarScene {
     const R = p ? p.radius(w.t) : Infinity
     setText(this.front, R <= RANGE ? `${R.toFixed(0)} / ${RANGE} m` : '—')
     this.pingLamp.classList.toggle('on', w.t - w.lastPing < 0.35)
+    this.warnText = null
     this.levelHud()
+    // 船上的警示圖標、搶修的按鍵提示（潛水艇的正上方；自由探索、抵達以後藏起來）。
+    // 有按鍵提示的時候畫面上方的警告藏起來：會跟鍵帽疊在一起，壞了哪裡船上的圖標已經標出來了
+    this.marks.update(w, this.stage.box)
+    const keysOn = this.keys.update(w, this.stage.box, inputMode() !== 'keyboard')
+    setText(this.warnEl, keysOn ? null : this.warnText)
     const gpu = this.path === 'GPU' ? getGpu() : null
     const gms = gpu && !Number.isNaN(gpu.gpuMs) ? `  GPU 算 ${gpu.gpuMs.toFixed(2)} ms` : ''
     setText(this.perf, this.debug
@@ -658,7 +671,8 @@ export class SonarScene {
     setText(this.goalLeft, lv.done ? '到了' : `${Math.max(0, lv.length - this.prog).toFixed(0)} m`)
     setText(this.goalProg, `${Math.min(100, (100 * this.prog) / lv.length).toFixed(0)}%`)
     setText(this.goalTime, clock(lv.done ? lv.doneAt : w.t))
-    setText(this.warnEl, lv.done ? null : lv.warning(w))
+    // 警告：有搶修的按鍵提示的時候寫在提示的最上面（hud() 決定寫在哪裡）
+    this.warnText = lv.done ? null : lv.warning(w)
     this.repairHud()
     if (lv.done) {
       setText(this.banner, `抵達信標！\n用時 ${clock(lv.doneAt)}　地形 #${this.levelSeed}\n` +
@@ -667,98 +681,47 @@ export class SonarScene {
       setText(this.banner, `${LEVEL_1.name}　地形 #${this.levelSeed}\n` +
         '把潛水艇開到信標（粉紅色、一閃一閃的燈；右上的聲納螢幕指出方向）\n' +
         '熱泉、火山噴發會把船往上推　冰、混濁的水擋住視線的時候，發聲納看地形\n' +
-        '火山、冰冷的水、漂流網會讓船故障：照下面的搶修面板按鍵修')
+        '火山、冰冷的水、漂流網會讓船故障：照船上方的按鍵提示修')
     } else setText(this.banner, null)
     this.banner.classList.toggle('done', lv.done)
   }
 
   /**
-   * 搶修面板：每一種故障一段（名字、多嚴重、怎麼修、修到哪裡）。抓時機的條：游標（◆）來回掃，
-   * 掃到亮的那一格（▒）的時候按；校正舵：照箭頭的順序按（按過的變 ✓）。剛修對一下閃綠、按錯閃紅
+   * 搶修面板（畫面下方）：每一種故障這一關第一次出現的時候，說明 EXPLAIN_T 秒（名字、多嚴重、怎麼修），之後就不再出現。
+   * 要按的鍵、抓時機的游標、進度在船的正上方（keys.ts），壞了哪裡船上有閃的 /!\（marks.ts），進水在儀表的「船殼」：
+   * 一直顯示的文字太多，眼睛會離開船。危急的時候邊框閃
    */
   private repairHud(): void {
     const w = this.world
     const F = w.faults
     const lv = w.level
     const el = this.repairEl
-    if (!lv || lv.done || (F.active === 0 && w.hullIce < 0.3 && w.flood <= 0)) {
+    if (!lv || lv.done || F.active === 0) {
       setText(el, null)
       return
     }
-    const touch = inputMode() !== 'keyboard'
-    const space = touch ? 'PING 鈕' : '空白鍵'
-    const t = w.t
+    const space = inputMode() !== 'keyboard' ? 'PING 鈕' : '空白鍵'
     const out: string[] = []
     let worst = 0
     for (const k of FAULT_ORDER) {
       const sev = F.sev[k]
-      if (sev === 0) continue
+      if (sev === 0 || F.seen[k] > 1 || F.age[k] > EXPLAIN_T) continue
       worst = Math.max(worst, sev)
       out.push(`▲ ${FAULT_NAME[k]}　${SEV_NAME[sev]}`)
-      if (k === FAULT.BREACH) {
-        // 破洞：抓時機焊補丁；進水條滿了就斷電、沉到底（斷電了一樣修得好）
-        const qte = F.qteFor === k
-        out.push(w.blackout
-          ? '進水滿了：斷電、沉到底！補好、抽完水才恢復電力'
-          : `進水 ${Math.round(w.flood * 100)}%：越來越重、往下沉，滿了會斷電、沉到底`)
-        out.push(`游標到 ▒ 的時候按${space}焊補丁`)
-        out.push((qte ? this.qteBar(t) : bar(0, QTE_N)) + '  ' + bar(F.prog[k], 8))
-        out.push(`進水 ${bar(w.flood)}`)
-      } else if (k === FAULT.FLIP) {
-        out.push('← → 交替快按：把船身扶正（↑↓ 反了、推力剩一半）')
-        out.push(bar(F.prog[k]))
-      } else if (k === FAULT.TANGLE) {
-        out.push('↑ ↓ 連按：甩掉纏住螺旋槳的東西（全速硬推會越纏越緊）')
-        out.push(bar(F.prog[k]))
-      } else if (k === FAULT.JAM) {
-        const keys: string[] = []
-        for (let i = 0; i < F.seqN; i++) {
-          const a = KEY_ARROW[SEQ_KEYS[F.seq[i]]]
-          keys.push(i < F.seqK ? '✓' : i === F.seqK ? `[${a}]` : a)
-        }
-        const left = Math.max(0, JAM_WORSEN - F.age[k])
-        out.push(`舵卡死、一直往${F.jamY > 0 ? '上' : '下'}偏：照順序按方向鍵校正` + (sev < 3 ? `（${left.toFixed(0)} 秒內沒修好會更嚴重）` : ''))
-        out.push(keys.join(' '))
-      } else {
-        // 冰封、系統當機：抓時機（同時都有的話先修冰封）
-        const qte = F.qteFor === k
-        out.push(k === FAULT.FREEZE
-          ? `整艘凍住了，往上浮：游標到 ▒ 的時候按${space}，通電震裂冰殼`
-          : `聲納、燈全暗，推進時有時無：${F.powerLeft.toFixed(0)} 秒後自己恢復（游標到 ▒ 按${space}重新開機比較快）`)
-        out.push(qte ? this.qteBar(t) + '  ' + bar(F.prog[k], 8) : bar(F.prog[k]))
-      }
+      out.push(k === FAULT.BREACH
+        ? `進水：越來越重、往下沉，滿了斷電、沉到底。游標掃進亮的那一段的時候按${space}焊補丁`
+        : k === FAULT.FLIP
+          ? '壓艙水衝到一頭，船翹起來了：← → 交替快按把船搖平（推力剩一半；翹過垂直的話 ↑↓ 反了）'
+          : k === FAULT.TANGLE
+            ? '↑ ↓ 連按：甩掉纏住螺旋槳的東西（全速硬推會越纏越緊）'
+            : k === FAULT.JAM
+              ? `舵卡死、一直往${F.jamY > 0 ? '上' : '下'}偏：照順序按方向鍵校正（拖太久會更嚴重）`
+              : k === FAULT.FREEZE
+                ? `整艘凍住了，往上浮：游標掃進亮的那一段的時候按${space}，通電震裂冰殼`
+                : `聲納、燈全暗，推進時有時無：過幾秒自己恢復（抓時機按${space}重新開機比較快）`)
     }
-    if (!F.has(FAULT.BREACH) && w.flood > 0) {
-      // 補好了，還在抽水（斷電的話水位降到 POWER_BACK 以下才恢復電力）
-      out.push(w.blackout
-        ? `補好了，抽水中：水位降到 ${Math.round(POWER_BACK * 100)}% 以下恢復電力`
-        : '補好了，抽水中：船還有點重')
-      out.push(`進水 ${bar(w.flood)}`)
-    }
-    if (!F.has(FAULT.FREEZE) && w.hullIce >= 0.3) {
-      out.push(`船殼結冰 ${Math.round(w.hullIce * 100)}%：推力、升降變小，結滿整艘會凍住（離開冷水、靠近熱泉會化）`)
-      out.push(bar(w.hullIce))
-    }
-    setText(el, out.join('\n'))
-    const fb = t - F.fbT < 0.18
-    el.classList.toggle('good', fb && F.fbOk)
-    el.classList.toggle('bad', fb && !F.fbOk)
+    setText(el, out.length ? out.join('\n') : null)
     el.classList.toggle('sev3', worst >= 3)
-  }
-
-  /** 抓時機的條：·· ▒▒▒ ·· 加上游標 ◆（在亮的那一格裡變成 █） */
-  private qteBar(t: number): string {
-    const F = this.world.faults
-    const pos = Math.round(F.qtePos(t) * (QTE_N - 1))
-    const a = F.qteAt
-    const hw = F.qteW / 2
-    let s = '['
-    for (let i = 0; i < QTE_N; i++) {
-      const x = i / (QTE_N - 1)
-      const inWin = Math.abs(x - a) <= hw
-      s += i === pos ? (inWin ? '█' : '◆') : inWin ? '▒' : '·'
-    }
-    return s + ']'
   }
 
   destroy(): void {

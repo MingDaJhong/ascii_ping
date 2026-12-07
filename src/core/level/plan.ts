@@ -263,6 +263,25 @@ export interface Veil {
   d: number
 }
 
+/**
+ * 礦脈區（一塊長方形，邊上 ORE_EDGE 公尺慢慢淡掉、邊界照雜訊彎彎曲曲，中間偶爾夾一塊普通的岩石）：
+ * 這一塊的岩石是礦石（TMAT.ORE，cave.ts 決定哪幾格是）。礦石吸收聲波，聲納的回波只有一半：
+ * 聲納上那一段岩壁暗暗的、遠一點就看不太到，要靠探照燈（燈下是暗暗的金屬色、一點一點反光）。
+ * 橫的通道、豎井、超大洞窟都可能有（combos() 最後才放）
+ */
+export interface Ore {
+  x0: number
+  x1: number
+  y0: number
+  y1: number
+  seed: number
+  /** 放在哪一種路線（橫的、豎井、超大洞窟；除錯、測試用） */
+  kind: 'h' | 'v' | 'vast'
+}
+
+/** 礦脈區的邊上多寬慢慢淡掉（公尺） */
+export const ORE_EDGE = 12
+
 /** 環境 */
 export type Biome = 'cave' | 'vent' | 'volcano' | 'ice' | 'murk'
 
@@ -299,6 +318,8 @@ export interface LevelPlan {
   floes: Floe[]
   veils: Veil[]
   snags: Snag[]
+  /** 礦脈區（聲納的回波只有一半） */
+  ores: Ore[]
   /** 信標：燈在 (x, y)，桿子插在 floor */
   beacon: { x: number; y: number; floor: number }
   start: { x: number; y: number }
@@ -356,7 +377,7 @@ class Builder {
   constructor(readonly seed: number, name: string, readonly salt = 0) {
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
-      veils: [], snags: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
+      veils: [], snags: [], ores: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
     }
   }
 
@@ -1739,8 +1760,39 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
     } else if (b.chance(0.08)) b.keyhole(s, s.ax + (s.bx - s.ax) * b.range(0.3, 0.7))
   }
   combos(b)
+  trimMurk(plan)
   safeStart(plan)
   return plan
+}
+
+/**
+ * 濁水的範圍再少一點：每一片濁水（一段一段的區域接起來的一整片）朝外的兩頭各往內縮 MURK_TRIM 公尺
+ * （橫的往左右縮、直的往上下縮；跟別段濁水接著的那一頭不縮，中間不會斷開），進濁水之前、出來以後多一段清的水。
+ * 照路線量（種子 1～8）：濁水從路線的 21% 降到 16% 左右。不用亂數：地形、危險的位置都不變
+ */
+const MURK_TRIM = 45
+const isMurk = (z: Zone): boolean => z.fog >= 0.4 && z.style !== STYLE.ICE
+function trimMurk(plan: LevelPlan): void {
+  const murk = plan.zones.filter(isMurk)
+  // 先看每一頭有沒有接著別段濁水（全部看完再縮：縮了一段不影響旁邊那段的判斷）
+  const cut = murk.map((z) => {
+    const wide = z.x1 - z.x0 >= z.y1 - z.y0
+    const touch = (lo: number, hi: number, side: 'x0' | 'x1' | 'y0' | 'y1'): boolean => murk.some((o) => o !== z &&
+      (wide ? o.y0 < z.y1 && o.y1 > z.y0 : o.x0 < z.x1 && o.x1 > z.x0) &&
+      (side === 'x0' || side === 'x1' ? o.x0 < hi && o.x1 > lo : o.y0 < hi && o.y1 > lo))
+    const len = wide ? z.x1 - z.x0 : z.y1 - z.y0
+    // 縮完至少留 40 公尺
+    const t = Math.max(0, Math.min(MURK_TRIM, (len - 40) / 2))
+    return wide
+      ? [touch(z.x0 - 20, z.x0 + 20, 'x0') ? 0 : t, touch(z.x1 - 20, z.x1 + 20, 'x1') ? 0 : t, 0, 0]
+      : [0, 0, touch(z.y0 - 20, z.y0 + 20, 'y0') ? 0 : t, touch(z.y1 - 20, z.y1 + 20, 'y1') ? 0 : t]
+  })
+  murk.forEach((z, k) => {
+    z.x0 += cut[k][0]
+    z.x1 -= cut[k][1]
+    z.y0 += cut[k][2]
+    z.y1 -= cut[k][3]
+  })
 }
 
 /**
@@ -1817,8 +1869,9 @@ function combos(b: Builder): void {
     if (segs.length === 0) continue
     const flat = segs.filter((s) => s.kind !== 'shaft' && Math.abs(s.bx - s.ax) >= 20)
     if (leg.biome === 'murk') {
-      // 濁水裡纏住的機會原本有點太高（一關纏十幾次）：照雜湊拿掉兩成
-      for (const s of flat) snags(b, s, 0.5, 0.4, [34, 66], 0.8)
+      // 濁水裡纏住的機會原本太高（一關纏十幾次；拿掉兩成以後照路線開還是每公里纏 6 次）：照雜湊只留 55%
+      // （留下來的位置不變：雜湊比 0.55 小的本來就在比 0.8 小的裡面）
+      for (const s of flat) snags(b, s, 0.5, 0.4, [34, 66], 0.55)
     } else if (leg.biome === 'volcano') {
       // 只放在橫的火山盆地（豎井、轉角被海流沖著很難對準）
       if (leg.act === 'volcano' && leg.kind !== 'v' && flat.length > 0 && b.chance(0.45)) {
@@ -1844,6 +1897,66 @@ function combos(b: Builder): void {
     } else if (leg.biome === 'cave' && b.chance(0.15)) {
       for (const s of flat) snags(b, s, 0.25, 1, [40, 80])
     }
+  }
+  ores(b)
+}
+
+/**
+ * 礦脈區：每一格路線照它是哪一種（橫的、豎井、超大洞窟）擲一次。一關大約有十五格橫的、十格豎井、一個超大洞窟，
+ * 所以超大洞窟的機率高很多：三種差不多一樣常見，一關平均兩塊（至少一塊、最多 ORE_MAX 塊），路線大約一成在礦脈裡。
+ * 第一格不放：先看過一般岩壁的回波，進了礦脈才看得出暗了一半。
+ * 橫的只佔一段（60～140 公尺），豎井整根，超大洞窟佔一大片（寬的五成五到全部）。
+ * 礦石只是岩石換一種（回波弱一半），不會擋路，所以可以放在核心旁邊；最後才用亂數，前面的地形、危險都不會變
+ */
+const ORE_P = { h: 0.05, v: 0.08, vast: 0.45 } as const
+const ORE_MAX = 3
+function ores(b: Builder): void {
+  const plan = b.plan
+  const pick: number[] = []
+  plan.legs.forEach((leg, k) => {
+    if (b.chance(ORE_P[leg.kind]) && k > 0) pick.push(k)
+  })
+  if (pick.length === 0 && plan.legs.length > 1) pick.push(1 + Math.floor(b.rnd() * (plan.legs.length - 1)))
+  while (pick.length > ORE_MAX) pick.splice(Math.floor(b.rnd() * pick.length), 1)
+  for (const k of pick) {
+    const leg = plan.legs[k]
+    const segs = plan.segs.slice(leg.seg0, leg.seg1)
+    if (segs.length === 0) continue
+    // 先用這一格的通道（看得到的洞穴）圍一個框
+    let x0 = Infinity
+    let x1 = -Infinity
+    let y0 = Infinity
+    let y1 = -Infinity
+    for (const s of segs) {
+      x0 = Math.min(x0, Math.min(s.ax, s.bx) - EL - s.padX)
+      x1 = Math.max(x1, Math.max(s.ax, s.bx) + ER + s.padX)
+      y0 = Math.min(y0, Math.min(s.ay, s.by) - ED - s.padY)
+      y1 = Math.max(y1, Math.max(s.ay, s.by) + EU + s.padY)
+    }
+    const seed = Math.floor(b.rnd() * 1000)
+    if (leg.kind === 'vast') {
+      // 超大洞窟：整個洞窟（牆在聲納範圍外面），左右佔一大片。碰到的房間裡最大的那個（旁邊可能還有死路盡頭的小房間）
+      let r: Room | null = null
+      for (const q of plan.rooms) {
+        if (q.x0 < x1 && q.x1 > x0 && q.y0 < y1 && q.y1 > y0 && (!r || (q.x1 - q.x0) * (q.y1 - q.y0) > (r.x1 - r.x0) * (r.y1 - r.y0))) r = q
+      }
+      if (r) {
+        const w = (r.x1 - r.x0) * b.range(0.55, 1)
+        const c = r.x0 + (r.x1 - r.x0 - w) * b.rnd()
+        x0 = c
+        x1 = c + w
+        y0 = r.y0
+        y1 = r.y1
+      }
+    } else if (leg.kind === 'h' && x1 - x0 > 160) {
+      const w = b.range(60, 140)
+      const c = x0 + (x1 - x0 - w) * b.rnd()
+      x0 = c
+      x1 = c + w
+    }
+    // 往外多一圈：岩壁的起伏、旁邊的鐘乳石也算進去
+    const pad = 14
+    plan.ores.push({ x0: x0 - pad, x1: x1 + pad, y0: y0 - pad, y1: y1 + pad, seed, kind: leg.kind })
   }
 }
 

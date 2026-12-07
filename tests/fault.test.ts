@@ -1,15 +1,15 @@
 /**
  * 故障與緊急搶修（core/fault.ts、World）：每一種都修得好、修法要真的照規則按、惡化、公平（同時最多兩種、修好隔一陣子才會再來）、
- * 翻覆的時候碰撞框不會變大（通道一樣過得去）、冰封、撞擊的嚴重程度分佈、漂流網、海流扳舵、
+ * 翻覆（船頭或船尾翹起來，碰撞照平的，狹窄的地方翹不起來）、冰封、撞擊的嚴重程度分佈、漂流網、海流扳舵、
  * 撞岩壁的損傷（不會消退、滿了破洞）、進水往下沉、斷電沉到底以後一樣修得好。
  */
 import { describe, expect, it } from 'vitest'
 import {
-  breachSev, FAULT, Faults, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_PATCH, NEED_TANGLE, POWER_T, QTE_T,
+  breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_PATCH, NEED_TANGLE, POWER_T, QTE_T,
   REARM, SEQ_KEYS, SEQ_N, TANGLE_WORSEN, type FaultKey,
 } from '../src/core/fault'
 import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/level/plan'
-import { HITBOX, toWorld } from '../src/core/sub'
+import { flippedFull, HITBOX, toWorld } from '../src/core/sub'
 import { DENT_V, HULL_COLD, PATCH_LEFT, POWER_BACK, World } from '../src/core/world'
 
 const step = (F: Faults, t0: number, s: number, throttle = 0): number => {
@@ -229,38 +229,59 @@ const run = (w: World, s: number, each?: () => void): void => {
 }
 
 describe('故障：在世界裡', () => {
-  it('翻覆：整艘上下顛倒（畫面），↑ 變往下、推力變小；碰撞框還是在同一個範圍（通道一樣過得去）', () => {
+  it('翻覆：船頭或船尾翹起來（畫面上的俯仰，不轉體），危急的整個翻過去；碰撞照平的；翹過垂直 ↑ 才變往下', () => {
+    for (const sev of [1, 2, 3]) {
+      const w = sea({})
+      const pitch0 = w.hitPose().pitch
+      w.debugFault('flip', sev)
+      const p = w.pose()
+      // 只有俯仰：船頭還是朝原來那邊、沒有轉向鏡頭
+      expect(p.k).toBe(1)
+      expect(p.kz).toBe(0)
+      expect(Math.abs(w.tilt)).toBeCloseTo(FLIP_ANG[sev], 6)
+      expect(Math.sign(w.tilt)).toBe(w.faults.flipDir)
+      expect(p.pitch - pitch0).toBeCloseTo(w.tilt, 1)
+      // 翹起來的時候打光轉回世界的方向；整個翻過去的時候剛好 ±π（查翻過去的表）
+      expect(p.flip).toBeCloseTo(w.tilt, 6)
+      if (sev === 3) expect(flippedFull(p)).toBe(true)
+      // 碰撞一律照平的
+      const hp = w.hitPose()
+      expect(hp.flip).toBe(0)
+      expect(hp.pitch).toBeCloseTo(pitch0, 1)
+      expect(w.thrustK).toBeLessThan(0.5)
+      run(w, 1, () => {
+        w.input.x = 1e-4
+        w.input.y = 1
+      })
+      // 翹過垂直（嚴重 95°、危急 180°）↑ 變往下；輕微的還是往上（比較弱）
+      if (sev === 1) expect(w.sub.vy).toBeGreaterThan(0.5)
+      else expect(w.sub.vy).toBeLessThan(-0.5)
+    }
+  })
+
+  it('翻覆：狹窄的通道裡翹不起來（畫出來的船身不插進岩壁），也不會因為整個翻過去剛好放得下就一下子跳過去', () => {
     const w = sea({})
-    const box = (): number[] => {
-      const p = w.hitPose()
-      const o = { x: 0, y: 0 }
-      let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity]
+    // 上下各只留一點空間的水平通道（船身 v：龍骨 -4.6 到天線頂 12.4）
+    w.terrain.sdf = (_x: number, y: number) => Math.min(y + 6.5, 14.5 - y)
+    w.debugFault('flip', 3)
+    w.faults.flipE = 0
+    const o = { x: 0, y: 0 }
+    let most = 0
+    run(w, 2, () => {
+      most = Math.max(most, Math.abs(w.tilt))
+      const p = w.pose()
       for (const [u, v, r] of HITBOX) {
         toWorld(p, u, v, o)
-        x0 = Math.min(x0, o.x - r - w.sub.x)
-        x1 = Math.max(x1, o.x + r - w.sub.x)
-        y0 = Math.min(y0, o.y - r - w.sub.y)
-        y1 = Math.max(y1, o.y + r - w.sub.y)
+        expect(w.terrain.sdf(o.x, o.y) - r).toBeGreaterThan(-0.35)
       }
-      return [x0, x1, y0, y1]
-    }
-    const up = box()
-    w.debugFault('flip')
-    expect(w.pose().flip).toBeCloseTo(Math.PI * w.faults.flipDir, 6)
-    const fl = box()
-    // 上下對調（繞船身的中間轉）：範圍差不到半公尺，左右一樣（船頭還是朝右）
-    for (let k = 0; k < 4; k++) expect(Math.abs(fl[k] - up[k])).toBeLessThan(0.6)
-    // 翻到一半：碰撞照比較近的那一邊
-    w.faults.flipE = 0.4
-    expect(w.hitPose().flip === 0).toBe(true)
-    w.faults.flipE = 1
-    const k0 = w.thrustK
-    expect(k0).toBeLessThan(0.5)
-    run(w, 1, () => {
-      w.input.x = 1e-4
-      w.input.y = 1
     })
-    expect(w.sub.vy).toBeLessThan(-1)
+    expect(w.faults.flipE).toBe(1)
+    expect(most).toBeGreaterThan(0.02)
+    expect(most).toBeLessThan(0.5)
+    // 修好以後放平
+    w.faults.clear()
+    run(w, 0.5)
+    expect(w.tilt).toBe(0)
   })
 
   it('很冷的水（冷泉的鹵水）裡待太久整艘冰封：推不動、往上浮；抓時機修好以後冰剩一點，離開冷水慢慢化', () => {

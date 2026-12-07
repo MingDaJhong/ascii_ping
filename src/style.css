@@ -249,8 +249,8 @@ body {
 }
 
 /*
- * 搶修面板（關卡出故障的時候）：畫面下方正中間（潛水艇在畫面中間，不要擋住它）。
- * 等寬排版（進度條、抓時機的條才對得齊）；修對一下閃綠、按錯閃紅，危急的時候邊框一直閃。
+ * 搶修面板（關卡出故障的時候）：畫面下方正中間（潛水艇在畫面中間，不要擋住它）。只有說明：要按的鍵在船的正上方（.keys）。
+ * 等寬排版（進水的條才對得齊）；危急的時候邊框一直閃。
  * 手機的寬度放不下一整行說明：太長的行換行（pre-wrap），面板不會超出畫面兩邊
  */
 .repair {
@@ -274,14 +274,6 @@ body {
   transition: background-color 0.15s ease-out;
 }
 
-.repair.good {
-  background: rgba(4, 40, 24, 0.88);
-}
-
-.repair.bad {
-  background: rgba(70, 0, 0, 0.92);
-}
-
 .repair.sev3 {
   animation: repair-blink 0.5s steps(2, jump-none) infinite;
 }
@@ -289,6 +281,234 @@ body {
 @keyframes repair-blink {
   50% {
     border-color: rgba(255, 90, 70, 0.1);
+  }
+}
+
+/*
+ * 搶修的按鍵提示（ui/keys.ts）：浮在潛水艇的正上方，用框線字元畫的鍵帽（跟整個畫面一樣是字）。
+ * 位置由程式寫 transform（左上角 = 船上方的那一點），裡面再往左移一半：整組的底邊中間對著那一點。
+ * 等寬字、行高 1：框線上下接得起來。字型 Menlo 優先：SF Mono（ui-monospace）沒有框線字、箭頭，
+ * 會拿別的字型補（一個字 1em 寬，空白只有 0.56em），框對不齊；Menlo、DejaVu、Consolas 每個字一樣寬。粉紅色系：跟綠色的聲納、土色的岩石、橘色的警告都不一樣，一眼就看得到。
+ * 鍵帽底下墊一層半透明的黑（後面是亮的岩石、熔岩也看得清楚）；現在要按的粗框、發光、一格一格地跳，
+ * 抓時機現在按的雙線框、反白（像終端機選起來的字）；按過的變綠
+ */
+.keys {
+  /* 跟儀表同一組顏色（灰綠的字、聲納的青綠色）：提示在船的正上方已經夠顯眼了，不用再用很跳的顏色 */
+  --k-dim: var(--dim);
+  --k-hi: var(--fg);
+  --k-glow: rgba(95, 255, 215, 0.35);
+  --k-bg: rgba(0, 8, 10, 0.66);
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font-family: Menlo, 'DejaVu Sans Mono', Consolas, 'Liberation Mono', monospace;
+  font-size: 1.2em;
+  white-space: nowrap;
+}
+
+.keys > .in {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  /* .keys 本身沒有寬度：照內容的寬度 */
+  width: max-content;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35em;
+}
+
+/* 最上面一行：警告（跟畫面上方的 .warn 一樣的顏色，小一點） */
+.keys .krow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15em;
+}
+
+.keys .line {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+}
+
+.keys .cap {
+  display: inline-block;
+  white-space: pre;
+  line-height: 1;
+  color: var(--k-dim);
+  background: var(--k-bg);
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+
+/* 不是現在要按的：暗下去 */
+.keys .cap.idle,
+.keys .cap.wait {
+  opacity: 0.75;
+}
+
+.keys .cap.lock {
+  opacity: 0.4;
+}
+
+/* 現在要按這一顆：粗框、亮、一格一格地跳（像鍵被按下去又彈起來） */
+.keys .cap.next {
+  color: var(--k-hi);
+  text-shadow: 0 0 6px var(--k-glow);
+  animation: cap-bob 0.5s steps(2, jump-none) infinite alternate;
+}
+
+/* 抓時機：游標在亮的那一段裡（現在按！）：雙線框、反白 */
+.keys .cap.hot {
+  color: #031210;
+  background: var(--k-hi);
+  text-shadow: none;
+  box-shadow: 0 0 12px var(--k-glow);
+}
+
+/* 舵卡死：按過的變綠 */
+.keys .cap.done {
+  color: #6fdca8;
+  opacity: 0.8;
+}
+
+@keyframes cap-bob {
+  to {
+    transform: translateY(0.2em);
+  }
+}
+
+/* 抓時機的軌道：[·····▒▒◆▒·····]，亮的那一段亮一點、游標白色 */
+.keys .track {
+  padding: 0 0.3ch;
+  color: var(--k-dim);
+  background: var(--k-bg);
+}
+
+.keys .track .w {
+  color: var(--k-hi);
+  text-shadow: 0 0 5px var(--k-glow);
+}
+
+.keys .track .c {
+  color: #fff;
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.85);
+}
+
+/* 進度條：[████·····] */
+.keys .kbar {
+  padding: 0 0.3ch;
+  color: var(--k-dim);
+  background: var(--k-bg);
+  font-size: 0.85em;
+}
+
+.keys .kbar .f {
+  color: var(--k-hi);
+}
+
+/* 修對一下：整組變綠；按錯：變紅、晃一下 */
+.keys.good .cap,
+.keys.good .kbar .f {
+  color: #7dffc0;
+  text-shadow: 0 0 6px rgba(125, 255, 192, 0.8);
+}
+
+.keys.good .cap.hot {
+  color: #02150c;
+  background: #7dffc0;
+}
+
+.keys.bad .cap {
+  color: #ff6a5a;
+  text-shadow: 0 0 6px rgba(255, 106, 90, 0.8);
+}
+
+.keys.bad .cap.hot {
+  color: #1a0303;
+  background: #ff6a5a;
+}
+
+.keys.bad > .in {
+  animation: keys-shake 0.18s linear;
+}
+
+@keyframes keys-shake {
+  25% {
+    margin-left: -1ch;
+  }
+  75% {
+    margin-left: 1ch;
+  }
+}
+
+/*
+ * 船上的警示圖標（ui/marks.ts）：/!\ 標在壞掉的地方（螺旋槳、舵、破洞、船殼、船頭的燈）。
+ * 位置由程式寫 transform（那一點），裡面再往左上移一半：圖標的中心對著那一點
+ */
+.marks {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font-family: Menlo, 'DejaVu Sans Mono', Consolas, 'Liberation Mono', monospace;
+  font-size: 1.45em;
+  font-weight: bold;
+  white-space: pre;
+}
+
+.marks > span {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.marks > span > b {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  padding: 0 0.15ch;
+  color: var(--warm);
+  background: rgba(30, 14, 0, 0.55);
+  text-shadow: 0 0 6px rgba(255, 196, 100, 0.8);
+  line-height: 1.1;
+  animation: mark-blink 0.9s steps(2, jump-none) infinite;
+}
+
+/* 危急：紅色、閃得快 */
+.marks > span.crit > b {
+  color: #ff6a5a;
+  text-shadow: 0 0 7px rgba(255, 106, 90, 0.9);
+  animation-duration: 0.45s;
+}
+
+/* 還沒壞、快要壞了（船殼的冰快結滿）：暗一點、慢慢閃 */
+.marks > span.pre > b {
+  opacity: 0.7;
+  animation-duration: 1.6s;
+}
+
+.marks > span.empty {
+  display: none;
+}
+
+@keyframes mark-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* 直的畫面（儀表疊成一欄）、很矮的橫式畫面：船上面的空間很少，鍵帽、圖標小一點 */
+@media (max-aspect-ratio: 1/1), (max-height: 480px) {
+  .keys {
+    font-size: 0.85em;
+  }
+
+  .marks {
+    font-size: 1.1em;
   }
 }
 

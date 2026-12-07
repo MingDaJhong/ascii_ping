@@ -9,6 +9,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { NFAULT } from '../src/core/fault'
+import { OBJ } from '../src/core/field'
 import { MAT } from '../src/core/grid'
 import { RouteBot } from '../src/core/level/level'
 import {
@@ -16,10 +17,13 @@ import {
   ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../src/core/level/env'
 import {
-  BODY_MID, bandOf, CHATTER, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, planLevel, PULSE, routeLength, STYLE, SUPER, type LevelPlan,
-  type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
+  BODY_MID, bandOf, CHATTER, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, type Ore, ORE_EDGE, planLevel, PULSE, routeLength, STYLE, SUPER,
+  type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
+import { CaveShape } from '../src/core/level/cave'
 import { Renderer } from '../src/core/render'
+import { ORE_ECHO, RANGE, SPEED } from '../src/core/sonar'
+import { CHUNK, CHUNK_M, ROWS, STRIDE, TMAT } from '../src/core/terrain'
 import { BOB_MAX, HITBOX, PITCH_MAX, SubSprite, type SubPose } from '../src/core/sub'
 import { GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../src/core/world'
 
@@ -540,6 +544,199 @@ describe('關卡：危險的組合', () => {
   }, 60_000)
 })
 
+describe('關卡：礦脈區', () => {
+  /** 路線上在礦脈區 o 裡面（離邊 ORE_EDGE + 5 公尺以上）的點 */
+  const inside = (p: LevelPlan, o: Ore): { x: number; y: number }[] => {
+    const m = ORE_EDGE + 5
+    const out: { x: number; y: number }[] = []
+    for (let i = 1; i < p.route.length; i++) {
+      const a = p.route[i - 1]
+      const b = p.route[i]
+      const len = Math.hypot(b.x - a.x, b.y - a.y)
+      for (let s = 0; s < len; s += 4) {
+        const x = a.x + ((b.x - a.x) * s) / len
+        const y = a.y + ((b.y - a.y) * s) / len
+        if (x > o.x0 + m && x < o.x1 - m && y > o.y0 + m && y < o.y1 - m) out.push({ x, y })
+      }
+    }
+    return out
+  }
+
+  it('橫的通道、豎井、超大洞窟都可能有；一關一到三塊，路線大約一成在礦脈裡', () => {
+    const kinds = new Set<string>()
+    let L = 0
+    let M = 0
+    for (let seed = 1; seed <= 30; seed++) {
+      const p = planLevel(seed)
+      expect(p.ores.length, `種子 ${seed}`).toBeGreaterThanOrEqual(1)
+      expect(p.ores.length, `種子 ${seed}`).toBeLessThanOrEqual(3)
+      for (const o of p.ores) kinds.add(o.kind)
+      for (let i = 1; i < p.route.length; i++) {
+        const a = p.route[i - 1]
+        const b = p.route[i]
+        const len = Math.hypot(b.x - a.x, b.y - a.y)
+        for (let s = 0; s < len; s += 2) {
+          const x = a.x + ((b.x - a.x) * s) / len
+          const y = a.y + ((b.y - a.y) * s) / len
+          L++
+          if (p.ores.some((o) => x > o.x0 && x < o.x1 && y > o.y0 && y < o.y1)) M++
+        }
+      }
+    }
+    expect([...kinds].sort()).toEqual(['h', 'v', 'vast'])
+    expect(M / L).toBeGreaterThan(0.05)
+    expect(M / L).toBeLessThan(0.15)
+  })
+
+  it('礦脈區裡的岩壁大部分是礦石、外面沒有；只換岩石的種類，地形的形狀（密度）一模一樣', () => {
+    for (const seed of [1, 4]) {
+      const p = planLevel(seed)
+      const a = new CaveShape(p)
+      const b = new CaveShape({ ...p, ores: [] })
+      for (const o of p.ores) {
+        let surf = 0
+        let ore = 0
+        const m = ORE_EDGE
+        for (let x = o.x0 + m; x < o.x1 - m; x += 1.5) {
+          if (a.column(x) !== b.column(x)) throw new Error('column 不一樣')
+          for (let y = o.y0 + m; y < o.y1 - m; y += 1.5) {
+            const da = a.density(x, y)
+            expect(b.density(x, y)).toBe(da)
+            expect(b.mat).not.toBe(TMAT.ORE)
+            if (Math.abs(da) > 1.5 || a.mat === TMAT.ICE) continue
+            surf++
+            if (a.mat === TMAT.ORE) ore++
+          }
+        }
+        expect(surf, `種子 ${seed} ${o.kind}`).toBeGreaterThan(30)
+        expect(ore / surf, `種子 ${seed} ${o.kind}`).toBeGreaterThan(0.6)
+      }
+      // 外面（離每一塊都 ORE_EDGE 以上）：路線旁邊的岩壁沒有礦石
+      const far = (x: number, y: number): boolean => p.ores.every((o) => x < o.x0 - ORE_EDGE || x > o.x1 + ORE_EDGE || y < o.y0 - ORE_EDGE || y > o.y1 + ORE_EDGE)
+      let n = 0
+      for (const r of p.route) {
+        for (let dx = -30; dx <= 30; dx += 3) {
+          const x = r.x + dx
+          if (a.column(x)) continue
+          for (let dy = -30; dy <= 30; dy += 3) {
+            if (!far(x, r.y + dy)) continue
+            a.density(x, r.y + dy)
+            expect(a.mat).not.toBe(TMAT.ORE)
+            n++
+          }
+        }
+      }
+      expect(n).toBeGreaterThan(1000)
+    }
+  })
+
+  it('礦石的回波只有一半（主畫面的回波記憶、小聲納螢幕都是）；一般的岩石不變', () => {
+    const p = planLevel(1)
+    const o = p.ores[0]
+    const at = inside(p, o)
+    expect(at.length).toBeGreaterThan(0)
+    const q = at[Math.floor(at.length / 2)]
+    const make = (plan: LevelPlan): World => {
+      const w = new World(1, 0, plan)
+      w.autoPing = false
+      w.teleport(q.x, q.y, 1)
+      w.ping()
+      run(w, (RANGE + 10) / SPEED)
+      return w
+    }
+    const w1 = make(p)
+    const w2 = make({ ...p, ores: [] })
+    let ore = 0
+    let rock = 0
+    const k0 = Math.floor((q.x - RANGE) / CHUNK_M)
+    const k1 = Math.floor((q.x + RANGE) / CHUNK_M)
+    for (let k = k0; k <= k1; k++) {
+      if (!w1.terrain.has(k) || !w2.terrain.has(k)) continue
+      const c1 = w1.terrain.chunk(k)
+      const c2 = w2.terrain.chunk(k)
+      for (let b = 0; b < ROWS; b++) {
+        for (let a = 0; a < CHUNK; a++) {
+          const A2 = c2.echoA[b * CHUNK + a]
+          if (A2 < 0.01) continue
+          const A1 = c1.echoA[b * CHUNK + a]
+          if (c1.mat[b * STRIDE + a] === TMAT.ORE) {
+            expect(A1 / A2).toBeCloseTo(ORE_ECHO, 5)
+            ore++
+          } else {
+            expect(A1).toBe(A2)
+            rock++
+          }
+        }
+      }
+    }
+    expect(ore).toBeGreaterThan(100)
+    expect(rock).toBeGreaterThan(100)
+    // 小聲納螢幕：記下了哪些方向碰到的是礦石
+    expect(w1.pings[w1.pings.length - 1].ore.some((v) => v === 1)).toBe(true)
+    expect(w2.pings[w2.pings.length - 1].ore.every((v) => v === 0)).toBe(true)
+  }, 30_000)
+
+  it('礦石的回波消散得非常快：波前掃過那一下看得到，一秒多以後幾乎全沒了（一般的岩壁還在）', () => {
+    // 第 9 關橫的通道那一塊（岩壁近：波前很快就掃到）
+    const p = planLevel(9)
+    const at = inside(p, p.ores.find((o) => o.kind === 'h')!)
+    const q = at[Math.floor(at.length / 2)]
+    const r = new Renderer()
+    /** 探照燈關掉，只看聲納：畫面上亮著的回波有幾個取樣點 */
+    const echoes = (w: World): number => {
+      const f = r.render(w, 160, 48)
+      let n = 0
+      for (let k = 0; k < f.sv.length; k++) if (f.so[k] === OBJ.ROCK && (f.sm[k] === MAT.ECHO || f.sm[k] === MAT.ECHO_HOT) && f.sv[k] > 0.05) n++
+      return n
+    }
+    const make = (plan: LevelPlan): World => {
+      const w = new World(1, 0, plan)
+      w.autoPing = false
+      w.sub.light = false
+      w.teleport(q.x, q.y, 1)
+      r.render(w, 160, 48)
+      w.ping()
+      return w
+    }
+    const w1 = make(p)
+    const w2 = make({ ...p, ores: [] })
+    // 波前剛掃過附近的岩壁（0.6 秒：24 公尺）
+    run(w1, 0.6)
+    run(w2, 0.6)
+    const early = [echoes(w1), echoes(w2)]
+    // 再過 1.2 秒：一般的岩壁還留著回波（1～2 秒才褪），礦石的早就沒了
+    run(w1, 1.2)
+    run(w2, 1.2)
+    const late = [echoes(w1), echoes(w2)]
+    expect(early[1]).toBeGreaterThan(200)
+    expect(early[0]).toBeGreaterThan(early[1] * 0.2)
+    expect(late[1]).toBeGreaterThan(200)
+    expect(late[0]).toBeLessThan(late[1] * 0.25)
+    expect(late[0] / early[0]).toBeLessThan((late[1] / early[1]) * 0.5)
+  }, 30_000)
+
+  it('探照燈照到的礦石有自己的顏色（暗暗的金屬色、金色的反光顆粒），畫進 Field', () => {
+    const r = new Renderer()
+    let seen = 0
+    for (let seed = 1; seed <= 12 && seen === 0; seed++) {
+      const p = planLevel(seed)
+      const o = p.ores.find((o) => o.kind !== 'vast')
+      if (!o) continue
+      const w = new World(seed, 0, p)
+      w.autoPing = false
+      for (const q of inside(p, o).filter((_, i) => i % 4 === 0)) {
+        for (const face of [1, -1]) {
+          w.teleport(q.x, q.y, face)
+          run(w, 0.3)
+          const f = r.render(w, 160, 48)
+          if (f.sm.some((m) => m === MAT.ORE) && f.sm.some((m) => m === MAT.ORE_GLINT)) seen++
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(0)
+  }, 60_000)
+})
+
 describe('關卡：碰撞', () => {
   it('在窄縫裡全速往上、往下、斜著撞牆：只會輕輕陷進去一點，不會穿過岩石，也不會卡住', () => {
     for (const seed of [1, 2, 3]) {
@@ -1032,6 +1229,12 @@ describe('關卡：危險怎麼影響開船', () => {
           expect(H.heat).toBeGreaterThan(0)
           // 往上衝得比每一個熱泉的上限都快：不再推
           expect(hazardAt(p, v.x, v.y + 5, 0, 20, t, H).ay).toBeCloseTo(0, 6)
+          // 只噴到一頭：那一頭被推起來（力矩；船在熱泉右邊的話左邊那一頭被推起來 = 順時針 = 負的），正對著噴左右抵消
+          const tr = hazardAt(p, v.x + 10, v.y + 5, 0, 0, t, H).tq
+          const tl = hazardAt(p, v.x - 10, v.y + 5, 0, 0, t, H).tq
+          expect(tr, `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeLessThan(-0.1)
+          expect(tl, `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(0.1)
+          expect(Math.abs(hazardAt(p, v.x, v.y + 5, 0, 0, t, H).tq)).toBeLessThan(0.5 * Math.max(-tr, tl))
           // 亂流：噴的時候左右的力一直變（只看還在用力噴的時候：一下一下的那種很快就停了）
           const ax: number[] = []
           for (let k = 0; k < 40; k++) {
@@ -1078,6 +1281,50 @@ describe('關卡：危險怎麼影響開船', () => {
     expect(stalled).toBe(true)
     expect(dark).toBe(true)
     expect(minK).toBeCloseTo(STALL_K, 5)
+  })
+
+  it('被火山打到船殼也受損（跟撞岩壁同一個量表，儀表閃一下）；熱泉噴不會', () => {
+    let seed = 0
+    let c: Volcano | undefined
+    for (seed = 1; seed <= 20 && !c; seed++) c = planLevel(seed).volcanoes.find((v) => v.s > 2 && !Number.isNaN(firstBurst(v)))
+    seed--
+    const hurt = (dx: number): World => {
+      const w = new World(seed, 0, planLevel(seed))
+      w.terrain.sdf = () => 100
+      w.autoPing = false
+      const v = w.level!.plan.volcanoes.find((q) => q.x === c!.x)!
+      w.teleport(v.x + dx, v.y + 6 - BODY_MID)
+      // 只看損傷（撞擊引起的故障在 fault.test.ts 測）
+      w.faults.rearm.fill(Infinity)
+      w.t = firstBurst(v) - 0.3
+      run(w, 2.5, () => {
+        w.input.x = 1e-4
+        w.input.y = 1e-4
+      })
+      return w
+    }
+    // 衝擊波掃過（30 公尺）、再遠一點還會被火山彈打到（70 公尺）
+    for (const dx of [30, 70]) {
+      const w = hurt(dx)
+      expect(w.dent, `${dx} 公尺`).toBeGreaterThan(0.02)
+      expect(w.dentHit).toBeGreaterThan(0.01)
+    }
+    // 熱泉：一直被噴、往上推，船殼不會受損（地熱只會推、燙，不會撞壞船）
+    const plan = planLevel(1)
+    const v = plan.vents.find((q) => q.dir > 0)!
+    const o = newVentNow()
+    let t = 0
+    while (t < 300 && ventNow(v, t, o).a < 0.5) t += 0.05
+    const w = new World(1, 0, { ...plan, vents: [v], volcanoes: [] })
+    w.terrain.sdf = () => 100
+    w.autoPing = false
+    w.teleport(v.x + 8, v.y + 3 - BODY_MID)
+    w.t = t
+    run(w, 4, () => {
+      w.input.x = 1e-4
+      w.input.y = -1
+    })
+    expect(w.dent).toBe(0)
   })
 
   it('冷的水裡螺旋槳結冰：越結越多、推力變小、開不快；全速前後切換震掉一些（3 秒一次）；離開冷水慢慢化掉', () => {

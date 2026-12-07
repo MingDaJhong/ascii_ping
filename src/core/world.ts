@@ -20,7 +20,7 @@
 import { Camera } from './camera'
 import { breachSev, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, type FaultKey } from './fault'
 import { hash1 } from './noise'
-import { hazardAt, newHaz, newVentNow, newVolcNow, snagPos, snagTouch, ventNow, volcNow, type Haz } from './level/env'
+import { hazardAt, newHaz, newVentNow, newVolcNow, snagOn, snagPos, snagTouch, SNAG_LEAVE, ventNow, volcNow, type Haz } from './level/env'
 import { Level } from './level/level'
 import type { LevelPlan } from './level/plan'
 import { Blips, Bubbles, fishNear, type Fish } from './ocean'
@@ -88,6 +88,27 @@ export const TURN_T = 1.3
 /** 船身加指揮塔、桅杆的上下中間（局部座標 v；龍骨 -4.6，桅杆頂 12.4） */
 const BODY_MID = 3.9
 /**
+ * 熱泉、冷泉、噴發柱只噴到船的一頭（Haz.tq）：那一頭被推起來。角加速度 = TILT_G × 力矩 × cos(斜了多少)
+ * （垂直的時候往上推的力沿著船身，不會再轉）- TILT_K × sin(斜了多少)（壓艙水、浮力把船扳平）- TILT_D × 角速度（水的阻力）。
+ * 停在 tan(角度) = TILT_G × 力矩 / TILT_K：熱泉噴到一頭大約 60°～75°，噴發柱 80° 以上（接近垂直）。
+ * 熱泉、冷泉只是推斜，不會故障（翻覆只有火山的撞擊才會）
+ */
+const TILT_G = 1
+const TILT_K = 3
+const TILT_D = 2.2
+/**
+ * 翹起來的船身不能插進岩壁：碰撞框轉過去以後，每個圓最多比平的時候再陷進去多少（公尺）；
+ * 從現在的角度一小段一小段（弧度）轉過去試，中間卡住就停在那裡
+ */
+const TILT_PAD = 0.3
+const TILT_STEP = 0.1
+/**
+ * 打光：斜得少（跟平常的俯仰差不多）的時候光跟著船轉（查表，比較快）；斜得多才把光轉回世界的方向
+ * （光一直從上面來，不然翹到垂直、翻過去的時候從旁邊、下面打光；整艘每個取樣點現算）。中間慢慢換過去
+ */
+const LIGHT_A0 = 0.22
+const LIGHT_A1 = 0.6
+/**
  * 結冰：冰會結到「冷度 × ICE_COLD」為止（有點冷的水結一層薄冰、冷泉的鹵水結滿），全速開的時候每秒補上差距的 ICE_RATE；
  * 冰滿的時候推力剩多少（1 - ICE_LOSS）；熱的地方每秒化多少（乘在熱度上）、離開冷水每秒化多少
  */
@@ -146,10 +167,17 @@ const HULL_AFTER = 0.15
 const HULL_GRACE = 10
 /**
  * 火山打到潛水艇（Haz.hit：噴發柱正面、衝擊波、火山彈）超過 HIT_MIN 才算一次撞擊，同一次至少隔 HIT_EVERY 秒才再算。
- * 每次撞擊照雜湊決定有沒有故障、哪一種、多嚴重：越強越容易出事、越嚴重（大部分是輕微的，偶爾很慘）
+ * 每次撞擊照雜湊決定有沒有故障、哪一種、多嚴重：越強越容易出事、越嚴重（大部分是輕微的，偶爾很慘）。
+ * 船殼也受損（跟撞岩壁的同一個量表 dent）：每次加 HIT_DENT × 猛的程度^1.6（最多 HIT_DENT_MAX）：
+ * 衝擊波、噴發柱的邊上 3% 左右，火山彈一下 13%，噴發柱正中間兩三成，超級火山特大爆發快一半；停機的時候被噴到也一樣。
+ * 量表滿的那一下破洞多嚴重照撞得多猛（換算成撞岩壁的速度：HIT_V0 + HIT_V × 猛的程度）
  */
 export const HIT_MIN = 0.3
 const HIT_EVERY = 1.2
+export const HIT_DENT = 0.16
+const HIT_DENT_MAX = 0.5
+const HIT_V0 = 4
+const HIT_V = 8
 /** 海流很強（> CURRENT_JAM m/s）還全速頂著開：每 CURRENT_EVERY 秒有一次機會把舵扳到卡住 */
 export const CURRENT_JAM = 5
 const CURRENT_EVERY = 3
@@ -253,6 +281,8 @@ export class World {
   private currentT = 0
   private wasFrozen = false
   private snagT = -Infinity
+  /** 上一次纏住的是哪一團漂流網（plan.snags 的第幾個）：離開它以前不會再被它纏上（-1 = 沒有） */
+  private snagLast = -1
   private readonly hazBubble: Float64Array
   private readonly degasBubble: Float64Array
   private boilAcc = 0
@@ -275,6 +305,17 @@ export class World {
     hole: 0, holeU: 0, holeV: 0,
   }
   private readonly hitOut: SubPose = { ...this.poseOut }
+  private readonly fitOut: SubPose = { ...this.poseOut }
+  /** 碰撞框每個圓在平的時候離岩壁多遠（減掉半徑；tiltFit 用，先配好） */
+  private readonly fit0 = new Float64Array(HITBOX.length)
+  /**
+   * 船身斜了多少（弧度，逆時針）：噴到一頭被推斜的（tiltJ、角速度 tiltW）；
+   * 畫面上的角度（tiltA：翻覆 + 搖 + 被推斜的，被岩壁擋住的話少一點）和那時候沒擋之前的角度（tiltRaw）
+   */
+  private tiltJ = 0
+  private tiltW = 0
+  private tiltA = 0
+  private tiltRaw = 0
   /** 轉身：從哪一邊轉過來、轉到哪裡了（0～1，1 = 沒在轉）、反方向按了多久；這次船頭轉向鏡頭（1）還是船尾（-1）、轉過幾次 */
   private turnFrom = 1
   private turnP = 1
@@ -309,30 +350,119 @@ export class World {
 
   /**
    * 畫面用的姿勢：加上一點上下浮動、俯仰的晃動（不影響碰撞）。
-   * 翻覆的時候（faults.flipE 0 → 1）整艘在水裡翻過去：船頭（或船尾）轉向鏡頭、同時在畫面上轉半圈，
-   * 最後上下顛倒、船頭還是朝原來那邊（k 變號、俯仰角多 π）。繞著船身的中間轉（BODY_MID），不是繞原點：
-   * 翻過去以後碰撞框還是在同一個範圍裡（上下對調），通道一樣過得去
+   * 船身斜（翻覆翹起來、扶正的時候搖、熱泉噴發柱噴到一頭）都是在畫面上的俯仰：船頭或船尾往上翹，
+   * 繞著船身的中間轉（BODY_MID），不是繞原點；船頭一直朝原來那邊（不轉體）。翹起來的時候碰到岩壁就停在那裡（tiltFit）
    */
   pose(): SubPose {
-    return this.poseInto(this.poseOut, this.faults.flipE, this.faults.rock)
+    return this.poseInto(this.poseOut, this.tiltFor(this.tiltNow()))
   }
 
-  /** 碰撞用的姿勢：翻到一半的時候照比較近的那一邊（正的或整個翻過去），不會因為翻到一半變得又高又長卡在通道裡 */
+  /**
+   * 碰撞用的姿勢：一律是平的。翹起來（翻覆、被推斜）只是畫面，碰撞照平的：
+   * 不然翹到垂直的時候變得又高又窄，卡在通道裡（畫面上翹起來的角度另外被岩壁擋住，不會畫進岩石裡）
+   */
   hitPose(): SubPose {
-    return this.poseInto(this.hitOut, this.faults.flipE < 0.5 ? 0 : 1, 0)
+    return this.poseInto(this.hitOut, 0)
   }
 
-  private poseInto(p: SubPose, e: number, rock: number): SubPose {
+  /** 現在該斜多少（還沒被岩壁擋）：翻覆翹起來 + 扶正的時候搖 + 被推斜的 */
+  private tiltNow(): number {
+    const F = this.faults
+    const e = F.flipE
+    return F.flipA * e * e * (3 - 2 * e) + F.rock + this.tiltJ
+  }
+
+  /**
+   * 斜 raw 的話畫面上實際斜多少（被岩壁擋住的話少一點）：每一步算一次（tiltStep）；
+   * 這一步算過一樣的角度就直接用（畫面一格叫好幾次 pose()）；暫停的時候改了翻覆（除錯）也會重算
+   */
+  private tiltFor(raw: number): number {
+    if (raw === this.tiltRaw) return this.tiltA
+    this.tiltRaw = raw
+    this.tiltA = !this.level ? raw : this.tiltFit(this.tiltA, raw)
+    return this.tiltA
+  }
+
+  /**
+   * 從畫面上現在的角度 from 轉到 to，最多轉得到哪裡：碰撞框繞著船身中間轉，每個圓都不能比平的時候再陷進岩壁 TILT_PAD 以上。
+   * 一小段一小段（TILT_STEP）往前試，卡住的那一段再二分法找。要一路轉得過去才算：狹窄的通道裡翹不起來，停在一個小角度，
+   * 不會因為整個翻過去（180°）剛好放得下就一下子跳過去。現在的角度已經放不下（船開進比較窄的地方）的話從平的重新轉
+   */
+  private tiltFit(from: number, to: number): number {
+    const q = this.poseInto(this.fitOut, 0)
+    for (let i = 0; i < HITBOX.length; i++) {
+      const [u, v, r] = HITBOX[i]
+      toWorld(q, u, v, this.tmp)
+      this.fit0[i] = Math.min(0, this.terrain.sdf(this.tmp.x, this.tmp.y) - r) - TILT_PAD
+    }
+    let a = from !== 0 && this.tiltOk(from) ? from : 0
+    while (a !== to) {
+      const b = Math.abs(to - a) <= TILT_STEP ? to : a + Math.sign(to - a) * TILT_STEP
+      if (this.tiltOk(b)) {
+        a = b
+        continue
+      }
+      let hi = b
+      for (let k = 0; k < 5; k++) {
+        const m = (a + hi) / 2
+        if (this.tiltOk(m)) a = m
+        else hi = m
+      }
+      return a
+    }
+    return a
+  }
+
+  /** 斜 ang 的時候碰撞框有沒有比平的時候（fit0）陷進岩壁更多 */
+  private tiltOk(ang: number): boolean {
+    const q = this.poseInto(this.fitOut, ang)
+    for (let i = 0; i < HITBOX.length; i++) {
+      const [u, v, r] = HITBOX[i]
+      toWorld(q, u, v, this.tmp)
+      if (this.terrain.sdf(this.tmp.x, this.tmp.y) - r < this.fit0[i]) return false
+    }
+    return true
+  }
+
+  /**
+   * 每一步：被噴到一頭推斜（彈簧：見 TILT_G）、算畫面上的角度（被岩壁擋住的話被推斜的那部分停在那裡，不會一直往牆裡轉）
+   */
+  private tiltStep(dt: number): void {
+    const H = this.haz
+    const a = TILT_G * H.tq * Math.cos(this.tiltJ) - TILT_K * Math.sin(this.tiltJ) - TILT_D * this.tiltW
+    this.tiltW += a * dt
+    this.tiltJ += this.tiltW * dt
+    if (Math.abs(this.tiltJ) < 1e-4 && Math.abs(this.tiltW) < 1e-4) this.tiltJ = this.tiltW = 0
+    const raw = this.tiltNow()
+    // 船動了：一樣的角度也要重算（岩壁不一樣了）
+    this.tiltRaw = NaN
+    const got = this.tiltFor(raw)
+    const over = raw - got
+    if (over !== 0 && this.tiltJ * over > 0) {
+      // 擋住了：被推斜的那部分退回擋住的地方、停住
+      this.tiltJ -= Math.sign(over) * Math.min(Math.abs(this.tiltJ), Math.abs(over))
+      this.tiltW = 0
+      this.tiltRaw = this.tiltNow()
+      this.tiltA = got
+    }
+  }
+
+  /** 畫面上船身斜了多少（弧度，逆時針；翻覆、被推斜，被岩壁擋過）：HUD、測試用 */
+  get tilt(): number {
+    return this.tiltA
+  }
+
+  private poseInto(p: SubPose, ang: number): SubPose {
     const s = this.sub
     const t = this.t
-    const ee = e * e * (3 - 2 * e)
-    const ang = Math.PI * ee * this.faults.flipDir
     p.x = s.x + BODY_MID * Math.sin(ang)
     p.y = s.y + BODY_MID * (1 - Math.cos(ang)) + 0.16 * Math.sin(t * 0.8) + 0.06 * Math.sin(t * 1.9 + 1)
-    p.pitch = s.pitch + 0.012 * Math.sin(t * 0.55) + ang + rock
-    p.flip = ang
-    p.k = e > 0 ? s.k * Math.cos(Math.PI * ee) : s.k
-    p.kz = e > 0 ? this.faults.flipDir * Math.sin(Math.PI * ee) : s.kz
+    p.pitch = s.pitch + 0.012 * Math.sin(t * 0.55) + ang
+    // 打光：斜得少的時候光跟著船轉（查表），斜得多把光轉回世界的方向（見 LIGHT_A0）
+    const lk = Math.max(0, Math.min(1, (Math.abs(ang) - LIGHT_A0) / (LIGHT_A1 - LIGHT_A0)))
+    p.flip = lk > 0 ? ang * lk * lk * (3 - 2 * lk) : 0
+    p.k = s.k
+    p.kz = s.kz
     p.prop = s.prop
     p.propSpeed = s.propSpeed
     p.t = t
@@ -366,6 +496,8 @@ export class World {
     this.offT = 0
     this.grace = 0
     this.faults.clear()
+    this.tiltJ = this.tiltW = this.tiltA = this.tiltRaw = 0
+    this.snagLast = -1
     this.hullIce = 0
     this.jolt = 0
     this.dent = 0
@@ -391,7 +523,7 @@ export class World {
   }
 
   /**
-   * 除錯（?fault=flip、pnpm frame 的 FAULT=）：直接讓它故障，翻覆直接翻好（看樣子、比 GPU 和 CPU 用）。
+   * 除錯（?fault=flip、pnpm frame 的 FAULT=）：直接讓它故障，翻覆直接翹到底（看樣子、比 GPU 和 CPU 用）。
    * names：flip tangle freeze jam power breach，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、flood=0.5 進水；
    * 用逗號分開，例如 "flip,tangle"；sev 嚴重程度
    */
@@ -438,10 +570,9 @@ export class World {
     return this.stall <= 0 || hash1(Math.floor(this.t * 11), 977) > 0.45
   }
 
-  /** 光錐畫不畫：燈亮著，而且不是轉身、翻覆轉到一半（燈朝著鏡頭或背對鏡頭，平面上的光錐畫不出來） */
+  /** 光錐畫不畫：燈亮著，而且不是轉身轉到一半（燈朝著鏡頭或背對鏡頭，平面上的光錐畫不出來） */
   get lamp(): boolean {
-    const e = this.faults.flipE
-    return Math.abs(this.sub.k) >= 0.35 && (e < 0.2 || e > 0.8) && this.lampOn
+    return Math.abs(this.sub.k) >= 0.35 && this.lampOn
   }
 
   /**
@@ -484,9 +615,10 @@ export class World {
       if (throttle === 0) brakeX = BRAKE_X
       if (lift === 0) brakeY = BRAKE_Y
     }
-    // 故障：翻覆的時候壓艙水反了（↑ 變往下）而且弱；舵卡死的時候升降卡在一個地方（不聽方向鍵）；冰封全部凍住
+    // 故障：翻覆的時候升降很弱，翹過垂直（上下顛倒）的話壓艙水反了（↑ 變往下）；舵卡死的時候升降卡在一個地方（不聽方向鍵）；
+    // 冰封全部凍住
     const F = this.faults
-    if (F.has(FAULT.FLIP)) lift = -0.7 * lift
+    if (F.has(FAULT.FLIP)) lift *= Math.abs(this.tiltA) > Math.PI / 2 ? -0.7 : 0.4
     if (F.has(FAULT.JAM)) {
       lift = F.jamY
       brakeY = 0
@@ -513,6 +645,7 @@ export class World {
     s.y += s.vy * dt
     this.collide(dt)
     this.unwedge(dt)
+    this.tiltStep(dt)
     // 往上的時候船頭抬起來（朝左的話船頭在左邊：逆時針的俯仰角是負的；轉身轉到一半是平的）
     const pitch = s.k * Math.max(-0.14, Math.min(0.14, s.vy * 0.06))
     s.pitch += (pitch - s.pitch) * Math.min(1, dt * 1.2)
@@ -598,7 +731,7 @@ export class World {
   private steer(dt: number): void {
     const s = this.sub
     const input = this.input
-    // 翻覆的時候不能轉身（翻轉跟轉身都會動到偏航角）；翻的那一下如果正在轉身，直接轉完
+    // 翻覆（翹起來）的時候不能轉身：船頭朝上、上下顛倒的時候轉身看起來很怪；翹的那一下如果正在轉身，直接轉完
     if (this.faults.flipE > 0) {
       this.turnP = 1
       this.holdOpp = 0
@@ -716,9 +849,12 @@ export class World {
     }
     this.wasFrozen = F.has(FAULT.FREEZE)
     const seed = plan.seed
-    // 火山撞擊：越強越容易出事、越嚴重
-    if (H.hit > HIT_MIN && t - this.hitT > HIT_EVERY && !this.off) {
+    // 火山撞擊：船殼受損（停機的時候也會）；沒停機的話還可能故障，越強越容易出事、越嚴重
+    if (H.hit > HIT_MIN && t - this.hitT > HIT_EVERY) {
       this.hitT = t
+      this.damage(Math.min(HIT_DENT_MAX, HIT_DENT * H.hit ** 1.6), HIT_V0 + HIT_V * H.hit)
+    }
+    if (this.hitT === t && !this.off) {
       const n = ++this.hitN
       this.jolt = Math.min(1.5, this.jolt + 0.3 + 0.4 * H.hit)
       const f = impactFault(n, seed, H.hit)
@@ -728,7 +864,7 @@ export class World {
         if (F.start(k, sev, t)) {
           this.burst(10 + 6 * sev, 1)
           if (k === FAULT.FLIP) {
-            // 翻過去的那一下整艘被甩開
+            // 翹起來的那一下整艘被甩開
             s.vx += (hash1(n, seed + 7019) - 0.5) * 12
             s.vy += 3 + 3 * hash1(n, seed + 7027)
             this.jolt = 1.5
@@ -745,10 +881,14 @@ export class World {
         if (hash1(++this.hitN * 3, seed + 7013) < 0.3) F.start(FAULT.JAM, cur > 9 ? 2 : 1, t)
       }
     } else this.currentT = Math.max(0, this.currentT - dt)
-    // 漂流網、纏絲水母：碰到船尾就纏住螺旋槳（大的纏得比較嚴重）
-    const sev = snagTouch(plan, s.x, s.y, this.sub.k, t)
-    if (sev > 0 && t - this.snagT > 1 && F.start(FAULT.TANGLE, sev, t)) {
+    // 漂流網、纏絲水母：碰到船尾就纏住螺旋槳（大的纏得比較嚴重）。
+    // 剛甩掉的那一團，離開它（SNAG_LEAVE 公尺外）以前不會再纏上：修的時候船停在網子裡、被海流沖得前前後後，
+    // 以前修好、過了 REARM 秒又被同一團纏住（照路線開大約兩成是同一團連著纏），玩起來像一直卡在同一個地方
+    if (this.snagLast >= 0 && !snagOn(plan.snags[this.snagLast], s.x, s.y, this.sub.k, t, SNAG_LEAVE)) this.snagLast = -1
+    const sn = snagTouch(plan, s.x, s.y, this.sub.k, t, this.snagLast)
+    if (sn >= 0 && t - this.snagT > 1 && F.start(FAULT.TANGLE, plan.snags[sn].sev, t)) {
       this.snagT = t
+      this.snagLast = sn
       this.burst(8, 2)
     }
     // 撞岩壁的損傷滿了：破洞（同時已經有兩種故障的話先等著，量表停在滿的，一有空檔就破）
@@ -766,13 +906,17 @@ export class World {
     this.wasBreached = bs > 0
   }
 
-  /**
-   * 撞進岩壁（速度 v m/s，只算往牆裡的那一部分）：累積損傷（關卡才有）。量表滿的那一下照雜湊、撞得多猛決定破洞多嚴重；
-   * 已經破洞了還猛撞的話洞變大
-   */
+  /** 撞進岩壁（速度 v m/s，只算往牆裡的那一部分）：累積損傷（關卡才有） */
   private dentBy(v: number): void {
-    if (v <= DENT_V) return
-    const d = DENT_K * (v - DENT_V) * (v - DENT_V)
+    if (v > DENT_V) this.damage(DENT_K * (v - DENT_V) * (v - DENT_V), v)
+  }
+
+  /**
+   * 船殼受損 d（撞岩壁、被火山打到；量表 dent，不會自己消退）。v：撞得多猛（撞岩壁的速度，m/s；火山的撞擊換算過），
+   * 量表滿的那一下照雜湊和這個決定破洞多嚴重；已經破洞了還猛撞（一下超過 DENT_WORSE）的話洞變大
+   */
+  private damage(d: number, v: number): void {
+    if (d <= 0) return
     const F = this.faults
     this.dentT = this.t
     this.dentHit = d

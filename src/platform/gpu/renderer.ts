@@ -333,7 +333,7 @@ export class GpuRenderer {
           buf[4 * o] = sdf[o]
           buf[4 * o + 1] = nx[o]
           buf[4 * o + 2] = ny[o]
-          buf[4 * o + 3] = mat[o] // 岩石的種類（冰 = 1）
+          buf[4 * o + 3] = mat[o] // 岩石的種類（TMAT：冰 = 1、礦石 = 2）
         }
         this.upload('terr', slot * STRIDE, 0, STRIDE, ROWS, buf)
         this.slotChunk[slot] = ch

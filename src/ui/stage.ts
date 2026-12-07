@@ -37,6 +37,8 @@ export class Stage {
   readonly el: HTMLDivElement
   readonly screen: AsciiScreen
   private dirty = true
+  /** 畫面（canvas）在畫面區裡的位置、大小（CSS 像素）：畫面上看得到的世界剛好鋪滿這一塊（疊在畫面上的 DOM 照這個對位置） */
+  readonly box = { x: 0, y: 0, w: 0, h: 0 }
   private ro: ResizeObserver
   private glOn = false
   private look: Look = { color: true, glow: true }
@@ -76,6 +78,10 @@ export class Stage {
     const top = Math.round((rect.top + (rect.height - cssH) / 2) * dpr) / dpr - rect.top
     this.screen.canvas.style.left = `${left}px`
     this.screen.canvas.style.top = `${top}px`
+    this.box.x = left
+    this.box.y = top
+    this.box.w = cssW
+    this.box.h = cssH
     return changed
   }
 

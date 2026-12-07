@@ -12,10 +12,12 @@
  *   4. 最後挖出核心（碰撞框沿著路線、支線掃過去 + CORE_PAD）：上面疊了什麼都挖掉，所以一定過得去
  *
  * 冰層：冰的區域（Zone.ice，一塊長方形）裡，冰層底（top - 2）以上的岩石都是冰；冰脊、冰柱也是冰（TMAT.ICE，畫面是淡藍色）
+ * 礦脈區（plan.ores）：裡面的岩石（不是冰的）大部分是礦石（TMAT.ORE，聲納的回波只有一半）；邊界、中間夾的普通岩石照雜訊。
+ * 只換岩石的種類，密度不變（地形的形狀跟沒有礦一樣）
  */
 import { clamp, fbm2, hash1, smoothstep } from '../noise'
 import { DMAX, TMAT, Y0, Y1, type Shape } from '../terrain'
-import { allSegs, ED, EL, ER, EU, type LevelPlan, type Seg, STYLE, type Zone, yOn } from './plan'
+import { allSegs, ED, EL, ER, EU, type LevelPlan, type Ore, ORE_EDGE, type Seg, STYLE, type Zone, yOn } from './plan'
 
 /** 地形特徵影響多遠（跟 terrain.ts 的 REACH 一樣：距離記到 DMAX 為止） */
 const REACH = DMAX + 2
@@ -143,6 +145,9 @@ export class CaveShape implements Shape {
   /** 這一欄碰得到的岩壁樣子（Zone.style）、在這一欄左右的權重 */
   private nsty: Zone[] = []
   private nstyW: number[] = []
+  /** 這一欄碰得到的礦脈區、在這一欄左右的權重 */
+  private nore: Ore[] = []
+  private noreW: number[] = []
   /** 魚群用：每一欄有哪幾段路線、支線（隨便挑一段，魚會在每一層出現） */
   private readonly flat: Seg[]
 
@@ -211,6 +216,13 @@ export class CaveShape implements Shape {
       if (!z.style || x < z.x0 - 15 || x > z.x1 + 15) continue
       this.nsty.push(z)
       this.nstyW.push(smoothstep(z.x0 - 15, z.x0 + 15, x) * smoothstep(z.x1 + 15, z.x1 - 15, x))
+    }
+    this.nore.length = 0
+    this.noreW.length = 0
+    for (const o of this.plan.ores ?? []) {
+      if (x <= o.x0 - ORE_EDGE || x >= o.x1 + ORE_EDGE) continue
+      this.nore.push(o)
+      this.noreW.push(smoothstep(o.x0 - ORE_EDGE, o.x0 + ORE_EDGE, x) * smoothstep(o.x1 + ORE_EDGE, o.x1 - ORE_EDGE, x))
     }
     return false
   }
@@ -350,6 +362,19 @@ export class CaveShape implements Shape {
     const k = 3
     const hk = Math.max(k - Math.abs(F - C), 0) / k
     F = Math.min(F, C) - hk * hk * k * 0.25
+    // 礦脈區：岩石換成礦石（只看岩壁表面附近：再深的岩石畫面、聲納都碰不到）。
+    // 邊上慢慢變少、邊界彎彎曲曲，中間偶爾夾一塊普通的岩石：礦是一塊一塊的，不是一個方框
+    if (mat === TMAT.ROCK && F < 10) {
+      for (let q = 0; q < this.nore.length; q++) {
+        const o = this.nore[q]
+        if (y <= o.y0 - ORE_EDGE || y >= o.y1 + ORE_EDGE) continue
+        const w = this.noreW[q] * smoothstep(o.y0 - ORE_EDGE, o.y0 + ORE_EDGE, y) * smoothstep(o.y1 + ORE_EDGE, o.y1 - ORE_EDGE, y)
+        if (w > 0.2 && w * (0.8 + 0.9 * fbm2(x / 16, y / 11, 2, o.seed + 61)) > 0.5) {
+          mat = TMAT.ORE
+          break
+        }
+      }
+    }
     this.mat = mat
     this.clear = C < 0 ? -C : 0
     return F

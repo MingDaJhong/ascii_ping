@@ -42,8 +42,11 @@ const REACH = DMAX + 2
 /** 岩壁的起伏只算到離岩壁多遠（公尺）；最後 7 公尺慢慢淡掉 */
 const ROUGH = DMAX + 6
 
-/** 岩石的種類（Chunk.mat）：畫面照這個上色（冰是淡藍色、探照燈照得進去比較深） */
-export const TMAT = { ROCK: 0, ICE: 1 } as const
+/**
+ * 岩石的種類（Chunk.mat）：畫面照這個上色（冰是淡藍色、探照燈照得進去比較深）；
+ * 礦石（關卡的礦脈區）吸收聲波，聲納的回波只有一半（sonar.ts 的 ORE_ECHO），探照燈下是暗暗的金屬色、一點一點反光
+ */
+export const TMAT = { ROCK: 0, ICE: 1, ORE: 2 } as const
 
 /**
  * 地形的形狀：密度函數（正的是岩石，數值大約是到岩壁的距離）。一欄一欄算：column(x) 先把這一欄共用的東西算好
@@ -341,6 +344,17 @@ export class Terrain {
     const top = s[i] + (s[i + 1] - s[i]) * tx
     const bot = s[i + STRIDE] + (s[i + STRIDE + 1] - s[i + STRIDE]) * tx
     return top + (bot - top) * ty
+  }
+
+  /** 最近一格的岩石種類（TMAT；地形塊還沒算好就當一般的岩石） */
+  matAt(x: number, y: number): number {
+    if (y <= Y0 || y >= Y1) return TMAT.ROCK
+    const k = Math.floor(x / CHUNK_M)
+    if (!this.has(k)) return TMAT.ROCK
+    const ch = this.chunk(k)
+    const a = Math.min(CHUNK - 1, Math.max(0, Math.floor((x - k * CHUNK_M) / TEX)))
+    const b = Math.min(ROWS - 1, Math.max(0, Math.floor((y - Y0) / TEX)))
+    return ch.mat[b * STRIDE + a]
   }
 
   /** 最近一格的法向量（往外），寫到 out */

@@ -62,8 +62,9 @@ export interface SubPose {
   /** 最近一次 ping 過了多久（秒；聲納罩亮一下） */
   pingAge: number
   /**
-   * 翻覆翻了多少（弧度，已經算在 pitch 裡；0 = 沒翻）：打光要照世界的方向（光從上面來），
-   * 翻過去的時候把光轉回來，不然整艘從下面打光。翻了的時候不查表（表是正的打光）
+   * 打光要轉回來多少（弧度，已經算在 pitch 裡；0 = 不轉）：船身翹起來（翻覆、被噴發柱推斜）的時候打光照世界的方向
+   * （光從上面來），不然翹到垂直的時候從旁邊打光、翻過去的時候從下面打光。不是 0 的時候不查表（表是平的打光），
+   * 剛好 ±π（整個翻過去）的時候查翻過去的表
    */
   flip: number
   /** 船殼的冰（0～1：冰殼蓋住多少船身）、纏在螺旋槳上的東西（0～1：纏得多嚴重） */
@@ -281,7 +282,7 @@ const STILL_R: SubPose = {
   hole: 0, holeU: 0, holeV: 0,
 }
 const STILL_L: SubPose = { ...STILL_R, k: -1 }
-// 翻過去（上下顛倒，翻覆）的表：打光轉回世界的方向，跟正的不一樣，所以另外兩張
+// 翻過去（上下顛倒，危急的翻覆）的表：打光轉回世界的方向，跟正的不一樣，所以另外兩張
 const STILLS: SubPose[] = [STILL_R, STILL_L, { ...STILL_R, flip: Math.PI }, { ...STILL_L, flip: Math.PI }]
 
 /** 整個翻過去了（SubPose.flip = ±π）：可以查翻過去的表 */
@@ -349,16 +350,17 @@ export class SubSprite {
 
   /**
    * 每一格畫潛水艇之前叫一次：現在朝的那一邊的表要算好；轉身的時候（不查表）每格算一點兩邊的表，
-   * 大約 12 格算完一張（2.5× 每格 2 毫秒左右），轉完就有得查。翻覆翻到一半的時候（0.7 秒）每格算一點翻過去的兩張，
-   * 翻好以後（上下顛倒，可能要好幾秒才修好）就查翻過去的表
+   * 大約 12 格算完一張（2.5× 每格 2 毫秒左右），轉完就有得查。船身翹起來的時候（不查表）每格算一點這一邊平的表
+   * （放平以後要查），翹過垂直的話也算翻過去的表（危急的翻覆整個翻過去、可能要好幾秒才修好，那時候查翻過去的表）
    */
   prepare(p: SubPose, mps: number): void {
     if (mps !== this.mps) this.alloc(mps)
     const full = flippedFull(p)
     const n = Math.ceil(this.nv / 12)
     if (p.flip !== 0 && !full) {
-      this.fill(2, n)
-      this.fill(3, n)
+      const side = p.k < 0 ? 1 : 0
+      this.fill(side, n)
+      if (Math.cos(p.flip) < 0) this.fill(side + 2, n)
     } else if (p.kz > 1e-6 || p.kz < -1e-6) {
       this.fill(0, n)
       this.fill(1, n)
@@ -395,7 +397,7 @@ export class SubSprite {
 
   private shadeBody(X: number, V: number, p: SubPose, mps: number): boolean {
     if (mps !== this.mps) this.alloc(mps)
-    // 轉身中、翻到一半：整艘現算
+    // 轉身中、翹起來（打光要轉回來）：整艘現算
     const full = flippedFull(p)
     if (p.kz > 1e-6 || p.kz < -1e-6 || (p.flip !== 0 && !full)) return shadeSub(X, V, p, mps)
     const left = p.k < 0
@@ -1044,7 +1046,7 @@ function blurDisc(): number {
 // ── 打光 ─────────────────────────────────────────────────────────────
 let YK = 1
 let YZ = 0
-/** 翻覆翻了多少（SubPose.flip）的 cos、sin：打光照世界的方向 */
+/** 打光轉回來多少（SubPose.flip：船身翹起來）的 cos、sin：打光照世界的方向 */
 let FC = 1
 let FS = 0
 
@@ -1055,7 +1057,7 @@ function light(): number {
   const nw = NW * n
   const sx = nu * YK - nw * YZ
   const sy = NV * n
-  // 翻覆的時候畫面座標跟著船轉了：法向量轉回世界的方向再打光（光一直從上面來）
+  // 船身翹起來的時候畫面座標跟著船轉了：法向量轉回世界的方向再打光（光一直從上面來）
   const nx = sx * FC - sy * FS
   const ny = sx * FS + sy * FC
   const nz = Math.min(1, Math.max(0, nu * YZ + nw * YK))
