@@ -1,7 +1,7 @@
 /**
  * 故障與緊急搶修（關卡用；core 不碰 DOM，按鍵由畫面那一層轉成 press()）。
  *
- * 六種故障，每種有輕微、嚴重、危急三級（sev 1～3），各有自己的修法（都只用原本就有的鍵：方向鍵、空白鍵）：
+ * 七種故障，每種有輕微、嚴重、危急三級（sev 1～3），各有自己的修法（都只用原本就有的鍵：方向鍵、空白鍵）：
  * - 翻覆（FLIP）：火山的衝擊波、噴發柱正面打到，壓艙水全衝到一頭：船頭（或船尾）整個翹起來，輕微的大約 70°、
  *   嚴重的超過垂直、危急的整個翻過去（上下顛倒）。推力剩一半不到；超過垂直的時候壓艙水反了（↑ 變往下），沒超過的話升降很弱。
  *   修法：← → 交替快按（前後輪流灌壓艙水，把船搖平）。不按的話進度慢慢退回去（水把船壓回去）
@@ -13,22 +13,28 @@
  *   修法：照畫面上的順序按方向鍵（手動校正）；按錯從頭來。拖太久（JAM_WORSEN 秒）沒修好會更嚴重、順序更長
  * - 系統當機（POWER）：火山的衝擊、火山彈打到，電力系統跳掉：聲納、燈全暗，推進器時有時無。
  *   過幾秒會自己恢復（暫時的）；空白鍵抓時機重新開機可以快一點
- * - 船殼破洞（BREACH）：撞岩壁、被火山打到的損傷累積到滿（World.dent，不會自己消退）就破一個洞，開始進水：越來越重、往下沉，
- *   水滿了整艘斷電、沉到底。修法：空白鍵抓時機（游標掃到亮的那一格的時候按，焊一片補丁）；補好以後抽水機把水抽掉，
- *   水位降下來才恢復電力。沉到底、斷電了也修得好（補丁是手動焊的，不用電）
+ * - 船殼破洞（BREACH）：撞岩壁、被火山打到、翻覆了還頂著岩壁開的損傷累積到滿（World.dent，不會自己消退）就破一個洞，
+ *   開始進水：越來越重、往下沉，水滿了整艘斷電、沉到底。修法是全遊戲最難的：焊好幾道（NEED_PATCH），每一道要在游標掃過去的
+ *   同一趟裡，把軌道上每個焊點（WELD_PTS 個，很窄）都抓準按到；漏掉一個這一道重來，按在沒有焊點的地方會燒穿：
+ *   焊好的退半道、水一下子衝進來一點（WELD_SURGE）。游標也比冰封、當機快。補好以後抽水機把水抽掉，
+ *   水位降下來才恢復電力。沉到底、斷電了也修得好（補丁是手動焊的，不用電）：水已經進滿了，燒穿只是這一道重來、
+ *   焊好的不會再退（不然手比較慢的人退的比焊的多，永遠補不好）
+ * - 螺旋槳損壞（PROP）：螺旋槳轉著的時候打到、磨到岩石（倒車撞上去、翻覆了船尾頂著海底還催油門）：葉片打彎，推力剩一點、
+ *   轉起來一頓一頓、整艘抖。修法：按住空白鍵試轉（轉速從 0 一直升），轉速到綠色那一段的時候放開（校正一次）；
+ *   太早、太晚放開，或按著不放超轉，都算失敗。跟其他的都不一樣：要看著量表按住、抓放開的時機
  *
  * 公平：同時最多 MAX_ACTIVE 種；修好以後同一種至少隔 REARM 秒才會再來；每一種都修得好（不會卡死在故障裡）。
  * 發生、惡化、亂數都照雜湊（第幾次）決定，同樣的操作每次都一樣（測試、pnpm frame 才能重現）
  */
 import { hash1 } from './noise'
 
-export const FAULT = { FLIP: 0, TANGLE: 1, FREEZE: 2, JAM: 3, POWER: 4, BREACH: 5 } as const
-export const NFAULT = 6
+export const FAULT = { FLIP: 0, TANGLE: 1, FREEZE: 2, JAM: 3, POWER: 4, BREACH: 5, PROP: 6 } as const
+export const NFAULT = 7
 export type FaultKey = 'left' | 'right' | 'up' | 'down' | 'space'
 /** 舵卡死的順序：0 ←、1 →、2 ↑、3 ↓ */
 export const SEQ_KEYS: readonly FaultKey[] = ['left', 'right', 'up', 'down']
 
-export const FAULT_NAME = ['翻覆', '螺旋槳纏住', '船殼冰封', '舵卡死', '系統當機', '船殼破洞']
+export const FAULT_NAME = ['翻覆', '螺旋槳纏住', '船殼冰封', '舵卡死', '系統當機', '船殼破洞', '螺旋槳損壞']
 export const SEV_NAME = ['', '輕微', '嚴重', '危急']
 
 /** 翻覆：← → 交替幾次才扶得正（照嚴重程度） */
@@ -37,13 +43,28 @@ export const NEED_FLIP = [0, 6, 9, 13]
 export const NEED_TANGLE = [0, 8, 12, 16]
 /** 冰封：空白鍵抓準幾次 */
 export const NEED_ICE = [0, 2, 3, 4]
-/** 破洞：空白鍵抓準幾次才補得好（洞越大補丁越大片） */
-export const NEED_PATCH = [0, 2, 3, 4]
+/** 破洞：焊幾道才補得好（洞越大補丁越大片；每一道要在同一趟裡把每個焊點都抓準） */
+export const NEED_PATCH = [0, 3, 4, 5]
 /**
- * 破洞：幾秒進水進滿（滿了斷電、沉到底）。抓時機大約 1.4～2 秒抓準一次，危急的要抓準 4 次：
- * 14 秒來得及（按錯一兩次也還來得及），但是一邊開一邊修的話很緊
+ * 破洞：游標掃一趟幾秒（比冰封、當機的 QTE_T 快）、一趟有幾個焊點、每個焊點多寬（0～1 的比例）。
+ * 危急的一趟 0.9 秒、3 個焊點、每個 0.1：游標在一個焊點上不到 0.1 秒，兩個焊點之間最少隔 0.14 秒左右，要跟著節奏按
  */
-export const FLOOD_T = [0, 30, 21, 14]
+export const WELD_T = [0, 1.2, 1.05, 0.9]
+export const WELD_PTS = [0, 2, 2, 3]
+export const WELD_W = [0, 0.14, 0.12, 0.1]
+/** 破洞：按錯一下（燒穿）水一下子多進多少（0～1，跟 World.flood 一樣） */
+export const WELD_SURGE = 0.05
+/**
+ * 破洞：幾秒進水進滿（滿了斷電、沉到底）。危急的要焊 5 道，一趟順利的話 0.9 秒一道：
+ * 18 秒來得及（漏掉幾趟、燒穿一兩次也還來得及），但是一邊開一邊修的話很緊
+ */
+export const FLOOD_T = [0, 32, 24, 18]
+/** 螺旋槳損壞：試轉校正幾次才修好、按住多久轉速到最快（秒；越嚴重升得越快，越難抓）、綠色那一段多寬 */
+export const NEED_PROP = [0, 2, 3, 4]
+export const SPIN_T = [0, 1.1, 0.95, 0.8]
+export const SPIN_W = [0, 0.22, 0.16, 0.12]
+/** 螺旋槳損壞：按著超過最快（1）再多這麼多就是超轉（算失敗） */
+const SPIN_OVER = 0.08
 /** 破洞的大小（半徑，公尺；畫面用） */
 export const HOLE_R = [0, 0.55, 0.8, 1.05]
 /** 舵卡死：照順序按幾個方向鍵 */
@@ -67,7 +88,7 @@ export const TANGLE_WORSEN = 5
 export const REARM = 8
 /** 同時最多幾種故障 */
 export const MAX_ACTIVE = 2
-/** 翹起來、放回來要幾秒 */
+/** 壓艙水衝到一頭、抽回來要幾秒（船身照鐘擺跟著轉，見 world.ts 的 TILT_G：比水慢一點才轉到） */
 export const FLIP_T = 0.7
 /**
  * 翻覆翹多高（弧度，照嚴重程度）：輕微 70°、嚴重 95°（超過垂直）、危急整個翻過去（180°，上下顛倒）。
@@ -78,7 +99,10 @@ export const FLIP_ANG = [0, 1.22, 1.66, Math.PI]
 const FLIP_DOWN = 0.6
 /** 每種故障的推力剩幾成（照嚴重程度；冰封是 0） */
 const TANGLE_K = [1, 0.55, 0.3, 0.12]
+const PROP_K = [1, 0.5, 0.3, 0.15]
 export const FLIP_K = 0.45
+/** 扶正的時候每抽一次水，船身往平的方向被推多快（弧度／秒）：一直快按的話船身會壓低一點，停手就慢慢回去 */
+const FLIP_KICK = 0.3
 
 /**
  * 第 n 次撞擊（火山：噴發柱正面、衝擊波、火山彈；猛的程度 st，HIT_MIN 以上）會造成什麼故障：
@@ -109,6 +133,17 @@ export function breachSev(n: number, seed: number, v: number): number {
   return r < p3 ? 3 : r < p3 + p2 ? 2 : 1
 }
 
+/**
+ * 第 n 次螺旋槳損壞多嚴重（1～3）：打到岩石的那一下越猛越嚴重（v：螺旋槳撞進岩壁的速度，m/s；一直磨壞的照 PROP_GRIND_V 算）。
+ * 照雜湊決定：大部分是輕微的，偶爾很慘
+ */
+export function propSev(n: number, seed: number, v: number): number {
+  const r = hash1(n, seed + 7057)
+  const p3 = Math.max(0.05, Math.min(0.45, 0.03 * (v - 5)))
+  const p2 = Math.max(0.2, Math.min(0.45, 0.2 + 0.03 * (v - 5)))
+  return r < p3 ? 3 : r < p3 + p2 ? 2 : 1
+}
+
 export class Faults {
   /** 每種故障的嚴重程度（0 = 沒有）、修到哪裡了（0～1）、發生多久了、什麼時候以後才會再來 */
   readonly sev = new Uint8Array(NFAULT)
@@ -116,15 +151,20 @@ export class Faults {
   readonly age = new Float64Array(NFAULT)
   readonly rearm = new Float64Array(NFAULT)
   /**
-   * 翹到哪裡了（0 平的、1 翹到底；畫面用，碰撞一律照平的）、往哪邊翹（1 逆時針、-1 順時針：每次照雜湊，
-   * 朝右的時候逆時針是船頭往上）、翹到底是幾度（弧度，含方向；修好以後照這個角度放回來，不會一下子跳平）
+   * 壓艙水衝到一頭多少（0 平的、1 全在一頭）、往哪邊翹（1 逆時針、-1 順時針：每次照雜湊，
+   * 朝右的時候逆時針是船頭往上）、水全在一頭的話船身平衡在幾度（弧度，含方向；修好以後照這個角度放回來）。
+   * 船身不是直接擺到這個角度：World 照鐘擺慢慢轉過去（world.ts 的 TILT_G）。畫面用，碰撞一律照平的
    */
   flipE = 0
   flipDir = 1
   flipA = 0
-  /** 扶正的時候搖一下（每交替一次往另一邊晃，慢慢回來；畫面用，弧度） */
-  rock = 0
-  private rockSign = 1
+  /**
+   * 扶正的時候每抽一次水，船身往平的方向被推一下：要加在俯仰角速度上的（弧度／秒；World 拿去用完歸零）。
+   * 以前是每交替一次往另一邊晃（直接加一個角度），看起來一直來回擺、而且角度會跳，不像一艘很重的船
+   */
+  kick = 0
+  /** 上一次 step() 完的 flipE：不一樣的話是外面直接改的（除錯），World 把船身直接擺過去 */
+  private flipE0 = 0
   /** 舵卡在哪裡（升降 -1～1） */
   jamY = 0
   /** 舵卡死：要照順序按的方向鍵（SEQ_KEYS 的第幾個）、按到第幾個 */
@@ -134,6 +174,19 @@ export class Faults {
   /** 抓時機：亮的那一格的中心（0～1）、按錯以後什麼時候才能再按 */
   qteAt = 0.5
   qteLock = -Infinity
+  /** 破洞：這一道的焊點在軌道的哪裡（0～1，由左到右）、幾個、這一趟焊上了哪幾個（位元）、現在是第幾趟（游標每折返一次換一趟） */
+  readonly weldAt = new Float64Array(4)
+  weldN = 0
+  weldHit = 0
+  private weldPass = -1
+  /** 破洞按錯燒穿了：水要一下子多進多少（World 拿去加在 flood 上，用完歸零） */
+  surge = 0
+  /** 破洞：船艙的水進滿了（World 每一步設；燒穿不再退焊好的） */
+  full = false
+  /** 螺旋槳損壞：正在按著試轉嗎、什麼時候開始按的、綠色那一段的中心（0～1） */
+  spinning = false
+  spinT0 = 0
+  spinAt = 0.7
   /** 系統當機還要幾秒自己恢復 */
   powerLeft = 0
   /** 破洞在船身的哪裡（局部座標 u 船頭方向、v 往上；每次照雜湊，在船身中段的側面） */
@@ -178,12 +231,18 @@ export class Faults {
     this.age.fill(0)
     this.rearm.fill(0)
     this.flipE = 0
+    this.flipE0 = 0
     this.flipA = 0
-    this.rock = 0
+    this.kick = 0
     this.jamY = 0
     this.seqN = this.seqK = 0
     this.powerLeft = 0
     this.strain = 0
+    this.weldN = this.weldHit = 0
+    this.weldPass = -1
+    this.surge = 0
+    this.full = false
+    this.spinning = false
   }
 
   /**
@@ -214,7 +273,9 @@ export class Faults {
       this.holeU = -9 + 17 * this.rnd()
       this.holeV = -1.4 + 2.6 * this.rnd()
     }
-    if (k === FAULT.FREEZE || k === FAULT.POWER || k === FAULT.BREACH) this.newWindow()
+    if (k === FAULT.FREEZE || k === FAULT.POWER) this.newWindow()
+    if (k === FAULT.BREACH) this.newWeld()
+    if (k === FAULT.PROP) this.newSpin()
     this.strain = 0
     return true
   }
@@ -224,7 +285,12 @@ export class Faults {
     this.sev[k] = sev
     if (k === FAULT.JAM) this.jam(sev)
     if (k === FAULT.POWER) this.powerLeft = Math.max(this.powerLeft, POWER_T[sev])
-    if (k === FAULT.FREEZE || k === FAULT.BREACH) this.newWindow()
+    if (k === FAULT.FREEZE) this.newWindow()
+    if (k === FAULT.BREACH) this.newWeld()
+    if (k === FAULT.PROP) {
+      this.spinning = false
+      this.newSpin()
+    }
     this.age[k] = 0
     this.strain = 0
   }
@@ -246,24 +312,86 @@ export class Faults {
     this.qteAt = 0.2 + 0.6 * this.rnd()
   }
 
-  /** 現在要抓時機的是哪一種故障（破洞最先：一直在進水；再來冰封；沒有 = -1） */
-  get qteFor(): number {
+  /**
+   * 破洞：下一道的焊點（一趟 WELD_PTS 個）。軌道切成幾段、每段裡放一個（不在段的邊上）：
+   * 不會擠在一起（兩個之間最少隔一段的六成）、不會在最邊邊（游標在邊上折返，停留比較久，太好抓）
+   */
+  private newWeld(): void {
+    const n = WELD_PTS[this.sev[FAULT.BREACH]]
+    const seg = 0.8 / n
+    this.weldN = n
+    this.weldHit = 0
+    for (let i = 0; i < n; i++) this.weldAt[i] = 0.1 + seg * (i + 0.3 + 0.4 * this.rnd())
+  }
+
+  /** 螺旋槳：下一次試轉的綠色那一段（不會太低：要按住一陣子；也不會貼著最快：超轉的那一頭要留一點） */
+  private newSpin(): void {
+    this.spinAt = 0.45 + 0.4 * this.rnd()
+  }
+
+  /** 空白鍵現在修哪一種（破洞最先：一直在進水；再來冰封、螺旋槳；當機最後：會自己恢復；沒有 = -1） */
+  get spaceFor(): number {
     if (this.sev[FAULT.BREACH] > 0) return FAULT.BREACH
     if (this.sev[FAULT.FREEZE] > 0) return FAULT.FREEZE
+    if (this.sev[FAULT.PROP] > 0) return FAULT.PROP
     if (this.sev[FAULT.POWER] > 0) return FAULT.POWER
     return -1
   }
 
+  /** 現在要抓時機（游標）的是哪一種：破洞、冰封、當機（輪到螺旋槳試轉的時候、沒有的時候是 -1） */
+  get qteFor(): number {
+    const k = this.spaceFor
+    return k === FAULT.PROP ? -1 : k
+  }
+
+  /** 游標掃一趟幾秒（破洞比較快） */
+  get qteT(): number {
+    return this.qteFor === FAULT.BREACH ? WELD_T[this.sev[FAULT.BREACH]] : QTE_T
+  }
+
   /** 抓時機的游標在哪裡（0～1，來回掃） */
   qtePos(t: number): number {
-    const p = (t / QTE_T) % 2
+    const p = (t / this.qteT) % 2
     return p < 1 ? p : 2 - p
   }
 
-  /** 亮的那一格多寬（照要抓的那種故障的嚴重程度） */
+  /** 亮的那一格多寬（照要抓的那種故障的嚴重程度；破洞是每個焊點多寬） */
   get qteW(): number {
     const k = this.qteFor
-    return k < 0 ? 0 : QTE_W[this.sev[k]]
+    return k < 0 ? 0 : k === FAULT.BREACH ? WELD_W[this.sev[k]] : QTE_W[this.sev[k]]
+  }
+
+  /** 破洞：游標換一趟（折返）的話，上一趟焊上的焊點不算了（一道要在同一趟裡焊完） */
+  private syncPass(t: number): void {
+    const pass = Math.floor(t / this.qteT)
+    if (pass === this.weldPass) return
+    this.weldPass = pass
+    this.weldHit = 0
+  }
+
+  /** 破洞：游標現在在哪一個這一趟還沒焊的焊點上（-1 = 沒有） */
+  weldOn(t: number): number {
+    if (this.sev[FAULT.BREACH] === 0) return -1
+    this.syncPass(t)
+    const p = this.qtePos(t)
+    const hw = WELD_W[this.sev[FAULT.BREACH]] / 2
+    for (let i = 0; i < this.weldN; i++) if (!(this.weldHit & (1 << i)) && Math.abs(p - this.weldAt[i]) <= hw) return i
+    return -1
+  }
+
+  /** 螺旋槳試轉：現在的轉速（0～1，超過 1 是超轉；沒在按是 0） */
+  spinOf(t: number): number {
+    return this.spinning ? (t - this.spinT0) / SPIN_T[this.sev[FAULT.PROP]] : 0
+  }
+
+  /** 螺旋槳試轉：綠色那一段多寬 */
+  get spinW(): number {
+    return SPIN_W[this.sev[FAULT.PROP]]
+  }
+
+  /** 螺旋槳試轉：轉速現在在不在綠色那一段裡（RouteBot、提示用） */
+  spinIn(t: number): boolean {
+    return this.spinning && Math.abs(this.spinOf(t) - this.spinAt) <= this.spinW / 2
   }
 
   /** 翻覆：下一下要按哪一邊才算（-1 ←、1 →；交替，同一邊連按不算；還沒按過是 0：哪一邊都可以）。按鍵提示用 */
@@ -276,9 +404,11 @@ export class Faults {
     return -this.lastUD
   }
 
-  /** 游標現在在不在亮的那一格裡（RouteBot、測試用） */
+  /** 游標現在在不在亮的那一格裡（破洞：在不在這一趟還沒焊的焊點上；RouteBot、測試用） */
   qteIn(t: number): boolean {
-    return this.qteFor >= 0 && Math.abs(this.qtePos(t) - this.qteAt) <= this.qteW / 2 && t >= this.qteLock
+    const k = this.qteFor
+    if (k < 0 || t < this.qteLock) return false
+    return k === FAULT.BREACH ? this.weldOn(t) >= 0 : Math.abs(this.qtePos(t) - this.qteAt) <= this.qteW / 2
   }
 
   /** 修好了：清掉、記下什麼時候以後才會再來 */
@@ -289,6 +419,7 @@ export class Faults {
     this.repaired++
     if (k === FAULT.JAM) this.jamY = 0
     if (k === FAULT.POWER) this.powerLeft = 0
+    if (k === FAULT.PROP) this.spinning = false
   }
 
   private feedback(ok: boolean, t: number): void {
@@ -310,24 +441,99 @@ export class Faults {
     if (key === 'up' || key === 'down') used = this.jerk(key === 'up' ? 1 : -1, t) || used
     // 舵卡死：照順序按（翻覆、纏住在用的鍵也照樣算：兩種一起來的時候不會卡死；按錯了也不算錯）
     if (key !== 'space' && this.nudge(key, t, used)) used = true
-    // 破洞、冰封、系統當機：空白鍵抓時機
+    // 破洞（焊點）、冰封、系統當機：空白鍵抓時機；螺旋槳：按住試轉（放開在 release）
     if (key === 'space') {
-      const k = this.qteFor
+      const k = this.spaceFor
       if (k < 0) return used
+      if (k === FAULT.PROP) return this.spinStart(t)
       if (t < this.qteLock) return true
-      if (this.qteIn(t)) this.hit(k, t)
+      if (k === FAULT.BREACH) this.weldPress(t)
+      else if (this.qteIn(t)) this.hit(k, t)
       else {
-        // 按錯：冰又結回去一點（補丁被水沖開一點），一下子不能再按
+        // 按錯：冰又結回去一點，一下子不能再按
         this.feedback(false, t)
-        if (k !== FAULT.POWER) {
-          const need = k === FAULT.BREACH ? NEED_PATCH : NEED_ICE
-          this.prog[k] = Math.max(0, this.prog[k] - 0.5 / need[this.sev[k]])
-        }
+        if (k === FAULT.FREEZE) this.prog[k] = Math.max(0, this.prog[k] - 0.5 / NEED_ICE[this.sev[k]])
         this.qteLock = t + QTE_LOCK
       }
       return true
     }
     return used
+  }
+
+  /** 放開一個鍵（鍵盤的 keyup）：螺旋槳試轉放開空白鍵的那一下。回傳有沒有用掉 */
+  release(key: FaultKey, t: number): boolean {
+    return key === 'space' ? this.spinEnd(t) : false
+  }
+
+  /**
+   * 破洞：按了空白鍵（鍵盤）。游標在這一趟還沒焊的焊點上：焊上這一點，這一趟每一點都焊上了就焊好一道。
+   * 按在沒有焊點的地方（或焊過的那一點上）：燒穿——這一趟焊上的不算、焊好的退半道、水一下子衝進來一點，一下子不能再按
+   */
+  private weldPress(t: number): void {
+    const i = this.weldOn(t)
+    if (i >= 0) {
+      this.weldHit |= 1 << i
+      this.feedback(true, t)
+      if (this.weldHit === (1 << this.weldN) - 1) this.hit(FAULT.BREACH, t)
+      return
+    }
+    this.burn(t)
+  }
+
+  /**
+   * 破洞：燒穿了（鍵盤按在沒有焊點的地方、觸控畫圈畫成來回刷）：這一趟焊上的不算、焊好的退半道、
+   * 水一下子衝進來一點，一下子不能再按
+   */
+  burn(t: number): void {
+    const s = this.sev[FAULT.BREACH]
+    // 剛燒穿過（還鎖著）不再算：觸控來回刷的時候每折返一次都會叫，不要一下子退光
+    if (s === 0 || t < this.qteLock) return
+    this.feedback(false, t)
+    this.weldHit = 0
+    this.qteLock = t + QTE_LOCK
+    if (this.full) return
+    this.prog[FAULT.BREACH] = Math.max(0, this.prog[FAULT.BREACH] - 0.5 / NEED_PATCH[s])
+    this.surge += WELD_SURGE
+  }
+
+  /** 螺旋槳損壞：開始試轉（鍵盤按下空白鍵、觸控按住潛水艇）。回傳有沒有用掉 */
+  spinStart(t: number): boolean {
+    if (this.spaceFor !== FAULT.PROP) return false
+    if (t < this.qteLock || this.spinning) return true
+    this.spinning = true
+    this.spinT0 = t
+    return true
+  }
+
+  /** 螺旋槳損壞：放開（鍵盤放開空白鍵、觸控手指離開）。轉速在綠色那一段的話校正一次，不然失敗。回傳有沒有用掉 */
+  spinEnd(t: number): boolean {
+    if (!this.spinning) return false
+    const g = this.spinOf(t)
+    this.spinning = false
+    const s = this.sev[FAULT.PROP]
+    if (s === 0) return true
+    if (Math.abs(g - this.spinAt) > SPIN_W[s] / 2) {
+      this.spinFail(t)
+      return true
+    }
+    this.feedback(true, t)
+    this.prog[FAULT.PROP] += 1 / NEED_PROP[s]
+    if (this.prog[FAULT.PROP] >= 1 - 1e-9) this.fixed(FAULT.PROP, t)
+    else this.newSpin()
+    return true
+  }
+
+  /** 螺旋槳試轉：不算數地停下來（視窗失去焦點、選單打開、手指被取消：不是玩家放開的，不算失敗） */
+  spinStop(): void {
+    this.spinning = false
+  }
+
+  /** 螺旋槳試轉失敗（太早、太晚放開、超轉）：退半次，一下子不能再按 */
+  private spinFail(t: number): void {
+    this.spinning = false
+    this.feedback(false, t)
+    this.prog[FAULT.PROP] = Math.max(0, this.prog[FAULT.PROP] - 0.5 / NEED_PROP[this.sev[FAULT.PROP]])
+    this.qteLock = t + QTE_LOCK
   }
 
   /**
@@ -338,8 +544,8 @@ export class Faults {
     if (this.sev[FAULT.FLIP] === 0 || this.flipE <= 0.8) return false
     if (d !== this.lastLR) {
       this.prog[FAULT.FLIP] += 1 / NEED_FLIP[this.sev[FAULT.FLIP]]
-      this.rockSign = -this.rockSign
-      this.rock = 0.3 * this.rockSign * (0.5 + this.prog[FAULT.FLIP])
+      // 一團水從低的那頭抽回高的那頭：重心移回來一點（翹的角度放低一點，step()），水衝過去的那一下把船往平的方向推
+      this.kick -= FLIP_KICK * this.flipDir
       this.feedback(true, t)
       if (this.prog[FAULT.FLIP] >= 1 - 1e-9) this.fixed(FAULT.FLIP, t)
     }
@@ -395,7 +601,10 @@ export class Faults {
       this.prog[k] = 1 - this.powerLeft / POWER_T[this.sev[k]]
       if (this.powerLeft < 0.6) this.fixed(k, t)
     }
-    if (this.sev[k] > 0) this.newWindow()
+    if (this.sev[k] > 0) {
+      if (k === FAULT.BREACH) this.newWeld()
+      else this.newWindow()
+    }
   }
 
   /**
@@ -409,9 +618,7 @@ export class Faults {
     const want = fl ? 1 : 0
     const r = dt / FLIP_T
     this.flipE = this.flipE < want ? Math.min(want, this.flipE + r) : Math.max(want, this.flipE - r)
-    this.rock *= Math.exp(-dt * 4)
-    // 搖完了就是 0（一直剩一點點的話翻過去的時候永遠不是剛好 180°，查不到翻過去的表）
-    if (Math.abs(this.rock) < 1e-3) this.rock = 0
+    this.flipE0 = this.flipE
     if (fl && this.flipE > 0.8) this.prog[FAULT.FLIP] = Math.max(0, this.prog[FAULT.FLIP] - DECAY * dt)
     if (fl) {
       const a = FLIP_ANG[this.sev[FAULT.FLIP]] * this.flipDir * (1 - FLIP_DOWN * this.prog[FAULT.FLIP])
@@ -423,6 +630,11 @@ export class Faults {
       if (this.strain > TANGLE_WORSEN && this.sev[FAULT.TANGLE] < 3) this.worsen(FAULT.TANGLE, this.sev[FAULT.TANGLE] + 1)
     }
     if (this.sev[FAULT.JAM] > 0 && this.age[FAULT.JAM] > JAM_WORSEN && this.sev[FAULT.JAM] < 3) this.worsen(FAULT.JAM, this.sev[FAULT.JAM] + 1)
+    // 螺旋槳試轉：按著不放超轉了算失敗；輪不到它了（破洞、冰封插進來）就放掉
+    if (this.spinning) {
+      if (this.spaceFor !== FAULT.PROP) this.spinning = false
+      else if (this.spinOf(t) > 1 + SPIN_OVER) this.spinFail(t)
+    }
     if (this.sev[FAULT.POWER] > 0) {
       this.powerLeft -= dt
       this.prog[FAULT.POWER] = Math.max(this.prog[FAULT.POWER], 1 - this.powerLeft / POWER_T[this.sev[FAULT.POWER]])
@@ -430,10 +642,21 @@ export class Faults {
     }
   }
 
+  /** flipE 是不是被外面直接改了（除錯：?fault=flip、console、pnpm frame 的 FLIPE） */
+  get flipEdited(): boolean {
+    return this.flipE !== this.flipE0
+  }
+
+  /** World 照改過的 flipE 把船身擺好了 */
+  flipSeen(): void {
+    this.flipE0 = this.flipE
+  }
+
   /** 推力剩幾成（翻覆、纏住、冰封；系統當機是一陣一陣的，另外在 World 算） */
   get thrustK(): number {
     let k = TANGLE_K[this.sev[FAULT.TANGLE]]
     if (this.sev[FAULT.FLIP] > 0) k *= FLIP_K
+    k *= PROP_K[this.sev[FAULT.PROP]]
     if (this.sev[FAULT.FREEZE] > 0) k = 0
     return k
   }

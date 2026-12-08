@@ -44,7 +44,7 @@ const PALETTE: Record<keyof typeof MAT, RGB> = {
   BEAM: [255, 226, 160],
   RING: [100, 255, 215],
   WAKE: [40, 190, 175],
-  ECHO: [90, 255, 130],
+  ECHO: [125, 255, 150],
   ECHO_HOT: [215, 255, 225],
   ROCK: [182, 164, 138],
   ROCK_LAYER: [204, 128, 98],

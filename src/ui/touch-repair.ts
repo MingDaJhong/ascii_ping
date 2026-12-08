@@ -6,7 +6,9 @@
  *   纏住    在畫面上來回刷：把纏在螺旋槳上的網子、水母扯掉（每折返一次 = jerk 一下）
  *   舵卡死  照順序往那個方向快速滑一下：手動把舵扳回來（nudge；滑錯從頭來）
  *   冰封    連點：敲冰殼，點得夠快裂痕才裂得開，停下來會癒合（裂開一塊 = hit 一次）
- *   破洞    畫圈：沿著補丁的邊焊一圈（畫滿 WELD_TURNS 圈 = hit 一次）
+ *   破洞    一直畫圈：沿著補丁的邊焊（畫滿 WELD_TURNS 圈 = 焊好一道；洞越大圈數越多）。全遊戲最難的：
+ *           停下來焊道會冷掉（畫的圈慢慢退回去），畫成來回刷的話燒穿（Faults.burn：退半道、水衝進來）
+ *   螺旋槳  按住試轉、轉速到綠色的時候放開（Faults.spinStart、spinEnd：跟鍵盤按住、放開空白鍵一樣）
  *   當機    按住：像按住電源鍵重新開機（按滿 HOLD_T 秒 = hit 一次）
  * 翻覆用搖桿，其他的用「觸控板」：畫面上沒有搖桿、按鈕的地方，手指在哪裡都可以（右手拇指附近就好，
  * 一邊開船一邊修，不用伸到畫面中間點在船上；要做什麼畫在船上）。觸控板一次修一種（PAD_ORDER：最要緊的先），
@@ -19,13 +21,16 @@ import { FAULT, SEQ_KEYS } from '../core/fault'
 import type { World } from '../core/world'
 
 /** 觸控板一次修一種：破洞最先（一直在進水），再來冰封（動不了）、舵卡死（拖久了更嚴重）、纏住，當機最後（會自己恢復） */
-export const PAD_ORDER: readonly number[] = [FAULT.BREACH, FAULT.FREEZE, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+export const PAD_ORDER: readonly number[] = [FAULT.BREACH, FAULT.FREEZE, FAULT.JAM, FAULT.PROP, FAULT.TANGLE, FAULT.POWER]
 
 /** 冰封：點一下裂多少（4 下裂開一塊）、停下來的話每秒癒合多少（一秒點 4 下大約 1.7 秒裂開一塊；一秒 2 下幾乎裂不開） */
 export const TAP_ADD = 0.25
 export const TAP_HEAL = 0.4
-/** 破洞：焊一片補丁要畫幾圈 */
-export const WELD_TURNS = 1
+/** 破洞：焊一道要畫幾圈（照嚴重程度：洞越大越多；危急的要焊 5 道、每道 2.5 圈，一直畫不停也要十幾秒） */
+export const WELD_TURNS = [0, 1.5, 2, 2.5]
+/** 破洞：手指停下來（或放開）多久以後焊道開始冷掉、每秒退多少（弧度：畫得慢的話一直被拉回去，要一口氣畫） */
+const COOL_WAIT = 0.25
+const COOL = 2.5
 /** 畫圈：手指移動多少（像素）算一段、兩段之間轉超過多少（弧度）算折返（來回刷不是畫圈） */
 const WELD_SEG = 6
 const WELD_KINK = 2.1
@@ -77,8 +82,10 @@ export class TouchRepair {
   pad = -1
   /** 冰封：裂痕（0～1，滿了裂開一塊） */
   crack = 0
-  /** 破洞：這一圈畫了多少（弧度，有正負：順時針、逆時針都可以） */
+  /** 破洞：這一道畫了多少（弧度，有正負：順時針、逆時針都可以） */
   turn = 0
+  /** 破洞：多久沒畫了（秒，世界的時間：暫停的時候不冷） */
+  private idle = 0
   /** 當機：按住充電（0～1，滿了重新開機一次） */
   charge = 0
   /** 搖桿上一次甩到哪一邊（-1 左、1 右、0 還沒） */
@@ -128,7 +135,10 @@ export class TouchRepair {
     f.y = y
     f.last = -1
     this.restart(f, t)
-    if (this.sync(w) === FAULT.FREEZE) this.tap(w)
+    const k = this.sync(w)
+    if (k === FAULT.FREEZE) this.tap(w)
+    // 螺旋槳：手指一放下去就開始試轉（已經在轉的話不變：第二根手指不算重來）
+    else if (k === FAULT.PROP) w.faults.spinStart(w.t)
   }
 
   /** 手指在觸控板上移動 */
@@ -143,16 +153,20 @@ export class TouchRepair {
     else if (k === FAULT.TANGLE) this.scrub(w, f)
   }
 
-  /** 手指離開（或被取消） */
-  end(id: number): void {
+  /** 手指離開（canceled：被取消、搶走，不是玩家放開的）。螺旋槳試轉的時候，最後一根手指離開 = 放開（看轉速對不對） */
+  end(w: World, id: number, canceled = false): void {
     const f = this.find(id)
     if (!f) return
     f.id = -1
     this.fingers = Math.max(0, this.fingers - 1)
+    if (this.fingers > 0 || this.sync(w) !== FAULT.PROP) return
+    if (canceled) w.faults.spinStop()
+    else w.faults.spinEnd(w.t)
   }
 
-  /** 全部放開（選單打開、換成鍵盤、轉成直的） */
-  releaseAll(): void {
+  /** 全部放開（選單打開、換成鍵盤、轉成直的）：螺旋槳試轉到一半的話不算（不是玩家放開的） */
+  releaseAll(w: World): void {
+    if (this.fingers > 0 && this.pad === FAULT.PROP) w.faults.spinStop()
     for (const f of this.pool) f.id = -1
     this.fingers = 0
   }
@@ -169,11 +183,16 @@ export class TouchRepair {
     if (lv && !lv.done) w.faults.rockLR(s, w.t)
   }
 
-  /** 每一格（dt：世界走了多久，暫停的時候是 0）：裂痕癒合、按住充電 */
+  /** 每一格（dt：世界走了多久，暫停的時候是 0）：裂痕癒合、焊道冷掉、按住充電 */
   step(w: World, dt: number): void {
     const k = this.sync(w)
     if (dt <= 0) return
     if (this.crack > 0) this.crack = Math.max(0, this.crack - TAP_HEAL * dt)
+    this.idle += dt
+    if (this.turn !== 0 && this.idle > COOL_WAIT) {
+      const d = COOL * dt
+      this.turn = this.turn > 0 ? Math.max(0, this.turn - d) : Math.min(0, this.turn + d)
+    }
     if (k === FAULT.POWER && this.fingers > 0) {
       this.charge += dt / HOLD_T
       if (this.charge >= 1) {
@@ -194,23 +213,27 @@ export class TouchRepair {
 
   /**
    * 破洞：畫圈。不看手指繞著哪一點轉（在哪裡畫都可以），只看前進的方向轉了多少：一段一段（WELD_SEG 像素）累加轉的角度，
-   * 轉滿 WELD_TURNS 圈焊好一片。一下子轉很多（折返、來回刷）不算畫圈，已經畫的退一半
+   * 轉滿 WELD_TURNS 圈焊好一道。一下子轉很多（折返、來回刷）不是畫圈：燒穿（這一道重來、焊好的退半道、水衝進來）
    */
   private weld(w: World, f: Finger): void {
     const dx = f.x - f.lx
     const dy = f.y - f.ly
     if (dx * dx + dy * dy < WELD_SEG * WELD_SEG) return
     const th = Math.atan2(dy, dx)
+    this.idle = 0
     if (!Number.isNaN(f.th)) {
       let d = th - f.th
       d -= 2 * Math.PI * Math.round(d / (2 * Math.PI))
       if (Math.abs(d) < WELD_KINK) this.turn += d
-      else this.turn *= 0.5
+      else {
+        this.turn = 0
+        w.faults.burn(w.t)
+      }
     }
     f.th = th
     f.lx = f.x
     f.ly = f.y
-    if (Math.abs(this.turn) >= 2 * Math.PI * WELD_TURNS) {
+    if (Math.abs(this.turn) >= 2 * Math.PI * weldTurns(w)) {
       this.turn = 0
       w.faults.hit(FAULT.BREACH, w.t)
     }
@@ -283,4 +306,9 @@ export class TouchRepair {
     for (const f of this.pool) if (f.id === id) return f
     return null
   }
+}
+
+/** 破洞：現在焊一道要畫幾圈（照洞的嚴重程度） */
+export function weldTurns(w: World): number {
+  return WELD_TURNS[w.faults.sev[FAULT.BREACH]] || 1
 }

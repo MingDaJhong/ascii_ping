@@ -3,13 +3,9 @@
  * RouteBot：照路線開的自動駕駛（測試用它從起點開到終點，證明真的開得到；?bot 可以在畫面上看它開）
  */
 import { FAULT, SEQ_KEYS, type FaultKey } from '../fault'
-import { MAT } from '../grid'
-import { HULL_COLD, POWER_BACK, RESTART, type World } from '../world'
+import type { World } from '../world'
 import { CaveShape } from './cave'
-import {
-  envCell, EnvFrame, frameEnv, hazardAt, newHaz, shakeAt, surgeNow, zoneW,
-  type EnvCell, type SurgeNow,
-} from './env'
+import { hazardAt, newHaz, shakeAt, surgeNow, zoneW, type SurgeNow } from './env'
 import { BODY_MID, GOAL_R, LEVEL_1, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
 
 export class Level {
@@ -111,52 +107,41 @@ export class Level {
   }
 
   private readonly sn: SurgeNow = { x: 0, w: 20, a: 0, dir: 1 }
-  private readonly E = new EnvFrame()
-  private readonly ec: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
 
-  /** 潛水艇附近現在有什麼要注意的（儀表顯示；沒有 = null）。最要緊的先說 */
+  /**
+   * 潛水艇附近現在有什麼要注意的（畫面上一小行；沒有 = null）。最要緊的先說。
+   * 只寫一個短句、不寫數字和說明：長句子眼睛會離開船（多少 % 看左上的船況，怎麼修看船上方的提示）。
+   * 畫面上看得到的不寫（浮冰、泥沙、濃煙、混濁的水、海流；火山、熱泉要噴了、噴發中、地震），
+   * 船殼受損也不寫（左上的「船殼」七成以上變紅，以前一直掛著一行字，很吵）
+   */
   warning(w: World): string | null {
     const { x, y } = w.sub
     const yc = y + BODY_MID
     const t = w.t
-    const pct = Math.round(w.heat * 100)
-    if (w.off) return `過熱停機：引擎、升降、燈全關，冷卻到 ${Math.round(RESTART * 100)}% 以下才重新啟動（船殼 ${pct}%）`
-    // 故障（怎麼修：船上方的按鍵提示、下面的搶修面板）：最要緊的先說
+    if (w.off) return '過熱停機'
     const F = w.faults
-    if (w.blackout) {
-      return F.has(FAULT.BREACH) ? '進水斷電：沉到底了！先把洞補起來'
-        : `抽水中：水位降到 ${Math.round(POWER_BACK * 100)}% 以下恢復電力（現在 ${Math.round(w.flood * 100)}%）`
-    }
-    if (F.has(FAULT.BREACH)) return `船殼破洞：進水 ${Math.round(w.flood * 100)}%，越來越重、往下沉！`
-    if (F.has(FAULT.FREEZE)) return '冰封：整艘凍住了！'
-    if (F.has(FAULT.FLIP)) return '翻覆：船翹起來了！'
-    if (F.has(FAULT.JAM)) return '舵卡死：升降不聽使喚！'
-    if (F.has(FAULT.TANGLE)) return '螺旋槳被纏住：推不動！'
-    if (F.has(FAULT.POWER)) return '系統當機：聲納、燈全暗！'
-    if (w.heat > 0.55) return `船殼過熱 ${pct}%：快離開噴發柱、熔岩（到 100% 會停機）`
-    if (w.stall > 0) return '被衝擊波打到：引擎熄火、燈不穩，推力剩三成'
-    // 火山、熱泉、冷泉本身（要噴了、噴發中、地震）不另外寫字：畫面上看得到（噴發柱、黑煙、畫面晃），寫出來的字太多
+    if (w.blackout) return F.has(FAULT.BREACH) ? '進水斷電' : '抽水中'
+    // 故障：有按鍵提示（手勢）的時候這一行藏起來，船上的圖標已經標出來了
+    if (F.has(FAULT.BREACH)) return '船殼破洞'
+    if (F.has(FAULT.FREEZE)) return '冰封'
+    if (F.has(FAULT.FLIP)) return '翻覆'
+    if (F.has(FAULT.JAM)) return '舵卡死'
+    if (F.has(FAULT.PROP)) return '螺旋槳損壞'
+    if (F.has(FAULT.TANGLE)) return '螺旋槳纏住'
+    if (F.has(FAULT.POWER)) return '系統當機'
+    if (w.heat > 0.55) return '船殼過熱'
+    if (w.stall > 0) return '引擎熄火'
     for (const z of this.plan.zones) {
       if (z.surge <= 0 || zoneW(z, x, yc) <= 0) continue
       const s = surgeNow(z, t, this.sn)
-      if (s.a > 0 && Math.abs(s.x - x) < 110 && (s.x - x) * s.dir < s.w) return '濁流沖過來了：一大團泥沙、水流很急'
+      if (s.a > 0 && Math.abs(s.x - x) < 110 && (s.x - x) * s.dir < s.w) return '濁流'
     }
-    if (w.hullIce > 0.5) return `船殼結冰 ${Math.round(w.hullIce * 100)}%：快離開冰冷的水（結滿會整艘凍住）`
-    if (w.haz.cold > HULL_COLD) return '水冷到會讓船殼結冰：不要停太久'
+    if (w.hullIce > 0.5) return '船殼結冰'
+    // 漂流網、纏絲水母在濁水裡看不清楚，靠近的時候講一聲
     for (const n of this.plan.snags) {
-      if (Math.abs(n.x - x) < 45 && Math.abs(n.y - yc) < 30) return n.kind === 1 ? '纏絲水母：碰到會纏住螺旋槳（發聲納看位置）' : '漂流網：碰到會纏住螺旋槳（發聲納看位置）'
+      if (Math.abs(n.x - x) < 45 && Math.abs(n.y - yc) < 30) return n.kind === 1 ? '附近有纏絲水母' : '附近有漂流網'
     }
-    if (w.icing > 0.15) return `螺旋槳結冰 ${Math.round(w.icing * 100)}%：推力變小（全速前後切換可以震掉一些冰；熱泉附近化得快）`
-    const H = w.haz
-    if (Math.hypot(H.ux, H.uy) > 3) return '海流很強：放開會被帶走'
-    const E = frameEnv(this.plan, t, w.cam.x, w.cam.y, x - 30, x + 30, yc - 30, yc + 30, 1, x, yc, this.E)
-    for (let k = 0; k < E.nFloe; k++) {
-      const f = E.floes[k]
-      if (Math.abs(f.x - x) < f.hx + 10 && Math.abs(f.y - yc) < f.hy + 8) return f.kind === 0 ? '浮冰擋住視線：發聲納看地形' : '泥沙擋住視線：發聲納看地形'
-    }
-    if (envCell(E, x + 20, yc, 0, this.ec).m > 0.5) return this.ec.mat === MAT.ASH ? '濃煙：看不到前面，發聲納看地形' : '水很混濁：看不到前面，發聲納看地形'
-    // 船殼的損傷不會消退，一直很高的話放最後（不然會蓋掉其他的警告）
-    if (w.dent >= 0.75) return `船殼受損 ${Math.round(w.dent * 100)}%：再猛撞幾下、被火山打到幾次就會破洞（慢慢開，別撞岩壁、別靠近火山）`
+    if (w.icing > 0.15) return '螺旋槳結冰'
     return null
   }
 
@@ -260,6 +245,11 @@ export class RouteBot {
     const t = w.t
     if (F.active === 0) return false
     if (F.qteFor >= 0 && F.qteIn(t)) w.press('space')
+    // 螺旋槳：按住空白鍵試轉，轉速到綠色那一段的時候放開（跟玩家一樣）
+    if (F.spaceFor === FAULT.PROP) {
+      if (!F.spinning) w.press('space')
+      else if (F.spinIn(t)) w.release('space')
+    }
     const flip = F.has(FAULT.FLIP) && F.flipE > 0.8
     if (!flip && !F.has(FAULT.TANGLE) && !F.has(FAULT.JAM)) return false
     this.repairing += dt

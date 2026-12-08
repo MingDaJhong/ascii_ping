@@ -4,15 +4,16 @@
  *         拖多遠推多大（類比的油門、升降，不是只有開／關），推到底以後手指再往外，搖桿跟著手指走（往回甩不用先把手指移回來）。
  *         斜推到底兩軸都是 1（跟按著兩個方向鍵一樣），每一軸靠近中間的一段是 0（只想上下的時候不會左右飄，放開會煞車）
  *   右手  半透明的圓鈕：PING（大的，拇指放著的地方）、探照燈、自動聲納
- *   下面正中間（兩個拇指之間，不會誤按）：選單（畫面設定、模式、重來；打開的時候暫停）、全螢幕（瀏覽器可以的話）
+ *   選單（左上的 ≡）、小地圖（右上，點了打開海圖）在 sonar-scene.ts：下面正中間以前有選單、全螢幕的鈕，
+ *         打開的選單又是一整排蓋在畫面下面，太擋了；全螢幕收進選單
  *   其他  沒有搖桿、按鈕的地方是「觸控板」：出故障的時候在這裡做手勢修（touch-repair.ts；要做什麼畫在船上：gesture-prompt.ts）。
+ *         提示寫「在潛水艇上畫圈」，可是船的後半段常常在搖桿的範圍裡：要修的時候，從潛水艇上開始的手指也算手勢（padIds）。
  *         手指放下、滑動的地方噴一點字（* ≈ ·），手勢有沒有被收到一眼就看得到；修對、修錯 Android 另外會震一下
  * 按鈕都是字（跟儀表一樣的灰綠、青綠），半透明，不蓋住船：船在畫面中間，按鈕縮在兩個下角（避開瀏海、圓角、Home 條：safe-area）。
  */
 import { FAULT } from '../core/fault'
 import type { World } from '../core/world'
-import { canFullscreen, isFullscreen, onFullscreen, toggleFullscreen } from '../platform/immersive'
-import { bindButton, bindTap, eventTime } from '../platform/input'
+import { bindButton, eventTime } from '../platform/input'
 import { h } from './stage'
 import { TouchRepair } from './touch-repair'
 
@@ -25,9 +26,10 @@ export interface TouchHost {
   ping(): void
   light(): void
   auto(): void
-  menu(): void
   /** 遊戲沒在跑的時候點了觸控板（選單開著：點旁邊關掉選單） */
   idle(): void
+  /** 畫面區的 (x, y)（CSS 像素）在潛水艇上嗎：要修的時候從船上開始的手指算手勢，不會變成搖桿 */
+  onSub(x: number, y: number): boolean
 }
 
 /** 搖桿每一軸靠近中間的這一段是 0（只想上下的時候不會左右飄；剛好是 0 才會煞車） */
@@ -54,8 +56,6 @@ export class TouchControls {
   readonly lightBtn = h('button', { class: 'tbtn light', 'aria-label': '探照燈' }, '燈')
   readonly autoBtn = h('button', { class: 'tbtn auto', 'aria-label': '自動聲納' }, '自動')
   private pingBtn = h('button', { class: 'tbtn ping', 'aria-label': '發聲納' }, 'PING')
-  private menuBtn = h('button', { class: 'tbtn sys', 'aria-label': '選單' }, '≡')
-  private fullBtn = h('button', { class: 'tbtn sys', 'aria-label': '全螢幕' }, '⤢')
   private pad = h('div', { class: 'tpad' })
   private zone = h('div', { class: 'tzone' })
   private ring = h('div', { class: 'ring' })
@@ -86,7 +86,8 @@ export class TouchControls {
   private fbSeen = -Infinity
   /** 寫進 DOM 的狀態（沒變就不寫） */
   private shown = ''
-  private offFs: () => void
+  /** 在搖桿的範圍裡、但是從潛水艇上開始的手指（要修的時候算手勢，不是搖桿） */
+  private padIds = new Set<number>()
 
   constructor(private host: TouchHost) {
     this.joy = h('div', { class: 'joy' }, this.ring, this.knob, this.arrL, this.arrR)
@@ -96,17 +97,11 @@ export class TouchControls {
       this.fxLayer.append(el)
     }
     const acts = h('div', { class: 'tacts' }, this.autoBtn, this.lightBtn, this.pingBtn)
-    const sys = h('div', { class: 'tsys' }, this.menuBtn, this.fullBtn)
-    this.el = h('div', { class: 'touch' }, this.pad, this.zone, this.joy, this.fxLayer, acts, sys)
+    this.el = h('div', { class: 'touch' }, this.pad, this.zone, this.joy, this.fxLayer, acts)
 
     bindButton(this.pingBtn, () => host.ping())
     bindButton(this.lightBtn, () => host.light())
     bindButton(this.autoBtn, () => host.auto())
-    bindButton(this.menuBtn, () => host.menu())
-    // 全螢幕要在瀏覽器認的「使用者操作」裡叫：觸控的 pointerdown 不算，要等放開（click）
-    bindTap(this.fullBtn, () => toggleFullscreen())
-    if (!canFullscreen()) this.fullBtn.classList.add('empty')
-    this.offFs = onFullscreen(() => this.fullBtn.classList.toggle('on', isFullscreen()))
 
     this.bindJoystick()
     this.bindPad()
@@ -131,18 +126,29 @@ export class TouchControls {
 
   /** 全部放開（選單打開、換成鍵盤、轉成直的、視窗失去焦點） */
   releaseAll(): void {
-    this.repair.releaseAll()
+    this.repair.releaseAll(this.host.world())
+    this.padIds.clear()
     if (this.joyId >= 0) this.dropJoy()
   }
 
   destroy(): void {
-    this.offFs()
+    this.releaseAll()
   }
 
   private bindJoystick(): void {
     const z = this.zone
     z.addEventListener('pointerdown', (e) => {
-      if (this.joyId >= 0 || e.button !== 0) return
+      if (e.button !== 0) return
+      // 要修（觸控板有要做的手勢）、手指放在潛水艇上：算手勢
+      if (this.host.live() && this.repair.sync(this.host.world()) >= 0) {
+        this.measure()
+        if (this.host.onSub(e.clientX - this.ox, e.clientY - this.oy)) {
+          this.padIds.add(e.pointerId)
+          this.padDown(z, e)
+          return
+        }
+      }
+      if (this.joyId >= 0) return
       e.preventDefault()
       capture(z, e.pointerId)
       this.measure()
@@ -156,10 +162,12 @@ export class TouchControls {
       this.moveStick(e.clientX - this.ox, e.clientY - this.oy)
     })
     z.addEventListener('pointermove', (e) => {
-      if (e.pointerId === this.joyId) this.moveStick(e.clientX - this.ox, e.clientY - this.oy)
+      if (this.padIds.has(e.pointerId)) this.padMove(e)
+      else if (e.pointerId === this.joyId) this.moveStick(e.clientX - this.ox, e.clientY - this.oy)
     })
     const up = (e: PointerEvent): void => {
-      if (e.pointerId === this.joyId) this.dropJoy()
+      if (this.padIds.delete(e.pointerId)) this.repair.end(this.host.world(), e.pointerId, e.type !== 'pointerup')
+      else if (e.pointerId === this.joyId) this.dropJoy()
     }
     z.addEventListener('pointerup', up)
     z.addEventListener('pointercancel', up)
@@ -223,41 +231,49 @@ export class TouchControls {
   private bindPad(): void {
     const p = this.pad
     p.addEventListener('pointerdown', (e) => {
-      e.preventDefault()
-      capture(p, e.pointerId)
       this.measure()
       if (!this.host.live()) {
+        e.preventDefault()
         this.host.idle()
         return
       }
-      const x = e.clientX - this.ox
-      const y = e.clientY - this.oy
-      const w = this.host.world()
-      this.repair.start(w, e.pointerId, x, y, eventTime(e), Math.min(this.vw, this.vh))
-      const k = this.repair.pad
-      this.fxX = x
-      this.fxY = y
-      if (k === FAULT.FREEZE) this.spawn(x, y, '*', 'tap')
-      else if (k === FAULT.POWER) this.spawn(x, y, '( )', 'hold')
-      else if (k >= 0) this.spawn(x, y, '·', 'dot')
+      this.padDown(p, e)
     })
-    p.addEventListener('pointermove', (e) => {
-      if (!this.host.live()) return
-      const x = e.clientX - this.ox
-      const y = e.clientY - this.oy
-      this.repair.move(this.host.world(), e.pointerId, x, y, eventTime(e))
-      const k = this.repair.pad
-      if (k < 0 || k === FAULT.FREEZE || k === FAULT.POWER) return
-      if (Math.hypot(x - this.fxX, y - this.fxY) < FX_GAP) return
-      this.fxX = x
-      this.fxY = y
-      if (k === FAULT.BREACH) this.spawn(x, y, '*', 'spark')
-      else if (k === FAULT.TANGLE) this.spawn(x, y, '≈', 'rub')
-      else this.spawn(x, y, '·', 'dot')
-    })
-    const up = (e: PointerEvent): void => this.repair.end(e.pointerId)
+    p.addEventListener('pointermove', (e) => this.padMove(e))
+    const up = (e: PointerEvent): void => this.repair.end(this.host.world(), e.pointerId, e.type !== 'pointerup')
     p.addEventListener('pointerup', up)
     p.addEventListener('pointercancel', up)
+  }
+
+  /** 手指放到觸控板上（或從搖桿範圍裡的潛水艇上開始）：開始一個手勢，噴一點字 */
+  private padDown(el: HTMLElement, e: PointerEvent): void {
+    e.preventDefault()
+    capture(el, e.pointerId)
+    const x = e.clientX - this.ox
+    const y = e.clientY - this.oy
+    const w = this.host.world()
+    this.repair.start(w, e.pointerId, x, y, eventTime(e), Math.min(this.vw, this.vh))
+    const k = this.repair.pad
+    this.fxX = x
+    this.fxY = y
+    if (k === FAULT.FREEZE) this.spawn(x, y, '*', 'tap')
+    else if (k === FAULT.POWER) this.spawn(x, y, '( )', 'hold')
+    else if (k >= 0) this.spawn(x, y, '·', 'dot')
+  }
+
+  private padMove(e: PointerEvent): void {
+    if (!this.host.live()) return
+    const x = e.clientX - this.ox
+    const y = e.clientY - this.oy
+    this.repair.move(this.host.world(), e.pointerId, x, y, eventTime(e))
+    const k = this.repair.pad
+    if (k < 0 || k === FAULT.FREEZE || k === FAULT.POWER) return
+    if (Math.hypot(x - this.fxX, y - this.fxY) < FX_GAP) return
+    this.fxX = x
+    this.fxY = y
+    if (k === FAULT.BREACH) this.spawn(x, y, '*', 'spark')
+    else if (k === FAULT.TANGLE) this.spawn(x, y, '≈', 'rub')
+    else this.spawn(x, y, '·', 'dot')
   }
 
   /** 噴一個字（輪流用先建好的元素；兩個一樣的動畫輪流換名字，動畫才會從頭播，不用強迫重排版面） */

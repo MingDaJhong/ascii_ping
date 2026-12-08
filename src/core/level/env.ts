@@ -859,6 +859,16 @@ export const NSNAG = 12
 export const FOG_F = 0.07
 export const SHAFT_F = 0.09
 export const STREAK_F = 0.2
+/**
+ * 濁水（泥沙、濁流）多濁：乘在泥沙的濃度上。小一點 = 看得遠一點（濁水只是難開，不該整片黑掉）。
+ * 火山的濃煙不乘：那是危險，要擋得住
+ */
+export const MURK = 0.35
+/** 冰層底下的冷霧、冷水裡的霧多濃 */
+export const ICE_FOG = 0.18
+export const COLD_FOG = 0.1
+/** 前面飄過的浮冰擋住多少：BASE + THICK × 厚薄，亮邊 RIM；碎屑 DEBRIS + DEBRIS_THICK × 厚薄（看得穿，後面的東西還看得到） */
+export const FLOE_A = { BASE: 0.42, THICK: 0.25, RIM: 0.7, DEBRIS: 0.3, DEBRIS_THICK: 0.25 }
 
 export interface ZoneNow {
   x0: number
@@ -1223,7 +1233,7 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   if (fog <= 0 && smoke <= 0 && ice <= 0 && cold <= 0 && ma <= 0 && mc <= 0 && veil <= 0 && surge <= 0 && ash <= 0 && ring <= 0) return o
   const n1 = E.zFog.at(x * FOG_F + E.t * 0.05, y * FOG_F, 61)
   // 泥沙、火山的濃煙：越濃、離潛水艇越遠擋得越多
-  const dens = (fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4
+  const dens = MURK * ((fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4)
   const smk = smoke * (0.35 + 0.8 * n1)
   const dt = dens + smk
   let mz = 0
@@ -1235,7 +1245,7 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   }
   let mi = 0
   if (ice > 0 || cold > 0 || mc > 0) {
-    mi = (ice * 0.3 * sst(top - 26, top - 6, y) + cold * 0.18) * (0.5 + n1) + mc
+    mi = (ice * ICE_FOG * sst(top - 26, top - 6, y) + cold * COLD_FOG) * (0.5 + n1) + mc
     if (ice > 0) {
       const ray = E.zShaft.at((x + 0.45 * (top - y)) * SHAFT_F, E.t * 0.05, 63)
       o.shaft = ice * sst(top - 46, top - 3, y) * ray * ray * ray * 0.55
@@ -1300,7 +1310,9 @@ function floeDist(E: EnvFrame, k: number, lx: number, ly: number): number {
 
 /** 浮冰（kind 0）、碎屑（kind 1）裡面（離邊緣 depth 公尺）擋多少、多亮 */
 function floeA(kind: number, thick: number, rim: number, fa: number): number {
-  return kind === 0 ? Math.max(0.62 + 0.33 * thick, rim * 0.9) * fa : (0.45 + 0.4 * thick) * fa
+  return kind === 0
+    ? Math.max(FLOE_A.BASE + FLOE_A.THICK * thick, rim * FLOE_A.RIM) * fa
+    : (FLOE_A.DEBRIS + FLOE_A.DEBRIS_THICK * thick) * fa
 }
 
 function floeV(kind: number, thick: number, crack: number, rim: number, fa: number): number {

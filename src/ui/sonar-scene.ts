@@ -1,7 +1,12 @@
 /**
- * 潛水艇聲納的畫面：ASCII 畫面 + 疊在上面的儀表（深度、航速、聲納、小聲納螢幕 scope.ts）+ 下面的控制列。
+ * 潛水艇聲納的畫面：整個畫面都給 ASCII 畫面，上面疊三小塊儀表：
+ *   左上  選單鈕（≡）、船況（深度；關卡多船殼、船溫）
+ *   中間  信標（關卡）：方向、照路線還有多遠，底下一條細細的進度
+ *   右上  小地圖（小聲納螢幕 scope.ts）：點了（鍵盤 Tab）打開全螢幕的海圖（chart-view.ts）
+ * 以前下面有一整排控制列、上面三大塊儀表（航速、駕駛、聲納的模式、第幾個 ping、波前到多遠…），太雜：眼睛一直被字拉走，
+ * 畫面也被吃掉一截。不常用的（重來、換地形、模式、聲音、全螢幕）收進選單（打開的時候暫停，畫面中間），畫質、顏色只剩鍵盤的快捷鍵。
  *
- * 兩種模式（控制列的「模式」按鈕）：
+ * 兩種模式（選單的「切換到關卡／自由探索」）：
  *   自由探索  一直往右的峽谷，放著不管會自動駕駛
  *   關卡      core/level/：照種子產生的洞穴，從起點開到信標（目的地）。路上有熱泉、火山、冰層、混濁的水；
  *             儀表多一塊「目的地」（還有多遠、方向、時間），附近有危險的時候畫面上出現警告。R 重來、N 換一個地形。
@@ -9,9 +14,9 @@
  *             每一種故障這一關第一次出現的時候下面的搶修面板說明幾秒：方向鍵、空白鍵剛按下去的那一下拿去修（World.press）
  *
  *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
- *         M 聲音 開／關（預設關，platform/audio.ts）、
- *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT）
- *   觸控  下面的按鈕（方向按住不放）
+ *         M 聲音 開／關（預設關，platform/audio.ts）、Tab 海圖、Esc 選單、
+ *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT；畫面上沒有按鈕）
+ *   觸控  左手搖桿、右手 PING／燈／自動（touch-ui.ts），左上的 ≡ 選單、右上的小地圖
  *
  * 畫質、密度跟 ../ascii_baseball 一樣：
  *   畫質  原本 = 16 個亮度字 + 描邊的字（core/classic.ts）；其他是精緻模式（core/hifi.ts，要 WebGL）：
@@ -35,21 +40,27 @@ import { EDGE_GLYPHS } from '../core/edge'
 import { CHARS, Grid, MAT } from '../core/grid'
 import { GLYPHS as HI_GLYPHS, HiFrame, HiStyle, PRESETS, presetByKey, type HiKey } from '../core/hifi'
 import { Renderer } from '../core/render'
-import { echoNotes, RANGE, SPEED } from '../core/sonar'
+import { echoNotes, SPEED } from '../core/sonar'
 import { World } from '../core/world'
-import { FAULT, FAULT_NAME, SEV_NAME, type FaultKey } from '../core/fault'
+import { FAULT, type FaultKey } from '../core/fault'
 import { RouteBot } from '../core/level/level'
 import { BODY_MID, LEVEL_1, planLevel } from '../core/level/plan'
+import { Chart } from '../core/chart'
+import { MID_U, MID_V } from '../core/camera'
+import { toWorld } from '../core/sub'
 import { Sound } from '../platform/audio'
 import { getGpu, prepareGpu } from '../platform/gpu/renderer'
 import { glyphCovers } from '../platform/hifi-atlas'
-import { isHandheld } from '../platform/immersive'
-import { bindButton, inputMode, onInputMode } from '../platform/input'
-import { cycleLook, display, LOOK_NAME, onDisplay, toggleCrt, toggleGlow } from '../platform/settings'
+import { canFullscreen, isFullscreen, isHandheld, isStandalone, onFullscreen, toggleFullscreen } from '../platform/immersive'
+import { bindTap, inputMode, onInputMode } from '../platform/input'
+import { cycleLook, display, toggleCrt, toggleGlow } from '../platform/settings'
 import { farmInfo, farmTerrain } from '../platform/terrain-farm'
 import { getWebGL } from '../platform/webgl'
+import { ChartView, type ChartInfo } from './chart-view'
 import { KeyPrompt } from './keys'
 import { GesturePrompt } from './gesture-prompt'
+import { browserOf, HomeGuide } from './home-guide'
+import { FlowMark } from './flow-mark'
 import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
@@ -63,7 +74,6 @@ const GLYPHS = CHARS + "()/\\_|'`,<>o.·" + EDGE_GLYPHS
 const DENSITIES = [1, 1.5, 2, 2.5]
 type Quality = 'orig' | HiKey
 const QUALITIES: Quality[] = ['orig', ...PRESETS.map((p) => p.key)]
-const QUALITY_NAME = (q: Quality): string => (q === 'orig' ? '原本' : presetByKey(q)!.name)
 /** 畫面上的深度 = 這個減掉世界座標的 y（地形在 y = 0 附近上下起伏） */
 const DEPTH0 = 420
 /**
@@ -76,12 +86,11 @@ const STEER: Record<string, [number, number]> = { left: [-1, 0], right: [1, 0], 
 const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
 /** 秒 → 分:秒.十分之一秒 */
 const clock = (t: number): string => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`
-/** 進度條多長（格） */
-const BAR_N = 16
-/** 搶修面板裡故障的順序（最要緊的先：破洞一直在進水） */
-const FAULT_ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
-/** 搶修面板的說明：每一種故障這一關第一次出現的時候顯示幾秒 */
-const EXPLAIN_T = 7
+/** 鍵盤的按鍵說明（選單裡；一開始的幾秒只提示「Esc 看按鍵」） */
+const KEY_HELP = '空白鍵 聲納　方向鍵 駕駛　P 自動聲納　L 探照燈　M 聲音　Tab 海圖　Esc 選單'
+const HINT = 'Esc 看按鍵'
+/** 一開始的提示顯示幾秒 */
+const HINT_T = 5
 /** 儀表的船殼量表多長（格） */
 const DENT_N = 8
 /**
@@ -97,10 +106,10 @@ for (let k = 0; k <= LOAD_N; k++) LOAD_BAR.push(`[${'█'.repeat(k)}${'·'.repea
 const LOAD_W_FIRST = [0.08, 0.37, 0.05, 0.5]
 const LOAD_W_AGAIN = [0, 0, 0, 1]
 const LOAD_WHAT = ['量字型', '準備 GPU', '準備字', '算地形']
-/** 進度條：[████····] */
-const bar = (p: number, n = BAR_N): string => {
+/** 量表：████····（船殼、船溫） */
+const meter = (p: number, n = DENT_N): string => {
   const k = Math.max(0, Math.min(n, Math.round(p * n)))
-  return '[' + '█'.repeat(k) + '·'.repeat(n - k) + ']'
+  return '█'.repeat(k) + '·'.repeat(n - k)
 }
 
 /**
@@ -175,35 +184,49 @@ export class SonarScene {
   private prevNow: number | null = null
   /** 儀表的文字上一次更新的時間（performance.now()；見 HUD_MS） */
   private hudAt = -Infinity
-  // HUD
+  // 左上的船況：深度；關卡多船殼、船溫；自由探索的自動駕駛
   private depth = h('span', { class: 'v' })
-  private speed = h('span', { class: 'v' })
-  private helm = h('span', { class: 'v' })
+  private helm = h('span', { class: 'v' }, '自動')
+  private helmRow!: HTMLElement
   /** 船殼溫度（關卡：火山會讓船過熱停機）；自由探索的時候整行藏起來 */
   private temp = h('span', { class: 'v' })
   private tempRow!: HTMLElement
   private hull = h('span', { class: 'v' })
   private hullRow!: HTMLElement
-  private sonarMode = h('span', { class: 'v' })
-  private pingNo = h('span', { class: 'v' })
-  private front = h('span', { class: 'v' })
-  private pingLamp = h('div', { class: 'ping-lamp' }, 'PING')
   private hint = h('div', { class: 'hint' })
-  // 關卡
-  private goalLeft = h('span', { class: 'v' })
+  // 上面中間的信標（關卡）：方向、還有多遠，底下一條進度
   private goalArrow = h('span', { class: 'arrow' })
-  private goalTime = h('span', { class: 'v' })
-  private goalProg = h('span', { class: 'v' })
-  private goalTitle = h('span', {})
-  private goalPanel: HTMLElement
-  private warnEl = h('div', { class: 'warn' })
-  /** 這一格的警告（關卡；沒有是 null） */
-  private warnText: string | null = null
-  /** 觸控的警告只寫冒號前面的短句（手機橫拿畫面很矮，整句會蓋住畫面）；警告變了才重切 */
-  private warnFull: string | null = null
-  private warnShort: string | null = null
-  /** 搶修面板（每一種故障這一關第一次出現的時候說明幾秒：壞了什麼、怎麼修；要按的鍵在船的正上方：keys.ts） */
-  private repairEl = h('div', { class: 'repair' })
+  private goalLeft = h('span', { class: 'gv' })
+  private goalFill = h('i', {})
+  /** 進度條現在畫到幾 %（沒變就不動 DOM） */
+  private goalPct = -1
+  private goalEl: HTMLElement
+  /** 右上的小地圖（小聲納螢幕）：點了打開海圖 */
+  private mapBtn: HTMLElement
+  /** 右下角一個小小的「放大」記號：看得出點得開，不用寫字 */
+  private mapCap = h('span', { class: 'cap', 'aria-hidden': 'true' }, '⤢')
+  /** 海圖：整關聲納掃過的岩壁、走過的路（core/chart.ts），全螢幕的畫在 chart-view.ts */
+  private chart = new Chart()
+  private chartView: ChartView
+  // 選單（左上的 ≡、鍵盤 Esc；打開的時候暫停）
+  private menuBtn = h('button', { class: 'menu-btn', 'aria-label': '選單' }, '≡')
+  private menuEl: HTMLElement
+  private menuSub = h('div', { class: 'msub' })
+  private menuKeys = h('div', { class: 'mkeys' })
+  private resumeBtn = h('button', { class: 'mbtn main' }, '繼續')
+  private restartBtn = h('button', { class: 'mbtn' }, '重來')
+  private newBtn = h('button', { class: 'mbtn' }, '換地形')
+  private modeBtn = h('button', { class: 'mbtn' })
+  private soundBtn = h('button', { class: 'mbtn' })
+  private fullBtn = h('button', { class: 'mbtn' })
+  /** 加到主畫面的說明（手機、平板，還不是從主畫面打開的才有）：按了選單的框裡換成步驟（home-guide.ts） */
+  private homeBtn = h('button', { class: 'mbtn' }, '加到主畫面（全螢幕）')
+  private mbox!: HTMLElement
+  private guide = new HomeGuide(() => this.showGuide(false), browserOf(navigator.userAgent, navigator.maxTouchPoints > 1))
+  /**
+   * 以前還有一行警告（船殼受損、過熱、結冰、附近有漂流網…）和下面的搶修面板（壞了什麼、多嚴重），拿掉了：
+   * 狀態看左上的船況、船上的 /!\，字只在真的要修（QTE）的時候出現，寫在船正上方的提示裡（keys.ts、gesture-prompt.ts）
+   */
   private keys = new KeyPrompt()
   /** 觸控：搖桿、右手的按鈕、觸控板的手勢（touch-ui.ts）；手勢提示畫在船的正上方（gesture-prompt.ts） */
   private touch: TouchControls
@@ -211,34 +234,26 @@ export class SonarScene {
   /** 搖桿推多少（-1～1，y 往上是正的）：跟按著的方向鍵加起來 */
   private stickX = 0
   private stickY = 0
-  /** 觸控的選單（畫面設定、模式、重來）打開的時候暫停 */
+  /** 選單打開的時候暫停 */
   private menuOpen = false
+  /** 潛水艇在世界的哪裡（onSub() 用，先配好） */
+  private subAt = { x: 0, y: 0 }
   /** 直的畫面：觸控的時候蓋一層「轉成橫的」，同時暫停 */
   private portrait = matchMedia('(orientation: portrait)')
   private marks = new FaultMarks()
+  private flow = new FlowMark()
   /** 分段載入（startLoading()）：做到哪一段（0 字型、1 GPU、2 字的表、3 地形）、那一段做了幾成；null = 好了 */
   private loading: { first: boolean; stage: number; frac: number } | null = null
   private loadTitle = h('div', { class: 'ltitle' })
   private loadBar = h('div', { class: 'lbar' })
   private loadWhat = h('div', { class: 'lwhat' })
+  /** 第一次載入的時候（手機、還不是從主畫面打開的）：一行提示可以加到主畫面全螢幕玩，步驟在選單裡 */
+  private loadTip = h('div', { class: 'ltip empty' }, '加到主畫面就能全螢幕玩：步驟在左上的選單 ≡ 裡')
   private loadEl = h('div', { class: 'loading', 'aria-live': 'polite' },
-    h('div', { class: 'lbox' }, this.loadTitle, this.loadBar, this.loadWhat))
-  private sonarPanel!: HTMLElement
+    h('div', { class: 'lbox' }, this.loadTitle, this.loadBar, this.loadWhat, this.loadTip))
   private banner = h('div', { class: 'banner' })
-  private modeBtn = h('button', { class: 'btn small', title: '自由探索／關卡' })
-  private restartBtn = h('button', { class: 'btn small', title: 'R：重來' }, '重來')
-  private newBtn = h('button', { class: 'btn small', title: 'N：換一個地形' }, '換地形')
   private perf = h('div', { class: 'perf' })
-  private pingBtn = h('button', { class: 'btn ping', title: '空白鍵：發聲納' }, 'PING')
-  private autoBtn = h('button', { class: 'btn small auto', title: 'P：自動聲納' })
-  private lightBtn = h('button', { class: 'btn small light', title: 'L：探照燈' })
-  private soundBtn = h('button', { class: 'btn small', title: 'M：聲音' })
-  private qualityBtn = h('button', { class: 'btn small', title: 'Q：畫質' })
-  private densityBtn = h('button', { class: 'btn small', title: 'D：密度（格子多密）' })
-  private lookBtn = h('button', { class: 'btn small', title: 'C：顏色' })
-  private glowBtn = h('button', { class: 'btn small', title: 'G：光暈' })
-  private crtBtn = h('button', { class: 'btn small', title: 'V：CRT 濾鏡' })
-  private offDisplay: () => void
+  private offFs: () => void
   private offInput: () => void
 
   constructor() {
@@ -300,29 +315,26 @@ export class SonarScene {
     }
     this.heard = this.world.pingCount
 
-    // 控制列
-    const pad = h('div', { class: 'group pad' })
-    for (const [name, label, aria] of [['left', '◀', '後退'], ['up', '▲', '上浮'], ['down', '▼', '下潛'], ['right', '▶', '前進']] as const) {
-      const b = h('button', { class: 'btn icon', 'aria-label': aria }, label)
-      this.bindHold(b, name)
-      pad.append(b)
-    }
-    const controls = h('div', { class: 'controls' },
-      h('div', { class: 'row' },
-        h('div', { class: 'group' }, pad, this.pingBtn, this.autoBtn, this.lightBtn, this.soundBtn),
-        h('div', { class: 'group' }, this.modeBtn, this.restartBtn, this.newBtn),
-        h('div', { class: 'group display' }, this.qualityBtn, this.densityBtn, this.lookBtn, this.glowBtn, this.crtBtn)))
+    // 上面一排：左上選單鈕 + 船況、中間信標、右上小地圖。疊在觸控層上面（按鈕要按得到），按鈕以外的地方手指穿過去（搖桿、手勢照常）
     const row = (label: string, v: HTMLElement): HTMLElement => h('div', { class: 'gauge' }, h('span', { class: 'k' }, label), v)
-    this.goalPanel = h('div', { class: 'panel goal' }, h('div', { class: 'title' }, this.goalTitle, this.goalArrow),
-      row('還有', this.goalLeft), row('進度', this.goalProg), row('時間', this.goalTime))
+    this.goalEl = h('div', { class: 'beacon' },
+      h('div', { class: 'gl' }, this.goalArrow, h('span', { class: 'gk' }, '信標'), this.goalLeft),
+      h('div', { class: 'gbar' }, this.goalFill))
+    this.mapBtn = h('div', { class: 'minimap', role: 'button', 'aria-label': '打開海圖', title: '海圖（Tab）' }, this.scope.el, this.mapCap)
+    const top = h('div', { class: 'topbar' },
+      h('div', { class: 'tl' }, this.menuBtn,
+        h('div', { class: 'vitals' }, row('深度', this.depth), (this.helmRow = row('駕駛', this.helm)),
+          (this.hullRow = row('船殼', this.hull)), (this.tempRow = row('船溫', this.temp)))),
+      this.goalEl, this.mapBtn)
     const hud = h('div', { class: 'hud' },
-      h('div', { class: 'top' },
-        h('div', { class: 'panel nav' }, row('深度', this.depth), row('航速', this.speed), row('駕駛', this.helm),
-          (this.tempRow = row('船溫', this.temp)), (this.hullRow = row('船殼', this.hull))),
-        this.goalPanel,
-        (this.sonarPanel = h('div', { class: 'panel sonar' }, h('div', { class: 'title' }, '主動聲納', this.pingLamp),
-          row('模式', this.sonarMode), row('ping', this.pingNo), row('波前', this.front), this.scope.el))),
-      this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.warnEl, this.repairEl, this.banner, this.hint, this.perf)
+      this.flow.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
+    // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
+    this.mbox = h('div', { class: 'mbox' },
+      h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
+      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.fullBtn, this.homeBtn),
+      this.menuKeys, this.guide.el)
+    this.menuEl = h('div', { class: 'menu-ov empty', role: 'dialog', 'aria-label': '選單' }, this.mbox)
+    this.chartView = new ChartView(this.chart, () => this.toggleChart(false))
     this.touch = new TouchControls({
       world: () => this.world,
       live: () => this.live(),
@@ -337,47 +349,51 @@ export class SonarScene {
       },
       light: () => this.toggleLight(),
       auto: () => this.toggleAuto(),
-      menu: () => this.toggleMenu(),
       idle: () => this.toggleMenu(false),
+      onSub: (x, y) => this.onSub(x, y),
     })
     // 直的手機：轉成橫的（鎖不了方向的瀏覽器，見 platform/immersive.ts）
     const rotate = h('div', { class: 'rotate', 'aria-live': 'polite' },
       h('pre', { 'aria-hidden': 'true' }, '┌────┐\n│░░░░│\n│░░░░│\n│░░░░│\n│░░░░│\n│ ── │\n└────┘'),
       h('div', {}, '橫著拿'))
     this.root = h('div', { class: 'scene' },
-      h('div', { class: 'view' }, this.stage.el, hud, this.touch.el, this.loadEl), controls, rotate)
+      h('div', { class: 'view' }, this.stage.el, hud, this.touch.el, top, this.loadEl, this.menuEl, this.chartView.el), rotate)
 
-    // PING 鈕跟空白鍵一樣：有要抓時機的故障就拿去修，不然發聲納
-    bindButton(this.pingBtn, () => {
-      if (!this.loading) this.world.action()
+    // 選單、小地圖用 click（手指放開才算）：按下去就打開的話，放開的那一下會點到剛蓋上來的框外面，馬上又關掉
+    bindTap(this.menuBtn, () => this.toggleMenu(true))
+    bindTap(this.mapBtn, () => this.toggleChart(true))
+    bindTap(this.resumeBtn, () => this.toggleMenu(false))
+    bindTap(this.restartBtn, () => {
+      this.toggleMenu(false)
+      this.restart()
     })
-    bindButton(this.autoBtn, () => this.toggleAuto())
-    bindButton(this.lightBtn, () => this.toggleLight())
-    bindButton(this.soundBtn, () => this.toggleSound())
-    bindButton(this.qualityBtn, () => this.cycleQuality())
-    bindButton(this.densityBtn, () => this.cycleDensity())
-    bindButton(this.lookBtn, () => cycleLook())
-    bindButton(this.glowBtn, () => toggleGlow())
-    bindButton(this.crtBtn, () => toggleCrt())
-    bindButton(this.modeBtn, () => this.toggleMode())
-    bindButton(this.restartBtn, () => this.restart())
-    bindButton(this.newBtn, () => this.nextLevel())
-    if (!getWebGL()) {
-      this.crtBtn.remove()
-      this.qualityBtn.remove() // 精緻模式只能用 WebGL 畫
-      this.quality = 'orig'
-    }
-    this.offDisplay = onDisplay(() => this.syncButtons())
+    bindTap(this.newBtn, () => {
+      this.toggleMenu(false)
+      this.nextLevel()
+    })
+    bindTap(this.modeBtn, () => {
+      this.toggleMenu(false)
+      this.toggleMode()
+    })
+    bindTap(this.soundBtn, () => this.toggleSound())
+    // 全螢幕要在瀏覽器認的「使用者操作」裡叫（click 可以）；iPhone 的 Safari 不行，按鈕藏起來
+    bindTap(this.fullBtn, () => toggleFullscreen())
+    // 從主畫面打開的（Android 照 manifest 已經全螢幕）也不用這顆
+    if (!canFullscreen() || isStandalone()) this.fullBtn.classList.add('empty')
+    bindTap(this.homeBtn, () => this.showGuide(true))
+    if (!this.canAddHome()) this.homeBtn.classList.add('empty')
+    this.offFs = onFullscreen(() => this.syncButtons())
+    this.menuEl.addEventListener('click', (e) => {
+      if (e.target === this.menuEl) this.toggleMenu(false)
+    })
+    // 精緻模式只能用 WebGL 畫
+    if (!getWebGL()) this.quality = 'orig'
     this.offInput = onInputMode((m) => {
-      this.syncHint()
-      // 換成鍵盤：搖桿、觸控板的手指全部放開，選單關掉（鍵盤的控制列回到下面）
-      if (m === 'keyboard') {
-        this.touch.releaseAll()
-        this.toggleMenu(false)
-      }
+      this.syncButtons()
+      // 換成鍵盤：搖桿、觸控板的手指全部放開
+      if (m === 'keyboard') this.touch.releaseAll()
     })
     this.syncButtons()
-    this.syncHint()
     this.startLoading(true)
   }
 
@@ -411,9 +427,11 @@ export class SonarScene {
     this.heard = w.pingCount
     this.notes.length = 0
     this.scope.reset()
+    this.chart.reset()
+    this.toggleChart(false)
+    this.goalPct = -1
     this.steer()
     this.syncButtons()
-    this.syncHint()
     this.startLoading(false)
   }
 
@@ -424,6 +442,7 @@ export class SonarScene {
   private startLoading(first: boolean): void {
     this.loading = { first: first || this.loading?.first === true, stage: first ? 0 : 3, frac: 0 }
     this.loadEl.classList.toggle('first', this.loading.first)
+    this.loadTip.classList.toggle('empty', !(this.loading.first && this.canAddHome()))
     this.loadEl.classList.remove('empty')
     this.touch.releaseAll()
     this.showLoad()
@@ -497,26 +516,19 @@ export class SonarScene {
     this.restart()
   }
 
-  /** 方向按鈕：按住的時候算有按著那個方向鍵 */
-  private bindHold(btn: HTMLElement, name: string): void {
-    const up = (): void => {
-      btn.classList.remove('pressed')
-      this.keyUp(name)
-    }
-    btn.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return
-      e.preventDefault()
-      btn.setPointerCapture(e.pointerId)
-      btn.classList.add('pressed')
-      this.held.add(name)
-      this.steer()
-      if (!this.loading) this.world.press(name as FaultKey)
-    })
-    btn.addEventListener('pointerup', up)
-    btn.addEventListener('pointercancel', up)
-    btn.addEventListener('lostpointercapture', up)
-    btn.tabIndex = -1
-    btn.addEventListener('click', (e) => e.preventDefault())
+  /**
+   * 畫面區的 (x, y)（CSS 像素）在潛水艇上嗎：觸控的手勢提示叫你「在潛水艇上畫圈」，可是船的後半段常常在搖桿的範圍裡
+   * （鏡頭往船頭多看一點，船在畫面中間偏左），手指放上去會變成搖桿。所以要修的時候，從船上開始的手指算手勢（touch-ui.ts）。
+   * 範圍寬鬆一點（船身前後、上下再多幾公尺）：手指比船身的線條粗
+   */
+  private onSub(x: number, y: number): boolean {
+    const w = this.world
+    const b = this.stage.box
+    if (b.w <= 0 || b.h <= 0) return false
+    const wx = w.cam.x + w.shake.x + ((x - b.x) / b.w - 0.5) * w.viewW
+    const wy = w.cam.y + w.shake.y + (0.5 - (y - b.y) / b.h) * w.viewH
+    toWorld(w.pose(), MID_U, MID_V, this.subAt)
+    return Math.abs(wx - this.subAt.x) < 22 && Math.abs(wy - this.subAt.y) < 11
   }
 
   /** 方向鍵 + 搖桿 → 駕駛（兩個加起來，-1～1） */
@@ -534,35 +546,21 @@ export class SonarScene {
     this.world.input.y = Math.max(-1, Math.min(1, y))
   }
 
+  /** 按鈕上的字、跟著模式藏起來的東西（換模式、換輸入、開關聲音、全螢幕的時候） */
   private syncButtons(): void {
     const w = this.world
-    setText(this.autoBtn, w.autoPing ? `自動聲納 ${w.autoEvery} 秒` : '自動聲納 關')
-    setText(this.lightBtn, w.sub.light ? '探照燈 開' : '探照燈 關')
     this.touch.lightBtn.classList.toggle('on', w.sub.light)
     this.touch.autoBtn.classList.toggle('on', w.autoPing)
-    setText(this.soundBtn, this.sound.on ? '聲音 開' : '聲音 關')
-    setText(this.qualityBtn, `畫質 ${QUALITY_NAME(this.quality)}`)
-    setText(this.densityBtn, `密度 ${DENSITIES[this.density]}×`)
-    setText(this.lookBtn, LOOK_NAME[display.look])
-    setText(this.glowBtn, display.glow ? '光暈 開' : '光暈 關')
-    setText(this.crtBtn, display.crt ? 'CRT 開' : 'CRT 關')
     const lv = this.levelSeed !== null
-    setText(this.modeBtn, lv ? '模式 關卡' : '模式 自由探索')
-    this.restartBtn.classList.toggle('empty', !lv)
+    const kb = inputMode() === 'keyboard'
+    setText(this.soundBtn, this.sound.on ? '聲音：開' : '聲音：關')
+    setText(this.modeBtn, lv ? '切換到自由探索' : '切換到關卡')
+    setText(this.fullBtn, isFullscreen() ? '離開全螢幕' : '全螢幕')
     this.newBtn.classList.toggle('empty', !lv)
-    this.goalPanel.classList.toggle('empty', !lv)
-    setText(this.goalTitle, lv ? `信標　地形 #${this.levelSeed}` : null)
-    if (!lv) {
-      setText(this.warnEl, null)
-      setText(this.banner, null)
-    }
-  }
-
-  private syncHint(): void {
-    setText(this.hint, inputMode() === 'keyboard'
-      ? '空白鍵 發聲納　方向鍵 駕駛　P 自動聲納　L 探照燈　M 聲音　Q 畫質　D 密度' +
-        (this.levelSeed !== null ? '　R 重來　N 換地形' : '')
-      : null)
+    this.goalEl.classList.toggle('empty', !lv)
+    setText(this.menuSub, lv ? `${LEVEL_1.name}　地形 #${this.levelSeed}` : `自由探索　地形 #${this.seed}`)
+    setText(this.menuKeys, kb ? KEY_HELP + (lv ? '　R 重來　N 換地形' : '') : null)
+    if (!lv) setText(this.banner, null)
   }
 
   private toggleAuto(): void {
@@ -636,7 +634,17 @@ export class SonarScene {
   }
 
   key(name: string): boolean {
-    if (name in STEER) {
+    // 海圖開著：方向鍵、+ − 拿去移動、縮放；Tab、Esc 關掉
+    if (this.chartView.isOpen) {
+      if (name === 'tab' || name === 'esc') this.toggleChart(false)
+      else return this.chartView.key(name)
+      return true
+    }
+    if (name === 'esc') this.toggleMenu()
+    else if (name === 'tab') this.toggleChart(true)
+    // 選單開著（暫停）：開船、發聲納的鍵不算（擋掉捲動就好）
+    else if (this.menuOpen && (name in STEER || name === 'space')) return true
+    else if (name in STEER) {
       this.held.add(name)
       this.steer()
       // 剛按下去的那一下也拿去修故障（交替、連按、照順序按；按住不放的重複不算，main.ts 擋掉了）
@@ -653,8 +661,13 @@ export class SonarScene {
     else if (name === 'c') cycleLook()
     else if (name === 'g') toggleGlow()
     else if (name === 'v' && getWebGL()) toggleCrt()
-    else if (name === 'r') this.restart()
-    else if (name === 'n' && this.levelSeed !== null) this.nextLevel()
+    else if (name === 'r') {
+      this.toggleMenu(false)
+      this.restart()
+    } else if (name === 'n' && this.levelSeed !== null) {
+      this.toggleMenu(false)
+      this.nextLevel()
+    }
     else if (name === 'enter' && this.debug) this.playing = !this.playing
     else if (name === 'k' && this.debug) this.compare()
     else return false
@@ -662,23 +675,27 @@ export class SonarScene {
   }
 
   keyUp(name: string): void {
+    // 螺旋槳試轉：放開空白鍵的那一下（轉速在綠色那一段的話校正一次）
+    if (name === 'space') this.world.release('space')
     if (!this.held.delete(name)) return
     this.steer()
   }
 
-  /** 視窗失去焦點：放開所有方向（不然 keyup 收不到，潛水艇會一直往那邊開）、搖桿、觸控板的手指 */
+  /** 視窗失去焦點：放開所有方向（不然 keyup 收不到，潛水艇會一直往那邊開）、空白鍵、搖桿、觸控板的手指 */
   releaseAll(): void {
+    // 螺旋槳試轉到一半：不是玩家放開的，不算（不然切出去一下就失敗）
+    this.world.faults.spinStop()
     this.held.clear()
     this.touch.releaseAll()
     this.steer()
   }
 
   /**
-   * 遊戲在跑嗎：沒暫停（?debug 的 Enter）、觸控的選單沒開、不是直的拿著（觸控的時候蓋著「橫著拿」）。
+   * 遊戲在跑嗎：沒暫停（?debug 的 Enter）、選單和海圖沒開、不是直的拿著（觸控的時候蓋著「橫著拿」）。
    * 停著的時候世界不走，觸控板的手勢也不算
    */
   private live(): boolean {
-    return this.playing && !this.loading && !this.menuOpen && !this.blocked()
+    return this.playing && !this.loading && !this.menuOpen && !this.chartView.isOpen && !this.blocked()
   }
 
   /** 觸控、直的拿著：蓋著「橫著拿」（CSS 照同一個條件顯示），不用畫 */
@@ -686,12 +703,56 @@ export class SonarScene {
     return this.portrait.matches && inputMode() === 'touch'
   }
 
-  /** 觸控的選單（畫面設定、模式、重來；鍵盤的時候是下面那一排控制列）：打開的時候暫停，搖桿、手指放開 */
+  /** 選單（重來、換地形、模式、聲音、全螢幕）：打開的時候暫停，搖桿、手指放開 */
   private toggleMenu(open = !this.menuOpen): void {
     if (open === this.menuOpen) return
+    if (open) this.toggleChart(false)
     this.menuOpen = open
-    this.root.classList.toggle('menu', open)
-    if (open) this.touch.releaseAll()
+    this.menuEl.classList.toggle('empty', !open)
+    // 每次打開都從選單開始（上次停在加到主畫面的步驟也一樣）
+    this.showGuide(false)
+    if (open) {
+      this.touch.releaseAll()
+      this.syncButtons()
+    }
+  }
+
+  /** 選單的框裡換成加到主畫面的步驟（on），或換回選單 */
+  private showGuide(on: boolean): void {
+    this.mbox.classList.toggle('guide', on)
+    if (on) this.mbox.scrollTop = 0
+  }
+
+  /** 要不要教加到主畫面：手機、平板（桌機加了也沒用），而且還不是從主畫面打開的。?home 在桌機上也看得到（調文案用） */
+  private canAddHome(): boolean {
+    return (isHandheld() || new URLSearchParams(location.search).has('home')) && !isStandalone()
+  }
+
+  /** 全螢幕的海圖：打開的時候暫停（整個蓋住遊戲畫面）；載入中不開（地形還沒好） */
+  private toggleChart(open = !this.chartView.isOpen): void {
+    if (open === this.chartView.isOpen) return
+    if (!open) {
+      this.chartView.close()
+      return
+    }
+    if (this.loading) return
+    this.toggleMenu(false)
+    this.touch.releaseAll()
+    this.chart.update(this.world)
+    this.chartView.open(this.world, inputMode() !== 'keyboard', this.chartInfo())
+  }
+
+  /** 海圖上面的標題、下面那一行（打開的時候算一次就好：開著的時候世界停著） */
+  private chartInfo(): ChartInfo {
+    const w = this.world
+    const lv = w.level
+    if (!lv) return { title: '海圖', foot: '' }
+    const b = lv.plan.beacon
+    const line = Math.hypot(b.x - w.sub.x, b.y - (w.sub.y + BODY_MID))
+    return {
+      title: '海圖',
+      foot: lv.done ? '已經抵達信標' : `信標還有 ${Math.max(0, lv.length - this.prog).toFixed(0)} m（直線 ${line.toFixed(0)} m）`,
+    }
   }
 
   frame(now: number): void {
@@ -729,6 +790,13 @@ export class SonarScene {
     this.touch.repair.step(w, w.t - wt)
     this.touch.update(w)
     this.listen()
+    // 海圖：記下波前這一格掃過的岩壁、走過的路
+    this.chart.update(w)
+    // 海圖開著：整個蓋住遊戲畫面（世界停著），只畫海圖會閃的東西
+    if (this.chartView.isOpen) {
+      this.chartView.update(w, now)
+      return
+    }
     // 直的拿著：蓋著「橫著拿」，不用畫
     if (this.blocked()) return
     const t1 = performance.now()
@@ -843,14 +911,13 @@ export class SonarScene {
       this.hudAt = now
       this.hudText(cols, rows)
     }
-    // 船上的警示圖標、搶修的按鍵提示（潛水艇的正上方；自由探索、抵達以後藏起來）：跟著船，每一格都要動。
-    // 有按鍵提示的時候畫面上方的警告藏起來：會跟鍵帽疊在一起，壞了哪裡船上的圖標已經標出來了
+    // 船上的警示圖標、搶修的提示（潛水艇的正上方；自由探索、抵達以後藏起來）：跟著船，每一格都要動。
     this.marks.update(w, this.stage.box)
-    // 鍵盤：要按的鍵（keys.ts）；觸控：要做的手勢（gesture-prompt.ts）。另一種的 CSS 藏起來
-    const keysOn = inputMode() === 'keyboard'
-      ? this.keys.update(w, this.stage.box, false)
-      : this.gest.update(w, this.stage.box, this.touch.repair)
-    setText(this.warnEl, keysOn ? null : inputMode() === 'keyboard' ? this.warnText : this.shortWarn(this.warnText))
+    // 海流的圖標（船的正下方，往水流的方向跑的箭頭）
+    this.flow.update(w, this.stage.box)
+    // 鍵盤：要按的鍵、規則（keys.ts）；觸控：要做的手勢、在哪裡做（gesture-prompt.ts）。另一種的 CSS 藏起來
+    if (inputMode() === 'keyboard') this.keys.update(w, this.stage.box, false)
+    else this.gest.update(w, this.stage.box, this.touch.repair)
   }
 
   /**
@@ -860,32 +927,28 @@ export class SonarScene {
   private hudText(cols: number, rows: number): void {
     const w = this.world
     const s = w.sub
-    setText(this.depth, `${(DEPTH0 - s.y).toFixed(1)} m`)
-    // 往船頭的速度（倒車是負的）
-    setText(this.speed, `${(s.vx * s.face * 1.944).toFixed(1)} 節`)
-    setText(this.helm, w.autopilot ? '自動駕駛' : '手動')
+    // 整數就好（小數點一直跳，眼睛會被拉過去）；航速、聲納的倒數、第幾個 ping、波前到多遠都拿掉了：畫面上看得到
+    setText(this.depth, `${(DEPTH0 - s.y).toFixed(0)} m`)
+    // 自由探索放著不管會自動駕駛：那時候多一行，告訴你船不是自己亂跑
+    this.helmRow.classList.toggle('hidden', !!w.level || !w.autopilot)
     // 船殼溫度：過熱（一半以上）變紅、停機的時候閃
     const pct = Math.round(w.heat * 100)
-    setText(this.temp, w.off ? `停機 ${pct}%` : `${pct}%`)
-    this.tempRow.classList.toggle('hidden', !w.level)
+    setText(this.temp, w.off ? `停機 ${pct}%` : `${meter(w.heat)} ${pct}%`)
+    // 沒事的時候不顯示（一直掛著 0% 很吵）：熱起來、撞到了才出現
+    this.tempRow.classList.toggle('hidden', !w.level || (w.heat < 0.15 && !w.off))
     this.tempRow.classList.toggle('hot', w.heat > 0.5 || w.off)
     this.tempRow.classList.toggle('off', w.off)
     // 船殼的損傷（撞岩壁、被火山打到累積，不會消退）：七成以上變紅；滿了（破洞、等著破洞）閃；剛撞出損傷的那一下閃白
     const breach = w.faults.has(FAULT.BREACH)
-    setText(this.hull, breach ? `破洞 進水 ${Math.round(w.flood * 100)}%` : `${bar(w.dent, DENT_N)} ${Math.round(w.dent * 100)}%`)
-    this.hullRow.classList.toggle('hidden', !w.level)
+    setText(this.hull, breach ? `破洞 進水 ${Math.round(w.flood * 100)}%` : `${meter(w.dent)} ${Math.round(w.dent * 100)}%`)
+    this.hullRow.classList.toggle('hidden', !w.level || (w.dent < 0.01 && !breach && !w.blackout))
     this.hullRow.classList.toggle('hot', w.dent >= 0.7 || breach || w.blackout)
     this.hullRow.classList.toggle('off', w.dent >= 1 || w.blackout)
     this.hullRow.classList.toggle('hit', w.t - w.dentT < 0.35 && w.dentHit > 0.01)
-    const dead = w.faults.has(FAULT.POWER) || w.blackout
-    this.sonarPanel.classList.toggle('dead', dead)
-    setText(this.sonarMode, dead ? '當機' : w.autoPing ? `自動 ${Math.max(0, w.nextPing - w.t).toFixed(1)} 秒` : '手動')
-    setText(this.pingNo, `#${w.pingCount}`)
-    const p = w.pings[w.pings.length - 1]
-    const R = p ? p.radius(w.t) : Infinity
-    setText(this.front, R <= RANGE ? `${R.toFixed(0)} / ${RANGE} m` : '—')
-    this.pingLamp.classList.toggle('on', w.t - w.lastPing < 0.35)
-    this.warnText = null
+    // 當機、斷電：聲納發不出去，小地圖整個暗掉
+    this.mapBtn.classList.toggle('dead', w.faults.has(FAULT.POWER) || w.blackout)
+    // 自由探索、鍵盤：一開始的幾秒左下角提示按鍵（關卡的開場說明裡有）
+    setText(this.hint, inputMode() === 'keyboard' && !w.level && w.t < HINT_T ? HINT : null)
     this.levelHud()
     const gpu = this.path === 'GPU' ? getGpu() : null
     const gms = gpu && !Number.isNaN(gpu.gpuMs) ? `  GPU 算 ${gpu.gpuMs.toFixed(2)} ms` : ''
@@ -910,17 +973,7 @@ export class SonarScene {
     return `地形（${lite}）背景 ${f.workers} 條：${f.built} 塊 平均 ${f.avgMs.toFixed(0)} ms 最慢 ${f.maxMs.toFixed(0)} ms 在算 ${f.busy}`
   }
 
-  /** 警告的短句：「水很混濁：看不到前面，發聲納看地形」→「水很混濁」（後面的說明開場、第一次故障的時候講過了） */
-  private shortWarn(text: string | null): string | null {
-    if (text !== this.warnFull) {
-      this.warnFull = text
-      const i = text === null ? -1 : text.indexOf('：')
-      this.warnShort = text === null || i < 0 ? text : text.slice(0, i)
-    }
-    return this.warnShort
-  }
-
-  /** 關卡的儀表：還有多遠、信標在哪個方向、時間、警告、開始和抵達的說明 */
+  /** 關卡的儀表：還有多遠、信標在哪個方向、開始和抵達的說明 */
   private levelHud(): void {
     const w = this.world
     const lv = w.level
@@ -931,82 +984,27 @@ export class SonarScene {
     const a = Math.atan2(b.y - (s.y + BODY_MID), b.x - s.x)
     setText(this.goalArrow, ARROWS[(((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8)])
     setText(this.goalLeft, lv.done ? '到了' : `${Math.max(0, lv.length - this.prog).toFixed(0)} m`)
-    setText(this.goalProg, `${Math.min(100, (100 * this.prog) / lv.length).toFixed(0)}%`)
-    setText(this.goalTime, clock(lv.done ? lv.doneAt : w.t))
-    // 警告：有搶修的按鍵提示的時候寫在提示的最上面（hud() 決定寫在哪裡）
-    this.warnText = lv.done ? null : lv.warning(w)
-    this.repairHud()
+    const pct = lv.done ? 100 : Math.min(100, Math.round((100 * this.prog) / lv.length))
+    if (pct !== this.goalPct) {
+      this.goalPct = pct
+      this.goalFill.style.width = `${pct}%`
+    }
+    const kb = inputMode() === 'keyboard'
     if (lv.done) {
-      setText(this.banner, `抵達信標！\n用時 ${clock(lv.doneAt)}　地形 #${this.levelSeed}\n` +
-        (inputMode() === 'keyboard' ? 'R 再玩一次　N 換一個地形' : '「重來」再玩一次　「換地形」換一個'))
-    } else if (inputMode() !== 'keyboard') {
-      // 觸控（手機橫拿，畫面很矮）：只講要去哪裡、開一下就收起來。危險、故障遇到的時候船上的圖標、手勢會教
-      setText(this.banner, w.t < 6 && this.prog < 20 ? `${LEVEL_1.name}　地形 #${this.levelSeed}\n開到粉紅色的信標` : null)
-    } else if (w.t < 10 && this.prog < 40) {
-      setText(this.banner, `${LEVEL_1.name}　地形 #${this.levelSeed}\n` +
-        '把潛水艇開到信標（粉紅色、一閃一閃的燈；右上的聲納螢幕指出方向）\n' +
-        '熱泉、火山噴發會把船往上推　冰、混濁的水擋住視線的時候，發聲納看地形\n' +
-        '火山、冰冷的水、漂流網會讓船故障：照船上方的按鍵提示修')
+      setText(this.banner, `抵達信標！　${clock(lv.doneAt)}\n` + (kb ? 'R 再玩一次　N 換地形' : '≡ 重來、換地形'))
+    } else if (w.t < 5 && this.prog < 20) {
+      // 開場只講要去哪裡，一行、開一下就收起來：按鍵在選單裡（鍵盤 Esc），危險、故障遇到的時候船上的圖標、按鍵提示（手勢）會教
+      setText(this.banner, kb ? '開到粉紅色的信標　Esc 看按鍵' : '開到粉紅色的信標')
     } else setText(this.banner, null)
     this.banner.classList.toggle('done', lv.done)
-  }
-
-  /**
-   * 搶修面板（畫面下方）：每一種故障這一關第一次出現的時候，說明 EXPLAIN_T 秒（名字、多嚴重、怎麼修），之後就不再出現。
-   * 要按的鍵、抓時機的游標、進度在船的正上方（keys.ts），壞了哪裡船上有閃的 /!\（marks.ts），進水在儀表的「船殼」：
-   * 一直顯示的文字太多，眼睛會離開船。危急的時候邊框閃
-   */
-  private repairHud(): void {
-    const w = this.world
-    const F = w.faults
-    const lv = w.level
-    const el = this.repairEl
-    if (!lv || lv.done || F.active === 0) {
-      setText(el, null)
-      return
-    }
-    const touch = inputMode() !== 'keyboard'
-    const out: string[] = []
-    let worst = 0
-    for (const k of FAULT_ORDER) {
-      const sev = F.sev[k]
-      if (sev === 0 || F.seen[k] > 1 || F.age[k] > EXPLAIN_T) continue
-      worst = Math.max(worst, sev)
-      out.push(`▲ ${FAULT_NAME[k]}　${SEV_NAME[sev]}`)
-      out.push(touch ? this.touchHow(k) : k === FAULT.BREACH
-        ? '進水：越來越重、往下沉，滿了斷電、沉到底。游標掃進亮的那一段的時候按空白鍵焊補丁'
-        : k === FAULT.FLIP
-          ? '壓艙水衝到一頭，船翹起來了：← → 交替快按把船搖平（推力剩一半；翹過垂直的話 ↑↓ 反了）'
-          : k === FAULT.TANGLE
-            ? '↑ ↓ 連按：甩掉纏住螺旋槳的東西（全速硬推會越纏越緊）'
-            : k === FAULT.JAM
-              ? `舵卡死、一直往${F.jamY > 0 ? '上' : '下'}偏：照順序按方向鍵校正（拖太久會更嚴重）`
-              : k === FAULT.FREEZE
-                ? '整艘凍住了，往上浮：游標掃進亮的那一段的時候按空白鍵，通電震裂冰殼'
-                : '聲納、燈全暗，推進時有時無：過幾秒自己恢復（抓時機按空白鍵重新開機比較快）')
-    }
-    setText(el, out.length ? out.join('\n') : null)
-    el.classList.toggle('sev3', worst >= 3)
-  }
-
-  /** 觸控的修法（第一次出現的時候說明；手勢在船上演：gesture-prompt.ts）。手勢在畫面空的地方做就好，不用點在船上 */
-  private touchHow(k: number): string {
-    const F = this.world.faults
-    switch (k) {
-      case FAULT.BREACH: return '進水：越來越重、往下沉，滿了斷電。在畫面空的地方畫圈，沿著補丁焊一圈'
-      case FAULT.FLIP: return '壓艙水衝到一頭，船翹起來了：左邊的搖桿左右快甩，把船搖平'
-      case FAULT.TANGLE: return '螺旋槳纏住了：在畫面空的地方來回刷，把網子扯掉（全速硬推會越纏越緊）'
-      case FAULT.JAM: return `舵卡死、一直往${F.jamY > 0 ? '上' : '下'}偏：照順序往箭頭的方向快速滑（滑錯從頭來）`
-      case FAULT.FREEZE: return '整艘凍住了，往上浮：在畫面空的地方連點，把冰殼敲裂（停下來會結回去）'
-    }
-    return '聲納、燈全暗，推進時有時無：過幾秒自己恢復（在畫面空的地方按住，重新開機比較快）'
   }
 
   destroy(): void {
     this.stage.destroy()
     this.scope.destroy()
+    this.chartView.destroy()
     this.sound.disable()
-    this.offDisplay()
+    this.offFs()
     this.offInput()
     this.touch.destroy()
   }

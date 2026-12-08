@@ -7,8 +7,12 @@
  *   ╰───────╯
  *   纏住：●≈≈ 在一條上面快速來回（來回刷）   冰封：( ● ) 一圈一圈地點（連點）
  *   當機：● 按著，裡面的格子充滿（按住）      破洞：一個點繞著洞 o 轉（畫圈），洞的四周一圈 · 照畫了多少變成 *（焊道）
+ *   螺旋槳：轉速表 ·····▒·，按著的時候 █ 從左邊長出來，長到綠色那一段（▒）整張卡片反白（現在放開！）
  *   舵卡死：照順序排的箭頭 ━━▶ ▲ …（滑的方向）：按過的變綠，現在要滑的那一個往那個方向一直滑出去
  *
+ * 每一列最上面一行短短的說明（HOW：壞了什麼、在哪裡做什麼手勢），只有真的要修的時候才出現：卡片演得出動作，
+ * 但看不出「在潛水艇上」「來回」這種規則，第一次遇到的人不知道要在哪裡做。手勢在潛水艇上做（搖桿的範圍裡也可以：
+ * 手指從潛水艇上開始的話算手勢，不會變成搖桿，touch-ui.ts），畫面空的地方也算。
  * 每一列下面一條進度條（冰封、破洞連正在裂、正在焊的那一塊也算進去，停下來會看到退回去）。
  * 觸控板一次修一種（touch-repair.ts 的 PAD_ORDER），排在後面的那一種暗著等；修對一下整組變綠、滑錯變紅晃一下（跟鍵帽一樣）。
  * 卡片的每一格動畫都是先排好的字串，每一格只在換格的時候碰 DOM
@@ -19,12 +23,12 @@ import type { World } from '../core/world'
 import { anchorAbove } from './keys'
 import { toScreen, type Box } from './marks'
 import { h, setText } from './stage'
-import { WELD_TURNS, type TouchRepair } from './touch-repair'
+import { type TouchRepair, weldTurns } from './touch-repair'
 
 /** 一列最多幾格（舵卡死的順序最長 Faults.seq 的長度） */
 const CELLS = 8
 /** 一列一種故障，照這個順序（跟鍵盤的提示一樣：最要緊的在上面） */
-const ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+const ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
 const FB = 0.18
 const BAR_N = 9
 /** 焊道：洞的四周幾個點、離洞多遠（em：跟著字的大小） */
@@ -67,6 +71,23 @@ for (let i = 0; i < RING_AT.length; i++) {
   g[cy][cx] = '●'
   WELD.push(g.map((r) => `  ${r.join('')}  `).join('\n'))
 }
+/**
+ * 螺旋槳：轉速表（卡片裡 7 格）。轉速長到第幾格（0～7）× 綠色那一段蓋到哪幾格（7 個 bit）：
+ * 第一次用到才排好字串存起來（之後每一格都是查表，不配置）
+ */
+const GAUGE: string[] = []
+function gauge(fill: number, band: number): string {
+  const i = fill * 128 + band
+  let s = GAUGE[i]
+  if (s === undefined) {
+    s = ''
+    for (let c = 0; c < IN_W; c++) s += c < fill ? '█' : band & (1 << c) ? '▒' : '·'
+    s = card(s)
+    GAUGE[i] = s
+  }
+  return s
+}
+
 /** 舵卡死：要滑的方向（圓角框，裡面 3 格） */
 const FLICK: Record<string, string> = {}
 for (const [k, s] of [['left', '◀━━'], ['right', '━━▶'], ['up', ' ▲ '], ['down', ' ▼ ']]) FLICK[k] = `╭───╮\n│${s}│\n╰───╯`
@@ -83,8 +104,21 @@ interface Cell {
   cls: string
 }
 
+/** 每一種故障的修法（觸控）：一行，講在哪裡、做什麼手勢 */
+export const HOW_TOUCH: Record<number, string> = {
+  [FAULT.BREACH]: '破洞：在潛水艇上一直畫圈焊補丁，停下來會冷掉，來回刷會燒穿',
+  [FAULT.PROP]: '螺旋槳損壞：按住潛水艇試轉，轉速到綠色時放開',
+  [FAULT.FREEZE]: '冰封：連點潛水艇，把冰殼敲裂',
+  [FAULT.POWER]: '當機：按住潛水艇，重新開機',
+  [FAULT.FLIP]: '翻覆：左手的搖桿左右快甩，把船搖平',
+  [FAULT.TANGLE]: '纏住：在潛水艇上快速來回滑動，扯掉網子',
+  [FAULT.JAM]: '舵卡死：照箭頭的方向一個一個快速滑',
+}
+
 interface Row {
   el: HTMLElement
+  /** 最上面一行：修法 */
+  how: HTMLElement
   cells: Cell[]
   bar: HTMLElement
   fill: HTMLElement
@@ -124,9 +158,10 @@ export class GesturePrompt {
       const fill = h('span', { class: 'f' })
       const rest = h('span', { class: 'r' })
       const bar = h('span', { class: 'kbar' }, '[', fill, rest, ']')
-      const el = h('div', { class: 'krow empty' }, line, bar)
+      const how = h('div', { class: 'khow' })
+      const el = h('div', { class: 'krow empty' }, how, line, bar)
       inner.append(el)
-      this.rows.push({ el, cells, bar, fill, rest, prog: -1 })
+      this.rows.push({ el, how, cells, bar, fill, rest, prog: -1 })
     }
     this.el = h('div', { class: 'keys gest empty', 'aria-hidden': 'true' }, inner)
     this.ring = h('div', { class: 'weld empty', 'aria-hidden': 'true' })
@@ -142,7 +177,7 @@ export class GesturePrompt {
 
   /**
    * 每一格：哪幾種故障要修、現在演哪一格動畫、進度；整組放在潛水艇的正上方，破洞的話洞的四周畫焊道。
-   * 回傳有沒有顯示（有的話畫面上方的警告藏起來，跟鍵盤的提示一樣）
+   * 回傳有沒有顯示
    */
   update(w: World, box: Box, R: TouchRepair): boolean {
     const F = w.faults
@@ -162,8 +197,11 @@ export class GesturePrompt {
             const key = SEQ_KEYS[F.seq[i]]
             this.cell(row.cells[used++], FLICK[key], i < F.seqK ? 'done' : i === F.seqK && live ? `next f-${key}` : 'idle')
           }
-        } else this.cell(row.cells[used++], this.icon(k, t, R), live ? 'live' : 'wait')
+        } else this.cell(row.cells[used++], this.icon(w, k, R), !live ? 'wait' : k === FAULT.PROP && F.spinIn(t) ? 'hot' : 'live')
         for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
+        setText(row.how, HOW_TOUCH[k])
+        // 排在後面等的那一種：說明也暗著
+        row.el.classList.toggle('wait', !live && k !== FAULT.FLIP)
         this.progress(row, k === FAULT.JAM ? -1 : this.progOf(w, k, R))
         row.el.classList.remove('empty')
         n++
@@ -193,9 +231,11 @@ export class GesturePrompt {
   }
 
   /** 卡片現在演到哪一格 */
-  private icon(k: number, t: number, R: TouchRepair): string {
+  private icon(w: World, k: number, R: TouchRepair): string {
+    const t = w.t
     const f = (frames: string[], dt: number): string => frames[Math.floor(t / dt) % frames.length]
     switch (k) {
+      case FAULT.PROP: return this.spinCard(w)
       case FAULT.FLIP: return f(SHAKE, 0.06)
       case FAULT.TANGLE: return f(SCRUB, 0.05)
       case FAULT.FREEZE: return f(TAP, 0.1)
@@ -205,12 +245,23 @@ export class GesturePrompt {
     return ''
   }
 
+  /** 螺旋槳的轉速表：轉速長到第幾格、綠色那一段蓋到哪幾格（格子的中心在裡面；太窄沒有蓋到的話就是中心那一格） */
+  private spinCard(w: World): string {
+    const F = w.faults
+    const g = F.spinOf(w.t)
+    const fill = Math.max(0, Math.min(IN_W, Math.floor(g * IN_W + 0.5)))
+    let band = 0
+    for (let c = 0; c < IN_W; c++) if (Math.abs((c + 0.5) / IN_W - F.spinAt) <= F.spinW / 2) band |= 1 << c
+    if (band === 0) band = 1 << Math.min(IN_W - 1, Math.floor(F.spinAt * IN_W))
+    return gauge(fill, band)
+  }
+
   /** 進度：冰封、破洞連正在裂、正在焊的那一塊也算進去（停下來會看到它退回去） */
   private progOf(w: World, k: number, R: TouchRepair): number {
     const F = w.faults
     let p = F.prog[k]
     if (k === FAULT.FREEZE && R.pad === k) p += R.crack / NEED_ICE[F.sev[k]]
-    if (k === FAULT.BREACH && R.pad === k) p += Math.abs(R.turn) / (2 * Math.PI * WELD_TURNS) / NEED_PATCH[F.sev[k]]
+    if (k === FAULT.BREACH && R.pad === k) p += Math.abs(R.turn) / (2 * Math.PI * weldTurns(w)) / NEED_PATCH[F.sev[k]]
     return p
   }
 
@@ -247,7 +298,7 @@ export class GesturePrompt {
       this.ry = scr.y
       this.ring.style.transform = `translate(${scr.x}px, ${scr.y}px)`
     }
-    const lit = Math.min(RING_N, Math.floor((Math.abs(R.turn) / (2 * Math.PI * WELD_TURNS)) * RING_N))
+    const lit = Math.min(RING_N, Math.floor((Math.abs(R.turn) / (2 * Math.PI * weldTurns(w))) * RING_N))
     const dir = R.turn < 0 ? -1 : 1
     if (lit === this.lit && dir === this.litDir) return
     this.lit = lit

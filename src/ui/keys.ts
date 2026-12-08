@@ -1,7 +1,8 @@
 /**
  * 搶修的按鍵提示：出故障的時候，要按的鍵用框線字元畫成一顆一顆的鍵帽（跟整個畫面一樣是字），浮在潛水艇的正上方。
  * 以前要按什麼、什麼時候按都在畫面下方紅色的搶修面板裡，眼睛要一直在船和面板之間來回（尤其抓時機的游標），
- * 現在看著船就知道要按什麼；面板只留「壞了什麼、為什麼」的說明。
+ * 現在看著船就知道要按什麼。每一列最上面一行短短的說明（HOW：壞了什麼、規則是什麼），只有真的要修的時候才出現：
+ * 鍵帽看得出按哪一顆，看不出「交替」「抓時機」這種規則，第一次遇到的人不知道怎麼玩。
  *
  *   ┌───┐ ┏━━━┓      ┌───────┐
  *   │ ◀ │ ┃ ▶ ┃      │ SPACE │ [·····▒▒◆▒·······]
@@ -11,9 +12,11 @@
  *   翻覆  ◀ ▶，下一下要按的那一顆換成粗框、亮起來、一跳一跳（交替：同一邊連按不算）
  *   纏住  ▲ ▼，一樣亮下一顆（交替最快）
  *   舵卡死  照順序的方向鍵：按過的變綠、現在要按的那一顆粗框
- *   破洞、冰封、當機  SPACE（觸控是 PING）加一條抓時機的軌道：游標掃進亮的那一段時鍵帽變成雙線框、反白（現在按！）
+ *   冰封、當機  SPACE（觸控是 PING）加一條抓時機的軌道：游標掃進亮的那一段時鍵帽變成雙線框、反白（現在按！）
+ *   破洞  一樣，但軌道上有好幾個焊點（▒），同一趟要每個都按到：焊上的變成實心的綠色 █
+ *   螺旋槳  SPACE 加一條轉速表：按著的時候 █ 從左邊長出來，長到亮的那一段（▒）時鍵帽反白（現在放開！）
  * 每一列下面一條進度條。修對一下整組變綠、按錯變紅晃一下。顏色跟儀表一樣（灰綠、青綠），不用很跳的顏色。
- * 壞了哪裡不寫字：船上壞掉的地方有閃爍的 /!\（marks.ts）；有提示的時候畫面上方的警告藏起來（不然會跟鍵帽疊在一起）。
+ * 壞了哪裡：船上壞掉的地方有閃爍的 /!\（marks.ts）。
  * 鍵上的字都是一格寬的（SPACE 不寫「空白鍵」：中文字在等寬字型裡不是剛好兩格寬，框線會對不齊）；
  * 方向用實心三角形（跟下面控制列的方向鈕一樣，比 ↑ 這種細的箭頭看得清楚）。
  *
@@ -30,7 +33,7 @@ import { h, setText } from './stage'
 /** 一列最多幾顆鍵（舵卡死的順序最長 Faults.seq 的長度） */
 const CAPS = 8
 /** 一列一種故障，照這個順序（跟搶修面板一樣：最要緊的在上面） */
-const ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+const ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
 /** 提示的中心對著指揮塔（局部座標 u，大約在指揮塔頂的中間） */
 const SAIL_C = 1.3
 /** 鍵帽的底離天線頂多高（公尺）：剛好在船的上面，不會蓋住指揮塔 */
@@ -58,7 +61,7 @@ for (const f of Object.keys(FRAMES) as Frame[]) {
   }
 }
 /** 狀態 → 框：要按的粗框、抓時機現在按的雙線，其他細框（顏色另外照 class） */
-const FRAME_OF: Record<string, Frame> = { idle: 'thin', wait: 'thin', lock: 'thin', done: 'thin', next: 'bold', hot: 'dbl' }
+const FRAME_OF: Record<string, Frame> = { idle: 'thin', wait: 'thin', lock: 'thin', done: 'thin', next: 'bold', held: 'bold', hot: 'dbl' }
 /** 進度條的兩段（填滿的、還沒的），照格數先排好 */
 const BAR_FILL: string[] = []
 const BAR_REST: string[] = []
@@ -74,21 +77,32 @@ interface Cap {
   state: string
 }
 
+/** 每一種故障的修法（鍵盤）：一行，規則講清楚（交替、照順序、抓時機） */
+export const HOW_KEYS: Record<number, string> = {
+  [FAULT.BREACH]: '破洞：游標掃過去的同一趟，每個焊點 ▒ 都要按空白鍵；按在別的地方會燒穿進水',
+  [FAULT.PROP]: '螺旋槳損壞：按住空白鍵試轉，轉速到亮的那一段時放開',
+  [FAULT.FREEZE]: '冰封：游標掃進亮的那一段時按空白鍵，震裂冰殼',
+  [FAULT.POWER]: '當機：游標掃進亮的那一段時按空白鍵重新開機',
+  [FAULT.FLIP]: '翻覆：← → 交替快按，把船搖平',
+  [FAULT.TANGLE]: '纏住：↑ ↓ 交替連按，甩掉纏住的東西',
+  [FAULT.JAM]: '舵卡死：照順序按方向鍵（按錯從頭來）',
+}
+
 interface Row {
   el: HTMLElement
+  /** 最上面一行：修法 */
+  how: HTMLElement
   caps: Cap[]
-  /** 抓時機的軌道：一格一個字（· 亮的那一段 ▒，游標 ◆，游標在亮的那一段裡變成 █） */
+  /** 抓時機的軌道、轉速表：一格一個字（· 亮的那一段 ▒，游標 ◆，游標在亮的那一段裡變成 █）；每一格現在寫的字、class */
   track: HTMLElement
   cells: HTMLElement[]
+  ch: string[]
+  cl: string[]
   /** 進度條：填滿的、還沒的兩段 */
   bar: HTMLElement
   fill: HTMLElement
   rest: HTMLElement
-  /** 上一次寫進 DOM 的值（沒變就不寫） */
-  winA: number
-  winW: number
-  cur: number
-  now: boolean
+  /** 上一次寫進 DOM 的進度（沒變就不寫） */
   prog: number
 }
 
@@ -133,9 +147,16 @@ export class KeyPrompt {
       const fill = h('span', { class: 'f' })
       const rest = h('span', { class: 'r' })
       const bar = h('span', { class: 'kbar' }, '[', fill, rest, ']')
-      const el = h('div', { class: 'krow empty' }, line, bar)
+      const how = h('div', { class: 'khow' })
+      const el = h('div', { class: 'krow empty' }, how, line, bar)
       inner.append(el)
-      this.rows.push({ el, caps, track, cells, bar, fill, rest, winA: NaN, winW: NaN, cur: -1, now: false, prog: -1 })
+      const ch: string[] = []
+      const cl: string[] = []
+      for (let i = 0; i < TRACK_N; i++) {
+        ch.push('·')
+        cl.push('')
+      }
+      this.rows.push({ el, how, caps, track, cells, ch, cl, bar, fill, rest, prog: -1 })
     }
     this.el = h('div', { class: 'keys empty', 'aria-hidden': 'true' }, inner)
   }
@@ -143,7 +164,7 @@ export class KeyPrompt {
   /**
    * 每一格：哪幾種故障要按鍵、下一下按哪一顆、抓時機的游標在哪裡；整組放在潛水艇的正上方。
    * box：畫面（canvas）在畫面區裡的位置、大小（CSS 像素）；touch：觸控（空白鍵寫成 PING）。
-   * 回傳有沒有顯示（有的話畫面上方的警告藏起來）
+   * 回傳有沒有顯示
    */
   update(w: World, box: Box, touch: boolean): boolean {
     const F = w.faults
@@ -155,14 +176,22 @@ export class KeyPrompt {
         if (F.sev[k] === 0 || n >= this.rows.length) continue
         const row = this.rows[n]
         let used = 0
-        if (k === FAULT.BREACH || k === FAULT.FREEZE || k === FAULT.POWER) {
-          // 抓時機：一次只修一種（破洞最先），其他的等著（當機會自己恢復）
-          if (F.qteFor !== k) continue
-          const now = F.qteIn(t)
-          this.cap(row.caps[used++], touch ? 'PING' : 'SPACE', t < F.qteLock ? 'lock' : now ? 'hot' : 'wait')
-          this.track(row, F.qtePos(t), F.qteAt, F.qteW, now, true)
+        if (k === FAULT.BREACH || k === FAULT.FREEZE || k === FAULT.POWER || k === FAULT.PROP) {
+          // 空白鍵一次只修一種（破洞最先），其他的等著（當機會自己恢復）
+          if (F.spaceFor !== k) continue
+          const label = touch ? 'PING' : 'SPACE'
+          row.track.classList.remove('empty')
+          if (k === FAULT.PROP) {
+            const hot = F.spinIn(t)
+            this.cap(row.caps[used++], label, t < F.qteLock ? 'lock' : hot ? 'hot' : F.spinning ? 'held' : 'next')
+            this.spinTrack(row, F.spinOf(t), F.spinAt, F.spinW, hot)
+          } else {
+            const now = F.qteIn(t)
+            this.cap(row.caps[used++], label, t < F.qteLock ? 'lock' : now ? 'hot' : 'wait')
+            this.track(row, w, now)
+          }
         } else {
-          this.track(row, 0, 0, 0, false, false)
+          row.track.classList.add('empty')
           if (k === FAULT.FLIP) {
             // 還在翹起來（flipE ≤ 0.8）的時候按了不算：鍵帽先暗著
             const ready = F.flipE > 0.8
@@ -180,6 +209,7 @@ export class KeyPrompt {
           }
         }
         for (let i = used; i < CAPS; i++) this.cap(row.caps[i], '', '')
+        setText(row.how, HOW_KEYS[k])
         // 舵卡死按過的鍵帽變綠，就是進度：不用另外一條
         this.progress(row, k === FAULT.JAM ? -1 : F.prog[k])
         row.el.classList.remove('empty')
@@ -221,24 +251,55 @@ export class KeyPrompt {
   }
 
   /**
-   * 抓時機的軌道：游標 pos、亮的那一段（中心 a、寬 wd；都是 0～1）、現在按得到嗎（now：Faults.qteIn）。
-   * 游標的字照 now（不照格子算：格子很粗，邊上那一格會跟鍵帽說的不一樣）。游標換格、亮的那一段換位置才重寫
+   * 抓時機的軌道（冰封、當機一段亮的；破洞好幾個焊點，這一趟焊上的變成實心的綠色）、游標、現在按得到嗎（now：Faults.qteIn）。
+   * 游標的字照 now（不照格子算：格子很粗，邊上那一格會跟鍵帽說的不一樣）
    */
-  private track(row: Row, pos: number, a: number, wd: number, now: boolean, on: boolean): void {
-    row.track.classList.toggle('empty', !on)
-    if (!on) return
-    const cur = Math.round(pos * (TRACK_N - 1))
-    if (cur === row.cur && now === row.now && a === row.winA && wd === row.winW) return
-    row.cur = cur
-    row.now = now
-    row.winA = a
-    row.winW = wd
+  private track(row: Row, w: World, now: boolean): void {
+    const F = w.faults
+    const t = w.t
+    const cur = Math.round(F.qtePos(t) * (TRACK_N - 1))
+    const hw = F.qteW / 2
+    const weld = F.qteFor === FAULT.BREACH
+    if (weld) F.weldOn(t) // 游標換一趟的話先把上一趟焊上的清掉（跟按下去的時候一樣）
     for (let i = 0; i < TRACK_N; i++) {
-      // 格子的中心在亮的那一段裡
-      const inWin = Math.abs(i / (TRACK_N - 1) - a) <= wd / 2
-      const el = row.cells[i]
-      setText(el, i === cur ? (now ? '█' : '◆') : inWin ? '▒' : '·')
-      el.className = i === cur ? 'c' : inWin ? 'w' : ''
+      const x = i / (TRACK_N - 1)
+      // 格子的中心在亮的那一段（焊點）裡；破洞的焊點這一趟焊上了沒有
+      let inWin = false
+      let done = false
+      if (weld) {
+        for (let j = 0; j < F.weldN; j++) {
+          if (Math.abs(x - F.weldAt[j]) > hw) continue
+          inWin = true
+          done = (F.weldHit & (1 << j)) !== 0
+        }
+      } else inWin = Math.abs(x - F.qteAt) <= hw
+      if (i === cur) this.paint(row, i, now ? '█' : '◆', 'c')
+      else if (done) this.paint(row, i, '█', 'd')
+      else this.paint(row, i, inWin ? '▒' : '·', inWin ? 'w' : '')
+    }
+  }
+
+  /** 螺旋槳的轉速表：按著的時候 █ 從左邊長到現在的轉速 g（0～1），亮的那一段（中心 a、寬 wd）；hot：現在放開就對了 */
+  private spinTrack(row: Row, g: number, a: number, wd: number, hot: boolean): void {
+    // 長到哪一格照四捨五入（跟抓時機的游標一樣）：轉速一進到亮的那一段，那一格就跟著鍵帽一起亮
+    const cur = g > 0 ? Math.round(g * (TRACK_N - 1)) : -1
+    for (let i = 0; i < TRACK_N; i++) {
+      const x = i / (TRACK_N - 1)
+      const inWin = Math.abs(x - a) <= wd / 2
+      if (i <= cur) this.paint(row, i, '█', hot || inWin ? 'c' : 'f')
+      else this.paint(row, i, inWin ? '▒' : '·', inWin ? 'w' : '')
+    }
+  }
+
+  /** 軌道的一格：字、class 跟上次不一樣才寫 */
+  private paint(row: Row, i: number, ch: string, cl: string): void {
+    if (row.ch[i] !== ch) {
+      row.ch[i] = ch
+      setText(row.cells[i], ch)
+    }
+    if (row.cl[i] !== cl) {
+      row.cl[i] = cl
+      row.cells[i].className = cl
     }
   }
 

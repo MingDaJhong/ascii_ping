@@ -87,8 +87,10 @@ export const ICE_DEPTH = 7
  * 不能太多：一個字的顏色照最亮的取樣點（一個字 8 個取樣點），9% 的話一半的字都變金色
  */
 export const ORE_GLINT = 6
-/** 畫面四周暗多少（關卡；像從舷窗看出去） */
-export const VIGNETTE = 0.3
+/** 畫面四周暗多少（關卡；像從舷窗看出去）。手機的畫面小，四周暗太多整個畫面都像是暗的，淡淡的就好 */
+export const VIGNETTE = 0.15
+/** 聲納回波（岩壁的綠色）整體多亮：乘在回波的強度上（GPU 版也是） */
+export const ECHO_GAIN = 1.35
 
 export const CH_LT = 60 // '<'
 export const CH_GT = 62 // '>'
@@ -460,7 +462,7 @@ export class Renderer {
                 // 越往岩石裡越暗（表面最亮，SKIN_FADE 公尺深就沒了）
                 if (age >= 0) {
                   const z = 1 + ds / SKIN_FADE
-                  if (z > 0) ev = A * echoDecayFast(age) * z * z * (0.4 + 0.9 * (hashInt(a + kk * CHUNK, b, 29) >>> 22) / 1023)
+                  if (z > 0) ev = ECHO_GAIN * A * echoDecayFast(age) * z * z * (0.4 + 0.9 * (hashInt(a + kk * CHUNK, b, 29) >>> 22) / 1023)
                 }
               }
               if (rq > 0.004) {

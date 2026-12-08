@@ -9,7 +9,11 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="ASCII 聲納" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <!-- 加到主畫面（ui/home-guide.ts）：Android 的 Chrome 照 manifest 裝成全螢幕、橫的 App；iPhone 的 Safari 用上面的 apple-* 和這個圖示 -->
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <title>ASCII 聲納</title>
   </head>
   <body>

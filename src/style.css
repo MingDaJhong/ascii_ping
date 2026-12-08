@@ -1,7 +1,7 @@
 /*
- * 版面：上面是 ASCII 畫面（.view，儀表疊在上面），下面是控制列。
- * 儀表做成潛水艇控制台的樣子：黑底、細框、青綠色的字（跟聲納的顏色一樣）。
- * 直的畫面（手機直拿）控制列會換行成兩列，畫面還是佔大部分。
+ * 版面：整個畫面都是 ASCII 畫面（.view），儀表、按鈕疊在上面：上面一排（左上選單鈕 + 船況、中間信標、右上小地圖）。
+ * 以前下面還有一整排控制列，畫面被吃掉一截、又雜：不常用的收進選單（打開的時候畫面中間一個小框、暫停）。
+ * 儀表做成潛水艇控制台的樣子：青綠色的字（跟聲納的顏色一樣），沒有框，只墊一層很淡的黑。
  */
 :root {
   --bg: #000;
@@ -54,7 +54,7 @@ body {
   position: absolute;
   inset: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
@@ -98,37 +98,174 @@ body {
   z-index: 1;
 }
 
-.hud .top {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
+/*
+ * 上面一排（sonar-scene.ts）：左上選單鈕 + 船況、中間信標、右上小地圖。疊在觸控層上面（z-index 3），
+ * 只有按鈕接手指，其他地方穿過去（搖桿、手勢照常）。
+ * 沒有框、只墊一層很淡的黑、字加陰影：以前三大塊有框的面板太搶眼，眼睛一直被拉離潛水艇
+ */
+.topbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: start;
   gap: var(--gap);
-  padding: var(--gap);
+  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right)) 0
+    max(var(--gap), env(safe-area-inset-left));
+  pointer-events: none;
 }
 
-.panel {
-  min-width: 11em;
-  padding: 0.35em 0.75em 0.4em;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--accent);
-}
-
-.panel.sonar {
-  border-left: 1px solid var(--line);
-  border-right: 3px solid var(--accent);
-}
-
-.panel .title {
+.topbar .tl {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 1em;
-  margin-bottom: 0.15em;
-  color: var(--accent);
-  letter-spacing: 0.08em;
+  align-items: flex-start;
+  gap: 0.6em;
+  min-width: 0;
 }
 
+/* 選單鈕：小小的、半透明（不常用，不要搶眼）；觸控的時候大一點，手指按得到 */
+.menu-btn {
+  flex: none;
+  width: 2.3em;
+  height: 2.1em;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(0, 10, 12, 0.45);
+  color: rgba(216, 230, 226, 0.8);
+  font: 1.15em/1 var(--font);
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.menu-btn:hover {
+  border-color: rgba(95, 255, 215, 0.5);
+  color: var(--fg);
+}
+
+.menu-btn:active {
+  background: rgba(95, 255, 215, 0.3);
+}
+
+html[data-input="touch"] .menu-btn {
+  width: 42px;
+  height: 38px;
+}
+
+/* 船況：深度；關卡多船殼、船溫（字墊陰影，亮的岩石、熔岩上也看得清楚） */
+.vitals {
+  padding: 0.2em 0.6em 0.25em;
+  border-radius: 4px;
+  background: rgba(0, 8, 10, 0.4);
+  font-size: 0.9em;
+  line-height: 1.4;
+  text-shadow: 0 0 3px #000, 0 0 6px #000;
+}
+
+.vitals .gauge {
+  gap: 0.8em;
+}
+
+/* 信標（關卡）：上面中間一行（方向、照路線還有多遠），底下一條細細的粉紅色進度 */
+.beacon {
+  min-width: 11em;
+  color: #ff8fe2;
+  text-align: center;
+  text-shadow: 0 0 3px #000, 0 0 6px #000;
+}
+
+.beacon .gl {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0.55em;
+  white-space: nowrap;
+  letter-spacing: 0.04em;
+}
+
+.beacon .arrow {
+  font-weight: bold;
+}
+
+.beacon .gv {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.beacon .gbar {
+  height: 2px;
+  margin-top: 0.3em;
+  background: rgba(255, 96, 214, 0.2);
+}
+
+.beacon .gbar > i {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: #ff60d6;
+  box-shadow: 0 0 6px rgba(255, 96, 214, 0.7);
+  transition: width 0.4s ease-out;
+}
+
+/*
+ * 右上的小地圖（小聲納螢幕 scope.ts）：點了打開海圖。大小照螢幕的短邊（手機橫拿的時候小小的，不擋畫面）。
+ * 當機、斷電的時候整個暗掉
+ */
+.minimap {
+  position: relative;
+  justify-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+/* 右下角一個小小的放大記號（看得出點得開，不用寫字） */
+.minimap .cap {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  color: var(--dim);
+  font-size: 0.8em;
+  line-height: 1;
+  opacity: 0.7;
+  text-shadow: 0 0 3px #000;
+}
+
+.minimap:hover .cap {
+  color: var(--accent);
+}
+
+.minimap:hover .scope .base {
+  color: rgba(95, 255, 215, 0.5);
+}
+
+.minimap:active {
+  scale: 0.96;
+}
+
+.minimap.dead {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+/* 直的畫面（窄的視窗）：信標換到第二行 */
+@media (max-aspect-ratio: 1/1) {
+  .topbar {
+    grid-template-columns: 1fr auto;
+  }
+
+  .beacon {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+  }
+}
 .gauge {
   display: flex;
   justify-content: space-between;
@@ -165,13 +302,14 @@ body {
 
 /*
  * 小聲納螢幕（點字畫的圓形顯示，ui/scope.ts）：好幾層一樣大的 <pre> 疊在一起，每層一種顏色。
- * 寬度跟著字走（max-content），才量得到點的大小
+ * 寬度跟著字走（max-content），才量得到點的大小。底下墊一個淡淡的黑（亮的岩石上也看得到點）
  */
 .scope {
   position: relative;
   width: max-content;
-  margin: 0.45em auto 0.15em;
-  font-size: 0.82em;
+  font-size: clamp(5px, 1.5vmin, 9px);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(0, 8, 10, 0.6) 85%, transparent);
 }
 
 .scope pre {
@@ -186,7 +324,7 @@ body {
 }
 
 .scope .base {
-  color: rgba(95, 255, 215, 0.26);
+  color: rgba(95, 255, 215, 0.34);
 }
 
 .scope .sub {
@@ -199,8 +337,8 @@ body {
 }
 
 .scope .echo {
-  color: #5aff82;
-  text-shadow: 0 0 5px rgba(90, 255, 130, 0.5);
+  color: #8dffa6;
+  text-shadow: 0 0 5px rgba(120, 255, 150, 0.65);
 }
 
 .scope .fish {
@@ -213,76 +351,10 @@ body {
   text-shadow: 0 0 6px rgba(255, 96, 214, 0.75);
 }
 
-/* ── 關卡（ui/sonar-scene.ts）：目的地、警告、開始和抵達的說明 ───────────── */
-.panel.goal {
-  align-self: flex-start;
-  margin: 0 auto;
-  border-left: 1px solid var(--line);
-  border-top: 3px solid #ff60d6;
-}
-
-.panel.goal .title {
-  color: #ff8fe2;
-}
-
-.panel.goal .arrow {
-  color: #ff8fe2;
-  font-weight: bold;
-}
-
-.warn {
-  position: absolute;
-  left: 50%;
-  top: 22%;
-  transform: translateX(-50%);
-  padding: 0.25em 0.9em;
-  border: 1px solid rgba(255, 196, 100, 0.5);
-  background: rgba(30, 14, 0, 0.72);
-  color: var(--warm);
-  letter-spacing: 0.05em;
-  white-space: nowrap;
-  animation: warn-blink 1s steps(2, jump-none) infinite;
-}
-
+/* ── 關卡（ui/sonar-scene.ts）：開始和抵達的說明 ───────────── */
 @keyframes warn-blink {
   50% {
     border-color: rgba(255, 196, 100, 0.15);
-  }
-}
-
-/*
- * 搶修面板（關卡出故障的時候）：畫面下方正中間（潛水艇在畫面中間，不要擋住它）。只有說明：要按的鍵在船的正上方（.keys）。
- * 等寬排版（進水的條才對得齊）；危急的時候邊框一直閃。
- * 手機的寬度放不下一整行說明：太長的行換行（pre-wrap），面板不會超出畫面兩邊
- */
-.repair {
-  position: absolute;
-  left: 50%;
-  bottom: 6%;
-  transform: translateX(-50%);
-  box-sizing: border-box;
-  /* 照內容的寬度（left: 50% 的話可用寬度只剩一半，不設會在半個畫面就換行），超過畫面才換行 */
-  width: max-content;
-  max-width: calc(100% - 2 * var(--gap));
-  padding: 0.4em 0.9em;
-  font-size: 0.92em;
-  background: rgba(24, 4, 4, 0.82);
-  border: 1px solid rgba(255, 90, 70, 0.55);
-  border-left: 3px solid #ff5a46;
-  color: #ffd2c4;
-  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-  line-height: 1.45;
-  transition: background-color 0.15s ease-out;
-}
-
-.repair.sev3 {
-  animation: repair-blink 0.5s steps(2, jump-none) infinite;
-}
-
-@keyframes repair-blink {
-  50% {
-    border-color: rgba(255, 90, 70, 0.1);
   }
 }
 
@@ -322,12 +394,29 @@ body {
   gap: 0.35em;
 }
 
-/* 最上面一行：警告（跟畫面上方的 .warn 一樣的顏色，小一點） */
+/* 一列：修法（一行字）、鍵帽、進度條 */
 .keys .krow {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.15em;
+}
+
+/*
+ * 修法：真的要修的時候才出現的一行說明（壞了什麼、規則：交替、照順序、抓時機；觸控是在哪裡做什麼手勢）。
+ * 字的大小跟儀表一樣（鍵帽在矮的畫面上會縮小，說明不跟著縮，不然手機上看不清楚）；中文字用一般的字型
+ */
+.keys .khow {
+  padding: 0.05em 0.5em;
+  background: var(--k-bg);
+  color: var(--k-hi);
+  font: var(--hud) / 1.35 var(--font);
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+
+/* 排在後面等的那一種（觸控板一次修一種）：說明也暗著 */
+.keys .krow.wait .khow {
+  opacity: 0.45;
 }
 
 .keys .line {
@@ -397,6 +486,23 @@ body {
 .keys .track .c {
   color: #fff;
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.85);
+}
+
+/* 破洞：這一趟焊上的焊點（實心、綠） */
+.keys .track .d {
+  color: #6fdca8;
+  text-shadow: 0 0 5px rgba(111, 220, 168, 0.8);
+}
+
+/* 螺旋槳的轉速表：按著長出來的那一段 */
+.keys .track .f {
+  color: var(--k-dim);
+}
+
+/* 螺旋槳：按著試轉中（粗框、不跳：手還按著） */
+.keys .cap.held {
+  color: var(--k-hi);
+  text-shadow: 0 0 6px var(--k-glow);
 }
 
 /* 進度條：[████·····] */
@@ -503,7 +609,7 @@ body {
   }
 }
 
-/* 直的畫面（儀表疊成一欄）、很矮的橫式畫面：船上面的空間很少，鍵帽、圖標小一點 */
+/* 直的畫面、很矮的橫式畫面：船上面的空間很少，鍵帽、圖標小一點 */
 @media (max-aspect-ratio: 1/1), (max-height: 480px) {
   .keys {
     font-size: 0.85em;
@@ -512,12 +618,98 @@ body {
   .marks {
     font-size: 1.1em;
   }
+
+  .flow {
+    font-size: 1.15em;
+  }
 }
 
-/* 系統當機：聲納的面板整個暗掉、閃一下雜訊 */
-.panel.sonar.dead {
-  opacity: 0.35;
-  filter: grayscale(1);
+/*
+ * 海流的圖標（ui/flow-mark.ts）：船的正下方一串往水流方向跑的箭頭 ≈›››，
+ * 箭頭一個接一個亮起來（像水在流）；越強箭頭越多、跑得越快，很強的是琥珀色
+ */
+.flow {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font-family: Menlo, 'DejaVu Sans Mono', Consolas, 'Liberation Mono', monospace;
+  font-size: 1.4em;
+  font-weight: bold;
+  white-space: pre;
+  --d: 1.3s;
+}
+
+.flow.off {
+  display: none;
+}
+
+.flow > b {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  padding: 0 0.3ch;
+  border-radius: 0.6em;
+  color: #8fe9ff;
+  background: rgba(0, 12, 16, 0.5);
+  text-shadow: 0 0 6px rgba(143, 233, 255, 0.75);
+  line-height: 1.15;
+}
+
+.flow i {
+  font-style: normal;
+  animation: flow-run var(--d) linear infinite;
+}
+
+/* 波浪不跑，只有箭頭跑 */
+.flow i:first-child {
+  animation: none;
+  opacity: 0.85;
+  margin-right: 0.15ch;
+}
+
+.flow i:nth-child(3) {
+  animation-delay: calc(var(--d) * 0.22);
+}
+
+.flow i:nth-child(4) {
+  animation-delay: calc(var(--d) * 0.44);
+}
+
+.flow.l1 i:nth-child(n + 3),
+.flow.l2 i:nth-child(n + 4) {
+  display: none;
+}
+
+.flow.l2 {
+  --d: 0.95s;
+}
+
+.flow.l3 {
+  --d: 0.6s;
+}
+
+.flow.l3 > b {
+  color: var(--warm);
+  text-shadow: 0 0 7px rgba(255, 196, 100, 0.85);
+}
+
+@keyframes flow-run {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+
+  30% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow i {
+    animation: none;
+  }
 }
 
 .banner {
@@ -542,23 +734,6 @@ body {
   font-size: 1.15em;
 }
 
-/* 發 ping 的那一下亮起來，再慢慢暗掉 */
-.ping-lamp {
-  padding: 0 0.45em;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  color: var(--dim);
-  font-size: 0.8em;
-  transition: color 0.9s ease-out, background-color 0.9s ease-out, box-shadow 0.9s ease-out;
-}
-
-.ping-lamp.on {
-  color: #001a14;
-  background: var(--accent);
-  box-shadow: 0 0 12px var(--accent);
-  transition: none;
-}
-
 .hint {
   position: absolute;
   left: var(--gap);
@@ -579,124 +754,8 @@ body {
   white-space: pre-line;
 }
 
-/* ── 控制列 ───────────────────────────────────────────── */
-.controls {
-  padding: 6px var(--gap) 8px;
-  border-top: 1px solid #0f1f1c;
-  background: #020606;
-}
-
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
-}
-
-.group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-}
-
-.btn {
-  min-height: 34px;
-  padding: 0 0.8em;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #071110;
-  color: var(--fg);
-  font: inherit;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.btn.icon {
-  min-width: 40px;
-  padding: 0;
-}
-
-.btn.small {
-  font-size: 0.9em;
-}
-
-.btn.pressed,
-.btn:active {
-  background: #12302a;
-}
-
-.btn.ping {
-  min-width: 5em;
-  border-color: var(--accent);
-  color: var(--accent);
-  letter-spacing: 0.1em;
-}
-
-.btn.ping.pressed,
-.btn.ping:active {
-  background: var(--accent);
-  color: #001a14;
-}
-
-html[data-input="touch"] .btn {
-  min-height: 42px;
-}
-
-html[data-input="touch"] .btn.icon {
-  min-width: 46px;
-}
-
-/* 直的畫面：控制列分成兩列，儀表疊成一欄 */
-@media (max-aspect-ratio: 1/1) {
-  .row {
-    justify-content: center;
-  }
-
-  .hud .top {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .panel {
-    min-width: 0;
-    align-self: flex-start;
-  }
-
-  .panel.sonar {
-    align-self: flex-end;
-  }
-
-  .scope {
-    display: none;
-  }
-}
-
-/* 很矮的橫式畫面（手機橫拿）：控制列縮成一列，畫面設定的按鈕收起來 */
-@media (max-height: 480px) and (min-aspect-ratio: 1/1) {
-  .controls {
-    padding-top: 4px;
-    padding-bottom: 4px;
-  }
-
-  .row {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-  }
-
-  .btn {
-    min-height: 30px;
-  }
-
-  .display,
-  .scope {
-    display: none;
-  }
-}
-
 /* ── 觸控（ui/touch-ui.ts）：手機、平板橫拿，左手搖桿、右手按鈕，其他地方是做手勢的觸控板 ──────────
- * 鍵盤的時候整層藏起來（鍵盤的控制列、按鍵提示不變）。畫面滿版（連瀏海、圓角後面都畫，看得到的世界大一點），
+ * 鍵盤的時候整層藏起來（鍵盤的按鍵提示不變）。畫面滿版（連瀏海、圓角後面都畫，看得到的世界大一點），
  * 儀表、搖桿、按鈕縮在 safe-area 裡面（不被瀏海、圓角、Home 條擋到、不會誤觸系統手勢）。
  * 按鈕半透明（後面的岩石、回波看得到），大小照螢幕的短邊（vmin），在小手機、平板上拇指都按得到、又不會太大蓋住畫面
  */
@@ -709,11 +768,6 @@ html[data-input="touch"] .keys:not(.gest) {
 
 html[data-input="touch"] .scene {
   padding: 0;
-}
-
-html[data-input="touch"] .hud .top {
-  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right)) 0
-    max(var(--gap), env(safe-area-inset-left));
 }
 
 .touch {
@@ -903,26 +957,6 @@ html[data-input="touch"] .hud .top {
   transition: none;
 }
 
-/* 選單、全螢幕：下面正中間，兩個拇指之間（不會誤按），小小的 */
-.tsys {
-  position: absolute;
-  left: 50%;
-  bottom: calc(env(safe-area-inset-bottom) + 6px);
-  translate: -50% 0;
-  display: flex;
-  gap: 12px;
-  pointer-events: none;
-}
-
-.tbtn.sys {
-  position: relative;
-  width: 38px;
-  height: 34px;
-  border-radius: 8px;
-  opacity: 0.6;
-  font-size: 1.2em;
-}
-
 /* 手指放下、滑過的地方噴的字（* 火花、≈ 刷、· 滑）：手勢有沒有被收到一眼就看得到 */
 .tfx {
   position: absolute;
@@ -1077,49 +1111,6 @@ html[data-input="touch"] .hud .top {
   text-shadow: 0 0 6px rgba(255, 196, 100, 0.95);
 }
 
-/* 觸控的選單：鍵盤時下面那一排控制列，觸控的時候收起來，按 ≡ 浮在下面正中間（方向、PING、探照燈、自動聲納在右手邊了，不用再放） */
-html[data-input="touch"] .controls {
-  display: none;
-  position: absolute;
-  left: 50%;
-  bottom: calc(env(safe-area-inset-bottom) + 50px);
-  translate: -50% 0;
-  z-index: 3;
-  width: max-content;
-  max-width: calc(100% - 2 * max(var(--gap), env(safe-area-inset-left), env(safe-area-inset-right)));
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: rgba(2, 6, 6, 0.94);
-}
-
-html[data-input="touch"] .scene.menu .controls {
-  display: block;
-}
-
-html[data-input="touch"] .controls .row {
-  flex-wrap: wrap;
-  justify-content: center;
-  overflow: visible;
-}
-
-html[data-input="touch"] .controls .display {
-  display: flex;
-}
-
-html[data-input="touch"] .controls .pad,
-html[data-input="touch"] .controls .btn.ping,
-html[data-input="touch"] .controls .btn.auto,
-html[data-input="touch"] .controls .btn.light {
-  display: none;
-}
-
-/* 觸控的時候下面的說明、搶修面板往上一點、窄一點（兩個下角是搖桿、按鈕） */
-html[data-input="touch"] .repair {
-  bottom: calc(env(safe-area-inset-bottom) + 48px);
-  max-width: 52%;
-}
-
 /* 開場的說明：兩行、小一點（手機橫拿畫面很矮，潛水艇上下的空間不多） */
 html[data-input="touch"] .banner {
   bottom: 24%;
@@ -1127,17 +1118,6 @@ html[data-input="touch"] .banner {
   padding: 0.4em 1em;
   font-size: 0.85em;
   line-height: 1.45;
-}
-
-/*
- * 警告（只有短句，sonar-scene.ts 切掉冒號後面的說明）：放到下方正中間、搖桿和按鈕中間的空處。
- * 放在上面的話會壓到信標的面板（畫面很矮，22% 的高度就在面板上）
- */
-html[data-input="touch"] .warn {
-  top: auto;
-  bottom: calc(env(safe-area-inset-bottom) + 10px);
-  padding: 0.15em 0.7em;
-  font-size: 0.85em;
 }
 
 html[data-input="touch"] .perf {
@@ -1229,3 +1209,308 @@ html[data-input="touch"] .perf {
   color: var(--dim);
   font-size: 0.85em;
 }
+
+/* ── 選單（sonar-scene.ts）：畫面中間一個小框，打開的時候暫停；點框外面也是繼續 ─────────────── */
+.menu-ov {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+  touch-action: none;
+}
+
+.mbox {
+  min-width: min(20em, 90%);
+  max-width: 92%;
+  max-height: 92%;
+  overflow: auto;
+  /* 手機橫的放不下（加到主畫面的步驟）的時候可以上下滑；外面那一層擋掉所有手勢，這裡要另外打開 */
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  padding: 0.9em 1.3em 1em;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
+  background: rgba(0, 8, 10, 0.94);
+  text-align: center;
+}
+
+.mtitle {
+  color: var(--accent);
+  font-size: 1.1em;
+  letter-spacing: 0.3em;
+}
+
+.msub {
+  margin: 0.2em 0 0.8em;
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.mbtns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5em;
+}
+
+.mbtn {
+  min-height: 40px;
+  padding: 0 1em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #071110;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mbtn:hover {
+  border-color: rgba(95, 255, 215, 0.5);
+}
+
+.mbtn:active {
+  background: #12302a;
+}
+
+/* 繼續：一整行、青綠色（最常按的） */
+.mbtn.main {
+  grid-column: 1 / -1;
+  border-color: var(--accent);
+  color: var(--accent);
+  letter-spacing: 0.2em;
+}
+
+.mkeys {
+  max-width: 26em;
+  margin: 0.9em auto 0;
+  color: var(--dim);
+  font-size: 0.8em;
+  line-height: 1.6;
+}
+
+/*
+ * 加到主畫面的步驟（ui/home-guide.ts）：選單的框裡換成步驟（.mbox.guide），選單本來的東西藏起來。
+ * 「」裡的按鈕名字亮的（跟瀏覽器畫面上的字一樣，照著找）；現在用的瀏覽器那一段框起來
+ */
+.hguide,
+.mbox.guide > :not(.hguide) {
+  display: none;
+}
+
+.mbox.guide > .hguide {
+  display: block;
+  max-width: 27em;
+  text-align: left;
+}
+
+.hguide .mtitle {
+  text-align: center;
+}
+
+.hg-lead {
+  margin: 0.3em 0 0.7em;
+  color: var(--dim);
+  font-size: 0.85em;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.hg-sec {
+  margin: 0 0 0.6em;
+  padding: 0.45em 0.7em 0.5em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.hg-sec.now {
+  border-color: var(--accent);
+}
+
+.hg-h {
+  color: var(--fg);
+  font-size: 0.9em;
+}
+
+.hg-now {
+  margin-left: 0.6em;
+  color: var(--accent);
+  font-size: 0.8em;
+}
+
+.hg-sec ol {
+  margin: 0.25em 0 0;
+  padding-left: 1.4em;
+  color: var(--dim);
+  font-size: 0.85em;
+  line-height: 1.55;
+}
+
+.hg-sec b {
+  color: var(--accent);
+  font-weight: normal;
+}
+
+.hg-sec b::before {
+  content: "「";
+}
+
+.hg-sec b::after {
+  content: "」";
+}
+
+.hg-note {
+  margin: 0 0 0.7em;
+  color: var(--dim);
+  font-size: 0.8em;
+  text-align: center;
+}
+
+.hguide .mbtn {
+  display: block;
+  width: 100%;
+}
+
+/* 載入畫面的一行提示（第一次、手機、還沒加到主畫面） */
+.loading .ltip {
+  margin-top: 0.5em;
+  color: var(--accent);
+  font-size: 0.8em;
+  opacity: 0.85;
+}
+
+/*
+ * ── 海圖（ui/chart-view.ts）：整個蓋住遊戲畫面（打開的時候暫停）。點字畫的，好幾層 <pre> 疊在一起、一層一種顏色：
+ * 岩壁綠色（跟聲納一樣）、走過的路淡藍、潛水艇白、信標粉紅（跟遊戲裡的信標一樣）。
+ * 點字的大小照螢幕的短邊（字越小點越細、看得越清楚，但太小手機上糊成一片）
+ */
+.chart {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right))
+    max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left));
+  background: rgba(0, 4, 6, 0.97);
+}
+
+.chart .chead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1em;
+  color: var(--accent);
+  letter-spacing: 0.08em;
+}
+
+.chart .cclose {
+  width: 40px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: 1.1em/1 var(--font);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.chart .cmap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid rgba(95, 255, 215, 0.12);
+  font-size: clamp(6px, 1.2vmin + 2px, 11px);
+  cursor: grab;
+  touch-action: none;
+}
+
+.chart .cmap:active {
+  cursor: grabbing;
+}
+
+.chart .cmap pre {
+  position: absolute;
+  left: 0;
+  top: 0;
+  margin: 0;
+  font: inherit;
+  line-height: 1;
+  white-space: pre;
+  pointer-events: none;
+}
+
+.chart .cmap .probe {
+  visibility: hidden;
+}
+
+.chart .c-walls {
+  color: #82ffa8;
+  text-shadow: 0 0 4px rgba(120, 255, 150, 0.5);
+}
+
+.chart .c-trail {
+  color: rgba(120, 200, 255, 0.6);
+}
+
+.chart .c-start {
+  color: rgba(216, 230, 226, 0.6);
+}
+
+.chart .c-goal {
+  color: #ff60d6;
+  text-shadow: 0 0 6px rgba(255, 96, 214, 0.8);
+}
+
+.chart .c-sub {
+  color: #fff;
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.8);
+}
+
+/* 標籤：在那一點的上面；信標跑出畫面的話貼著邊、箭頭指著它 */
+.chart .tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, calc(-100% - 12px));
+  padding: 0 0.4em;
+  border-radius: 3px;
+  background: rgba(0, 4, 6, 0.75);
+  font-size: calc(var(--hud) * 0.85);
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.chart .tag.c-goal {
+  border: 1px solid rgba(255, 96, 214, 0.6);
+  text-shadow: none;
+}
+
+.chart .tag.c-sub {
+  text-shadow: none;
+}
+
+.chart .tag.edge {
+  transform: translate(-50%, -50%);
+}
+
+.chart .cfoot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2em 1.4em;
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.chart .cinfo {
+  color: #ff8fe2;
+}
+

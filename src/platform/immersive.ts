@@ -1,5 +1,7 @@
 /**
- * 手機上盡量全螢幕、橫的、不被瀏覽器的手勢打斷（不做成 PWA：沒有 manifest、service worker）。
+ * 手機上盡量全螢幕、橫的、不被瀏覽器的手勢打斷。
+ * 最穩的是加到主畫面（ui/home-guide.ts 教怎麼加）：有 manifest（全螢幕、橫的）、圖示，但不做離線（沒有 service worker：
+ * 地形、程式都很小，每次從網路載就好，也不會卡在舊版）。
  *
  * 瀏覽器能做到的（照支援程度，做不到的不硬做）：
  * - 全螢幕（Fullscreen API）：Android 的 Chrome、iPad 的 Safari 可以；iPhone 的 Safari 只有 <video> 能全螢幕，
@@ -35,6 +37,16 @@ export function isHandheld(): boolean {
 export function canFullscreen(): boolean {
   const el = document.documentElement as FsElement
   return !!(doc.fullscreenEnabled || doc.webkitFullscreenEnabled) && !!(el.requestFullscreen || el.webkitRequestFullscreen)
+}
+
+/**
+ * 是不是從主畫面的圖示打開的（Android 照 manifest 的全螢幕、iPhone 的網頁 App）：這樣就不用再教怎麼加到主畫面。
+ * Chrome 用 Fullscreen API 全螢幕的時候 display-mode 也可能是 fullscreen，那個不算
+ */
+export function isStandalone(): boolean {
+  if ((navigator as Navigator & { standalone?: boolean }).standalone === true) return true
+  if (matchMedia('(display-mode: standalone)').matches) return true
+  return matchMedia('(display-mode: fullscreen)').matches && !isFullscreen()
 }
 
 export function isFullscreen(): boolean {

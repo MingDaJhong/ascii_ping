@@ -52,6 +52,7 @@ uniform bool u_flip;       // 直接畫到畫面上（y 要倒過來）；畫到
 uniform bool u_color;
 uniform bool u_glowOn;
 uniform vec3 u_pal[40];    // 每種東西的顏色
+uniform float u_lift;      // 整體提亮（見 LIFT）
 out vec4 o;
 
 void main() {
@@ -65,6 +66,7 @@ void main() {
     int row = int(c.g * 255.0 + 0.5);
     rgb = texelFetch(u_atlas, ivec2(col, row) * u_cell + (p - cell * u_cell), 0).rgb;
     if (u_color) rgb *= u_pal[int(c.b * 255.0 + 0.5)];
+    rgb = pow(rgb, vec3(u_lift));
   }
   if (u_glowOn) rgb += texture(u_glow, (vec2(p) + 0.5) / vec2(u_size)).rgb;
   o = vec4(rgb, 1.0);
@@ -86,6 +88,7 @@ uniform ivec2 u_size;
 uniform int u_acols;
 uniform bool u_flip;
 uniform bool u_glowOn;
+uniform float u_lift;
 out vec4 o;
 
 void main() {
@@ -97,7 +100,8 @@ void main() {
   vec3 rgb = vec3(0.0);
   if (g > 0) {
     ivec2 at = ivec2(g % u_acols, g / u_acols) * u_cell + (p - cell * u_cell);
-    rgb = texelFetch(u_atlas, at, 0).a * texelFetch(u_rgb, cell, 0).rgb;
+    // 提亮只乘在這格的顏色上（字的形狀、邊緣的抗鋸齒不變）
+    rgb = texelFetch(u_atlas, at, 0).a * pow(texelFetch(u_rgb, cell, 0).rgb, vec3(u_lift));
   }
   if (u_glowOn) rgb += texture(u_glow, (vec2(p) + 0.5) / vec2(u_size)).rgb;
   o = vec4(rgb, 1.0);
@@ -116,10 +120,10 @@ uniform float u_curve;  // 螢幕弧度（見 crtCurve()）
 in vec2 v_uv;
 out vec4 o;
 
-const float SCAN = 0.25;     // 掃描線之間暗多少
+const float SCAN = 0.16;     // 掃描線之間暗多少（手機上太暗，調淡）
 const float ABERR = 0.7;     // 色差：畫面邊緣紅、藍各偏幾個像素
-const float VIGNETTE = 0.35; // 暗角
-const float GAIN = 1.15;     // 掃描線、暗角讓整體變暗，補回來
+const float VIGNETTE = 0.2;  // 暗角
+const float GAIN = 1.1;      // 掃描線、暗角讓整體變暗，補回來
 
 float hash(float n) { return fract(sin(n) * 43758.5453); }
 
@@ -161,6 +165,17 @@ export const CURVE = { MAX: 0.05, MIN: 0.018, SMALL: 420, LARGE: 600 }
 export function crtCurve(shortSide: number): number {
   const f = Math.min(1, Math.max(0, (shortSide - CURVE.SMALL) / (CURVE.LARGE - CURVE.SMALL)))
   return CURVE.MIN + (CURVE.MAX - CURVE.MIN) * f
+}
+/**
+ * 整體提亮：第 1 步每格的顏色取這個次方（< 1：暗的提得多、最亮的不變，黑的還是黑的）。
+ * 手機的字小、筆畫細，同樣的亮度看起來暗很多，提得多一點：畫面短邊 CURVE.SMALL 以下用 SMALL、CURVE.LARGE 以上用 LARGE，中間內插。
+ * 只動最後畫到螢幕上的顏色，挑字、GPU 跟 CPU 比對的結果都不變
+ */
+export const LIFT = { SMALL: 0.68, LARGE: 0.82 }
+
+export function liftOf(shortSide: number): number {
+  const f = Math.min(1, Math.max(0, (shortSide - CURVE.SMALL) / (CURVE.LARGE - CURVE.SMALL)))
+  return LIFT.SMALL + (LIFT.LARGE - LIFT.SMALL) * f
 }
 const MAX_MATS = 40 // u_pal 的大小（MAT 的種類不能超過這個）
 
@@ -296,11 +311,11 @@ export class WebGLScreen {
 
   private init(): boolean {
     const gl = this.gl
-    this.ascii = this.program(ASCII, ['u_atlas', 'u_cells', 'u_glow', 'u_cell', 'u_size', 'u_flip', 'u_color', 'u_glowOn', 'u_pal'])
+    this.ascii = this.program(ASCII, ['u_atlas', 'u_cells', 'u_glow', 'u_cell', 'u_size', 'u_flip', 'u_color', 'u_glowOn', 'u_pal', 'u_lift'])
     this.crt = this.program(CRT, ['u_tex', 'u_texel', 'u_out', 'u_lines', 'u_time', 'u_motion', 'u_curve'])
     if (!this.ascii || !this.crt) return false
     // 精緻模式編不過也沒關係（只是不能用精緻模式）
-    this.hifi = this.program(HIFI, ['u_atlas', 'u_cells', 'u_rgb', 'u_glow', 'u_cell', 'u_size', 'u_acols', 'u_flip', 'u_glowOn'])
+    this.hifi = this.program(HIFI, ['u_atlas', 'u_cells', 'u_rgb', 'u_glow', 'u_cell', 'u_size', 'u_acols', 'u_flip', 'u_glowOn', 'u_lift'])
     gl.bindVertexArray(gl.createVertexArray()) // 沒有頂點資料，但有些瀏覽器要綁一個 VAO 才肯畫
     this.atlasTex = this.texture(gl.NEAREST)
     this.cellTex = this.texture(gl.NEAREST)
@@ -391,6 +406,7 @@ export class WebGLScreen {
       gl.uniform1i(a.u.u_flip, crt ? 0 : 1)
       gl.uniform1i(a.u.u_color, look.color ? 1 : 0)
       gl.uniform1i(a.u.u_glowOn, look.glow ? 1 : 0)
+      gl.uniform1f(a.u.u_lift, liftOf(Math.min(sw, sh) / screen.dpr))
       if (look.color) {
         const p = screen.palette
         for (let k = 0; k < p.length; k++) this.pal[k] = p[k] / 255
@@ -449,7 +465,7 @@ export class WebGLScreen {
       }
       this.hiPacked = { frame, glow }
     }
-    return this.present(screen, W, H, crt, same, 'hi', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null))
+    return this.present(screen, W, H, crt, same, 'hi', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null, screen.dpr))
   }
 
   /** 精緻模式的圖集（第 4 個單元）：換了圖集、或圖集重畫了才上傳 */
@@ -466,7 +482,7 @@ export class WebGLScreen {
   }
 
   /** 精緻模式的第 1 步：字在第 4 個單元，每格的字、顏色、光暈在第 5、6、7 個 */
-  private hiStep1(cw: number, ch: number, sw: number, sh: number, crt: boolean, glow: boolean): void {
+  private hiStep1(cw: number, ch: number, sw: number, sh: number, crt: boolean, glow: boolean, dpr: number): void {
     const gl = this.gl
     const a = this.hifi!
     gl.useProgram(a.prog)
@@ -479,6 +495,7 @@ export class WebGLScreen {
     gl.uniform1i(a.u.u_acols, ATLAS_COLS)
     gl.uniform1i(a.u.u_flip, crt ? 0 : 1)
     gl.uniform1i(a.u.u_glowOn, glow ? 1 : 0)
+    gl.uniform1f(a.u.u_lift, liftOf(Math.min(sw, sh) / dpr))
     gl.drawArrays(gl.TRIANGLES, 0, 3)
   }
 
@@ -506,7 +523,7 @@ export class WebGLScreen {
     // 第 5～7 個單元換成別的貼圖了：之後回到 CPU 挑字的話，那邊要重新綁、重新上傳
     this.hiPacked = null
     this.hiW = this.hiH = 0
-    return this.present(screen, W, H, crt, false, 'gpu', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null))
+    return this.present(screen, W, H, crt, false, 'gpu', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null, screen.dpr))
   }
 
   /**

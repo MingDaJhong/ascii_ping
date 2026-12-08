@@ -20,7 +20,7 @@ import { EDGE_REL, EDGE_T, OBJ, SX, SY } from '../../core/field'
 import { MAT } from '../../core/grid'
 import { TILE } from '../../core/ocean'
 import { BAYER, CONTRAST, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
-import { BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, HAZE, ICE_DEPTH, ORE_GLINT, ROCK_LIT, SKIN_FADE, VIGNETTE } from '../../core/render'
+import { BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, ECHO_GAIN, HAZE, ICE_DEPTH, ORE_GLINT, ROCK_LIT, SKIN_FADE, VIGNETTE } from '../../core/render'
 import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, ORE_ECHO, ORE_FADE, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
 import {
   BLADE_C, BLADE_S, BLADES, BLUR_D, BOW0, BOW_P, BU0, BU1, BV0, BV1, DECK_H, DECK_U0, DECK_U1, DECK_W, DOME_U0, FAIR_LE, FAIR_S, FAIR_SWL, FAIR_SWT, FAIR_TE,
@@ -31,7 +31,7 @@ import {
 } from '../../core/sub'
 import { CHUNK, CHUNK_M, DMAX, ROWS, SKIN, STRIDE, TEX, Y0, Y1 } from '../../core/terrain'
 import {
-  BOMB_G, BOMBS, BURST, DOUBLE, EMBERS, FOG_F, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F,
+  BOMB_G, BOMBS, BURST, COLD_FOG, DOUBLE, EMBERS, FLOE_A, FOG_F, ICE_FOG, MURK, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F,
 } from '../../core/level/env'
 import { GOAL_R } from '../../core/level/plan'
 import { GLOW } from '../screen'
@@ -91,6 +91,7 @@ const float ORE_ECHO = ${f(ORE_ECHO)};
 const float ORE_FADE = ${f(ORE_FADE)};
 const uint ORE_GLINT = ${ORE_GLINT}u;
 const float VIGNETTE = ${f(VIGNETTE)};
+const float ECHO_GAIN = ${f(ECHO_GAIN)};
 const int NVENT = ${NVENT};
 const int NVOLC = ${NVOLC};
 const int NZONE = ${NZONE};
@@ -374,7 +375,7 @@ vec4 envCell(float x, float y, float haze) {
   float yy = y * FOG_F;
   float yf = floor(yy);
   float n1 = vnoiseI(int(u_nbF.x) + int(af), a - af, int(yf), yy - yf, 61);
-  float dens = (fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4;
+  float dens = ${f(MURK)} * ((fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4);
   float smk = smoke * (0.35 + 0.8 * n1);
   float dt = dens + smk;
   float mz = 0.0;
@@ -385,7 +386,7 @@ vec4 envCell(float x, float y, float haze) {
   float mi = 0.0;
   float shaft = 0.0;
   if (ice > 0.0 || cold > 0.0 || mc > 0.0) {
-    mi = (ice * 0.3 * sst(top - 26.0, top - 6.0, y) + cold * 0.18) * (0.5 + n1) + mc;
+    mi = (ice * ${f(ICE_FOG)} * sst(top - 26.0, top - 6.0, y) + cold * ${f(COLD_FOG)}) * (0.5 + n1) + mc;
     if (ice > 0.0) {
       float sa = u_nbS.y + (x + 0.45 * (top - y)) * SHAFT_F;
       float sf = floor(sa);
@@ -450,7 +451,8 @@ vec3 floeAt(float x, float y, float xc, float yc) {
     float thick = sst(0.2, 0.8, vnoise2((xc - F.x) * 0.07, (yc - F.y) * 0.07, 71 + seed));
     bool ice = F2.y < 0.5;
     float fa = F2.z;
-    float a = ice ? max(0.62 + 0.33 * thick, rim * 0.9) * fa : (0.45 + 0.4 * thick) * fa;
+    float a = ice ? max(${f(FLOE_A.BASE)} + ${f(FLOE_A.THICK)} * thick, rim * ${f(FLOE_A.RIM)}) * fa
+      : (${f(FLOE_A.DEBRIS)} + ${f(FLOE_A.DEBRIS_THICK)} * thick) * fa;
     if (a > o.x) {
       o = ice ? vec3(a, (0.07 + 0.06 * thick + 0.22 * crack + 0.5 * rim) * fa, float(M_ICE_FG))
         : vec3(a, (0.02 + 0.03 * thick + 0.06 * rim) * fa, float(M_DEBRIS));
@@ -1573,7 +1575,7 @@ void main() {
           age = E.y;
           if (age >= 0.0) {
             float z = 1.0 + ds / SKIN_FADE;
-            if (z > 0.0) ev = E.x * echoDecay(age) * z * z * (0.4 + 0.9 * float(hashU(u_gBase + g, b, 29) >> 22u) / 1023.0);
+            if (z > 0.0) ev = ECHO_GAIN * E.x * echoDecay(age) * z * z * (0.4 + 0.9 * float(hashU(u_gBase + g, b, 29) >> 22u) / 1023.0);
           }
         }
       }

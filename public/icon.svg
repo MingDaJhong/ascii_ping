@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- 主畫面的圖示（跟 favicon 同一個圖）：整片黑底（系統自己切圓角、圓形），圖縮在中間的安全範圍裡（Android 的 maskable 會切掉外圈） -->
+  <rect width="64" height="64" fill="#000"/>
+  <g transform="translate(32 32) scale(0.8) translate(-28 -32)">
+    <g fill="none" stroke="#5fffd7" stroke-linecap="round">
+      <path d="M40 14a24 24 0 0 1 0 36" stroke-width="3" opacity=".45"/>
+      <path d="M36 21a15 15 0 0 1 0 22" stroke-width="3.5" opacity=".75"/>
+    </g>
+    <path d="M8 36c0-4 4-7 10-7h4l2-6h8l2 6h4c5 0 8 3 8 7s-3 7-8 7H18c-6 0-10-3-10-7z" fill="#a5b6c8"/>
+    <circle cx="22" cy="36" r="1.8" fill="#ffc464"/><circle cx="30" cy="36" r="1.8" fill="#ffc464"/>
+  </g>
+</svg>
