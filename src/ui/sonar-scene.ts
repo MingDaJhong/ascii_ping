@@ -72,6 +72,8 @@ for (const [k, v] of Object.entries(MAT)) MAT_NAME[v] = k
 const GLYPHS = CHARS + "()/\\_|'`,<>o.·" + EDGE_GLYPHS
 /** 密度：格子的欄數、列數乘幾倍（字跟著變小） */
 const DENSITIES = [1, 1.5, 2, 2.5]
+/** 開場說明（手機、還沒加到主畫面）：要去哪裡，再加一行加到主畫面 */
+const INTRO_HOME = '開到粉紅色的信標\n加到主畫面就能全螢幕：步驟在選單 ≡ 裡'
 type Quality = 'orig' | HiKey
 const QUALITIES: Quality[] = ['orig', ...PRESETS.map((p) => p.key)]
 /** 畫面上的深度 = 這個減掉世界座標的 y（地形在 y = 0 附近上下起伏） */
@@ -218,9 +220,13 @@ export class SonarScene {
   private newBtn = h('button', { class: 'mbtn' }, '換地形')
   private modeBtn = h('button', { class: 'mbtn' })
   private soundBtn = h('button', { class: 'mbtn' })
+  /** 密度（格子多密；鍵盤 D）：按了選單不關，後面的畫面馬上換，看得到差多少 */
+  private densBtn = h('button', { class: 'mbtn' })
   private fullBtn = h('button', { class: 'mbtn' })
   /** 加到主畫面的說明（手機、平板，還不是從主畫面打開的才有）：按了選單的框裡換成步驟（home-guide.ts） */
   private homeBtn = h('button', { class: 'mbtn' }, '加到主畫面（全螢幕）')
+  /** 要不要教加到主畫面（canAddHome()；開場說明每一格都要看，先算好） */
+  private addHome = false
   private mbox!: HTMLElement
   private guide = new HomeGuide(() => this.showGuide(false), browserOf(navigator.userAgent, navigator.maxTouchPoints > 1))
   /**
@@ -331,7 +337,7 @@ export class SonarScene {
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
-      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.fullBtn, this.homeBtn),
+      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.densBtn, this.fullBtn, this.homeBtn),
       this.menuKeys, this.guide.el)
     this.menuEl = h('div', { class: 'menu-ov empty', role: 'dialog', 'aria-label': '選單' }, this.mbox)
     this.chartView = new ChartView(this.chart, () => this.toggleChart(false))
@@ -376,12 +382,14 @@ export class SonarScene {
       this.toggleMode()
     })
     bindTap(this.soundBtn, () => this.toggleSound())
+    bindTap(this.densBtn, () => this.cycleDensity())
     // 全螢幕要在瀏覽器認的「使用者操作」裡叫（click 可以）；iPhone 的 Safari 不行，按鈕藏起來
     bindTap(this.fullBtn, () => toggleFullscreen())
     // 從主畫面打開的（Android 照 manifest 已經全螢幕）也不用這顆
     if (!canFullscreen() || isStandalone()) this.fullBtn.classList.add('empty')
     bindTap(this.homeBtn, () => this.showGuide(true))
-    if (!this.canAddHome()) this.homeBtn.classList.add('empty')
+    this.addHome = this.canAddHome()
+    if (!this.addHome) this.homeBtn.classList.add('empty')
     this.offFs = onFullscreen(() => this.syncButtons())
     this.menuEl.addEventListener('click', (e) => {
       if (e.target === this.menuEl) this.toggleMenu(false)
@@ -442,7 +450,7 @@ export class SonarScene {
   private startLoading(first: boolean): void {
     this.loading = { first: first || this.loading?.first === true, stage: first ? 0 : 3, frac: 0 }
     this.loadEl.classList.toggle('first', this.loading.first)
-    this.loadTip.classList.toggle('empty', !(this.loading.first && this.canAddHome()))
+    this.loadTip.classList.toggle('empty', !(this.loading.first && this.addHome))
     this.loadEl.classList.remove('empty')
     this.touch.releaseAll()
     this.showLoad()
@@ -554,6 +562,7 @@ export class SonarScene {
     const lv = this.levelSeed !== null
     const kb = inputMode() === 'keyboard'
     setText(this.soundBtn, this.sound.on ? '聲音：開' : '聲音：關')
+    setText(this.densBtn, `密度 ${DENSITIES[this.density]}×`)
     setText(this.modeBtn, lv ? '切換到自由探索' : '切換到關卡')
     setText(this.fullBtn, isFullscreen() ? '離開全螢幕' : '全螢幕')
     this.newBtn.classList.toggle('empty', !lv)
@@ -993,8 +1002,9 @@ export class SonarScene {
     if (lv.done) {
       setText(this.banner, `抵達信標！　${clock(lv.doneAt)}\n` + (kb ? 'R 再玩一次　N 換地形' : '≡ 重來、換地形'))
     } else if (w.t < 5 && this.prog < 20) {
-      // 開場只講要去哪裡，一行、開一下就收起來：按鍵在選單裡（鍵盤 Esc），危險、故障遇到的時候船上的圖標、按鍵提示（手勢）會教
-      setText(this.banner, kb ? '開到粉紅色的信標　Esc 看按鍵' : '開到粉紅色的信標')
+      // 開場只講要去哪裡，一行、開一下就收起來：按鍵在選單裡（鍵盤 Esc），危險、故障遇到的時候船上的圖標、按鍵提示（手勢）會教。
+      // 手機還不是從主畫面打開的：多一行，加到主畫面就能全螢幕（步驟在選單裡，只寫在選單的話沒人會去找）
+      setText(this.banner, kb ? '開到粉紅色的信標　Esc 看按鍵' : this.addHome ? INTRO_HOME : '開到粉紅色的信標')
     } else setText(this.banner, null)
     this.banner.classList.toggle('done', lv.done)
   }
