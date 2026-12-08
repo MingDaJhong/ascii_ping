@@ -202,6 +202,8 @@ const FLOOD_THRUST = 0.4
 export const DRAIN = 0.12
 export const POWER_BACK = 0.6
 
+/** 螺旋槳氣泡的亂數（k：第幾個泡泡，m：第幾個數）。放在外面：在迴圈裡建小函式的話每個泡泡都要配置一次記憶體 */
+const propRnd = (k: number, m: number): number => ((Math.sin(k * 12.9898 + m * 78.233) * 43758.5453) % 1 + 1) % 1
 
 export class World {
   t = 0
@@ -325,15 +327,16 @@ export class World {
 
   /**
    * lazy = true：附近的地形先不算（畫面那一層分段載入：每一格叫 warm() 算一點，算好了才開始走、開始畫）；
-   * false：建好的時候附近已經算好（測試、pnpm frame）
+   * false：建好的時候附近已經算好（測試、pnpm frame）。
+   * coarse：簡化的地形（手機；見 Terrain 的 coarse）
    */
-  constructor(seed = 1, x = 0, plan?: LevelPlan, lazy = false) {
+  constructor(seed = 1, x = 0, plan?: LevelPlan, lazy = false, coarse = false) {
     this.level = plan ? new Level(plan) : null
     this.faults = new Faults(plan ? plan.seed : seed)
     this.hazBubble = new Float64Array(plan ? plan.vents.length + plan.volcanoes.length : 0)
     this.degasBubble = new Float64Array(plan ? plan.volcanoes.length : 0)
     if (this.level) {
-      this.terrain = new Terrain(seed, this.level.shape)
+      this.terrain = new Terrain(seed, this.level.shape, coarse)
       const st = this.level.plan.start
       // 船頭朝路線一開始往的那一邊（一開始是直的話看更前面）
       const face = this.level.faceAt(0)
@@ -343,7 +346,7 @@ export class World {
       this.manualUntil = Infinity
       x = st.x
     } else {
-      this.terrain = new Terrain(seed)
+      this.terrain = new Terrain(seed, undefined, coarse)
       const y = this.terrain.pathY(x) - BODY_MID
       this.sub = { x, y, vx: 4.5, vy: 0, pitch: 0, prop: 0, propSpeed: 7, throttle: CRUISE, light: true, face: 1, k: 1, kz: 0 }
     }
@@ -406,8 +409,9 @@ export class World {
   private tiltFit(from: number, to: number): number {
     const q = this.poseInto(this.fitOut, 0)
     for (let i = 0; i < HITBOX.length; i++) {
-      const [u, v, r] = HITBOX[i]
-      toWorld(q, u, v, this.tmp)
+      const h = HITBOX[i]
+      const r = h[2]
+      toWorld(q, h[0], h[1], this.tmp)
       this.fit0[i] = Math.min(0, this.terrain.sdf(this.tmp.x, this.tmp.y) - r) - TILT_PAD
     }
     let a = from !== 0 && this.tiltOk(from) ? from : 0
@@ -432,8 +436,9 @@ export class World {
   private tiltOk(ang: number): boolean {
     const q = this.poseInto(this.fitOut, ang)
     for (let i = 0; i < HITBOX.length; i++) {
-      const [u, v, r] = HITBOX[i]
-      toWorld(q, u, v, this.tmp)
+      const h = HITBOX[i]
+      const r = h[2]
+      toWorld(q, h[0], h[1], this.tmp)
       if (this.terrain.sdf(this.tmp.x, this.tmp.y) - r < this.fit0[i]) return false
     }
     return true
@@ -676,10 +681,10 @@ export class World {
     while (this.bubbleAcc >= 1) {
       this.bubbleAcc--
       const k = this.bubbles.n + this.pingCount * 7 + Math.floor(t * 1000)
-      const rnd = (m: number): number => ((Math.sin(k * 12.9898 + m * 78.233) * 43758.5453) % 1 + 1) % 1
-      toWorld(pose, -16.9 + rnd(1) * 0.6, (rnd(2) - 0.5) * 4.6, this.tmp)
+      toWorld(pose, -16.9 + propRnd(k, 1) * 0.6, (propRnd(k, 2) - 0.5) * 4.6, this.tmp)
       const back = -Math.sign(s.throttle || 1) * (0.6 + 1.6 * Math.abs(s.throttle))
-      this.bubbles.spawn(this.tmp.x, this.tmp.y, back + s.vx * 0.3 + (rnd(3) - 0.5), (rnd(4) - 0.3) * 0.6, 0.06 + 0.12 * rnd(5) ** 2, 2.2 + 2.5 * rnd(6))
+      this.bubbles.spawn(this.tmp.x, this.tmp.y, back + s.vx * 0.3 + (propRnd(k, 3) - 0.5), (propRnd(k, 4) - 0.3) * 0.6,
+        0.06 + 0.12 * propRnd(k, 5) ** 2, 2.2 + 2.5 * propRnd(k, 6))
     }
     if (this.level) {
       this.hazardBubbles(dt)
@@ -710,7 +715,9 @@ export class World {
         }
         // 漂流網、纏絲水母也有回波（混濁的水裡看不到，聲納看得到：提早知道在哪裡）
         if (this.level) {
-          for (const n of this.level.plan.snags) {
+          const snags = this.level.plan.snags
+          for (let j = 0; j < snags.length; j++) {
+            const n = snags[j]
             if (Math.abs(n.x - p.ox) > r1 + n.amp + 2) continue
             snagPos(n, t, this.tmp)
             const dx = this.tmp.x - p.ox
@@ -734,9 +741,14 @@ export class World {
       this.shake.x = a * Math.sin(t * 37)
       this.shake.y = a * 0.7 * Math.sin(t * 29 + 1)
     }
-    // 地形：附近（含聲納的範圍）先算好，太遠的丟掉。一塊要算十幾毫秒，所以每一步只算一點（大約 1.5 毫秒）
-    terrain.prefetch(s.x - RANGE - 40, s.x + RANGE + 60, 1.5)
-    if (terrain.size > 24) terrain.prune(s.x - RANGE - 120, s.x + RANGE + 140)
+    // 地形：附近（含聲納的範圍）先算好，太遠的丟掉。一塊要算十幾毫秒，所以每一步只算一點（大約 1.5 毫秒）。
+    // 有背景執行緒在算的話，開得快的時候往前多要幾塊（每秒幾公尺 × 5 秒，最多 120 公尺）：背景執行緒有更多時間算，
+    // 不會開到了還沒好（還沒好的時候碰撞只好在主執行緒當場整塊算，畫面卡住）
+    const ahead = terrain.farm ? Math.min(120, Math.abs(s.vx) * 5) : 0
+    const px0 = s.x - RANGE - 40 - (s.vx < 0 ? ahead : 0)
+    const px1 = s.x + RANGE + 60 + (s.vx > 0 ? ahead : 0)
+    terrain.prefetch(px0, px1, 1.5)
+    if (terrain.size > 24) terrain.prune(px0 - 80, px1 + 80)
   }
 
   /**
@@ -806,9 +818,9 @@ export class World {
         this.shookT = t
         const pose = this.pose()
         for (let k = 0; k < 10; k++) {
-          const r = (m: number): number => hash1(this.bubbleSeq++ * 7 + m, 3301)
-          toWorld(pose, -16.9 + r(1) * 1.5, (r(2) - 0.5) * 5, this.tmp)
-          this.bubbles.spawn(this.tmp.x, this.tmp.y, (r(3) - 0.5) * 4 - sg * 2, (r(4) - 0.4) * 2, 0.15 + 0.2 * r(5), 1.5 + 2 * r(6))
+          toWorld(pose, -16.9 + this.seqRnd(1, 3301) * 1.5, (this.seqRnd(2, 3301) - 0.5) * 5, this.tmp)
+          this.bubbles.spawn(this.tmp.x, this.tmp.y, (this.seqRnd(3, 3301) - 0.5) * 4 - sg * 2, (this.seqRnd(4, 3301) - 0.4) * 2,
+            0.15 + 0.2 * this.seqRnd(5, 3301), 1.5 + 2 * this.seqRnd(6, 3301))
         }
       }
       this.hardSign = sg
@@ -977,11 +989,13 @@ export class World {
     const pose = this.pose()
     const seed = this.level ? this.level.plan.seed : 0
     const F = this.faults
+    const sd = seed + 3313
     for (let k = 0; k < n; k++) {
-      const r = (m: number): number => hash1(this.bubbleSeq++ * 7 + m, seed + 3313)
-      const u = kind === 2 ? -15 - 3 * r(1) : kind === 3 ? F.holeU + (r(1) - 0.5) * 3 : (r(1) - 0.5) * 30
-      toWorld(pose, u, kind === 3 ? F.holeV + (r(2) - 0.5) * 2 : (r(2) - 0.4) * 8, this.tmp)
-      this.bubbles.spawn(this.tmp.x, this.tmp.y, (r(3) - 0.5) * 5, (r(4) - 0.2) * 4, 0.1 + 0.25 * r(5), 1.2 + 2 * r(6))
+      const r1 = this.seqRnd(1, sd)
+      const u = kind === 2 ? -15 - 3 * r1 : kind === 3 ? F.holeU + (r1 - 0.5) * 3 : (r1 - 0.5) * 30
+      const r2 = this.seqRnd(2, sd)
+      toWorld(pose, u, kind === 3 ? F.holeV + (r2 - 0.5) * 2 : (r2 - 0.4) * 8, this.tmp)
+      this.bubbles.spawn(this.tmp.x, this.tmp.y, (this.seqRnd(3, sd) - 0.5) * 5, (this.seqRnd(4, sd) - 0.2) * 4, 0.1 + 0.25 * this.seqRnd(5, sd), 1.2 + 2 * this.seqRnd(6, sd))
     }
   }
 
@@ -1015,8 +1029,10 @@ export class World {
     let py = 0
     let n = 0
     let deep = 0
-    for (const [u, v, r] of HITBOX) {
-      toWorld(pose, u, v, this.tmp)
+    for (let i = 0; i < HITBOX.length; i++) {
+      const h = HITBOX[i]
+      const r = h[2]
+      toWorld(pose, h[0], h[1], this.tmp)
       const d = this.terrain.sdf(this.tmp.x, this.tmp.y)
       const pen = r - d
       if (pen <= 0) continue
@@ -1072,9 +1088,11 @@ export class World {
     const sn = Math.sin(p.pitch)
     const dy = p.y - this.sub.y
     let m = -Infinity
-    for (const [u0, v, r] of HITBOX) {
-      const u = p.k * u0
-      const pen = r - this.terrain.sdf(x + u * c - v * sn, y + dy + u * sn + v * c)
+    for (let i = 0; i < HITBOX.length; i++) {
+      const h = HITBOX[i]
+      const u = p.k * h[0]
+      const v = h[1]
+      const pen = h[2] - this.terrain.sdf(x + u * c - v * sn, y + dy + u * sn + v * c)
       if (pen > m) m = pen
     }
     return m
@@ -1151,6 +1169,19 @@ export class World {
   }
 
   /**
+   * 泡泡用的亂數：第幾個泡泡（bubbleSeq，每次呼叫往後一個）的雜湊。寫成方法而不是在迴圈裡建一個小函式：
+   * 每一步都建的話會一直配置記憶體，手機上累積到一定量就停下來回收（垃圾回收），那一格就卡一下
+   */
+  private nextRnd(seed: number): number {
+    return hash1(this.bubbleSeq++, seed)
+  }
+
+  /** 同上，一個泡泡要好幾個數（m = 第幾個數） */
+  private seqRnd(m: number, seed: number): number {
+    return hash1(this.bubbleSeq++ * 7 + m, seed)
+  }
+
+  /**
    * 熱泉、火山冒的泡泡（畫面附近的才冒）：噴的時候一大串，快要噴的時候零零星星。
    * 亂數用雜湊（第幾個泡泡），同樣的操作每次都一樣
    */
@@ -1158,9 +1189,11 @@ export class World {
     const plan = this.level!.plan
     const t = this.t
     const cx = this.cam.x
-    const rnd = (): number => hash1(this.bubbleSeq++, plan.seed + 4049)
+    const sd = plan.seed + 4049
     let k = 0
-    for (const v of plan.vents) {
+    const vents = plan.vents
+    for (let j = 0; j < vents.length; j++) {
+      const v = vents[j]
       const acc = k++
       if (Math.abs(v.x - cx) > this.viewW) continue
       const s = ventNow(v, t, this.vn)
@@ -1168,26 +1201,31 @@ export class World {
       this.hazBubble[acc] += v.dir > 0 ? (s.a * 24 * (v.w / 1.6) + s.pre * 6) * dt : 0
       while (this.hazBubble[acc] >= 1) {
         this.hazBubble[acc]--
-        const r = rnd()
-        this.bubbles.spawn(v.x + (rnd() - 0.5) * 1.4 * (v.w / 1.6), v.y + 0.3, (rnd() - 0.5) * 0.8, 2 + 5 * s.a * r, 0.07 + 0.2 * rnd() ** 2, 2.5 + 3 * rnd())
+        const r = this.nextRnd(sd)
+        this.bubbles.spawn(v.x + (this.nextRnd(sd) - 0.5) * 1.4 * (v.w / 1.6), v.y + 0.3, (this.nextRnd(sd) - 0.5) * 0.8, 2 + 5 * s.a * r,
+          0.07 + 0.2 * this.nextRnd(sd) ** 2, 2.5 + 3 * this.nextRnd(sd))
       }
     }
-    for (const c of plan.volcanoes) {
+    const volcs = plan.volcanoes
+    for (let j = 0; j < volcs.length; j++) {
+      const c = volcs[j]
       const acc = k++
       if (Math.abs(c.x - cx) > this.viewW + 20 + 30 * c.s) continue
       const s = volcNow(c, t, this.cn)
       this.hazBubble[acc] += (s.erupt * 40 * Math.sqrt(c.s) + s.warn * 5 + s.sh * 60) * dt
       while (this.hazBubble[acc] >= 1) {
         this.hazBubble[acc]--
-        this.bubbles.spawn(c.x + (rnd() - 0.5) * 3 * c.s, c.y + 0.6, (rnd() - 0.5) * 2.5 * c.s, 3 + 6 * s.erupt * rnd() * Math.sqrt(c.s), 0.1 + 0.3 * rnd() ** 2, 3 + 3 * rnd())
+        this.bubbles.spawn(c.x + (this.nextRnd(sd) - 0.5) * 3 * c.s, c.y + 0.6, (this.nextRnd(sd) - 0.5) * 2.5 * c.s,
+          3 + 6 * s.erupt * this.nextRnd(sd) * Math.sqrt(c.s), 0.1 + 0.3 * this.nextRnd(sd) ** 2, 3 + 3 * this.nextRnd(sd))
       }
       // 脫氣：火山口一直冒一柱細細密密的氣泡（水變輕，潛水艇經過會往下掉）
       const dk = acc - plan.vents.length
       this.degasBubble[dk] += s.degas * (16 + 8 * c.s) * dt
       while (this.degasBubble[dk] >= 1) {
         this.degasBubble[dk]--
-        const r = rnd()
-        this.bubbles.spawn(c.x + (rnd() - 0.5) * 2.4 * s.s6, c.y + 0.6, (rnd() - 0.5) * 0.8, 3.5 + 2.5 * r, 0.05 + 0.12 * rnd() ** 2, 4 + 3 * rnd())
+        const r = this.nextRnd(sd)
+        this.bubbles.spawn(c.x + (this.nextRnd(sd) - 0.5) * 2.4 * s.s6, c.y + 0.6, (this.nextRnd(sd) - 0.5) * 0.8, 3.5 + 2.5 * r,
+          0.05 + 0.12 * this.nextRnd(sd) ** 2, 4 + 3 * this.nextRnd(sd))
       }
     }
     // 船殼很燙：整艘冒泡（水在船殼上滾）
@@ -1196,8 +1234,9 @@ export class World {
       const pose = this.pose()
       while (this.boilAcc >= 1) {
         this.boilAcc--
-        toWorld(pose, (rnd() - 0.5) * 30, (rnd() - 0.4) * 7, this.tmp)
-        this.bubbles.spawn(this.tmp.x, this.tmp.y, (rnd() - 0.5) * 0.6, 1.5 + 2 * rnd(), 0.05 + 0.12 * rnd() ** 2, 1 + 1.5 * rnd())
+        toWorld(pose, (this.nextRnd(sd) - 0.5) * 30, (this.nextRnd(sd) - 0.4) * 7, this.tmp)
+        this.bubbles.spawn(this.tmp.x, this.tmp.y, (this.nextRnd(sd) - 0.5) * 0.6, 1.5 + 2 * this.nextRnd(sd), 0.05 + 0.12 * this.nextRnd(sd) ** 2,
+          1 + 1.5 * this.nextRnd(sd))
       }
     }
   }

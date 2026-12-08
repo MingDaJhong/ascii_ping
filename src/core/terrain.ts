@@ -41,6 +41,21 @@ export const TUBE = 10.5
 const REACH = DMAX + 2
 /** 岩壁的起伏只算到離岩壁多遠（公尺）；最後 7 公尺慢慢淡掉 */
 const ROUGH = DMAX + 6
+/**
+ * 簡化的地形（coarse）只在岩石深處（密度 ≥ DEEP 公尺，大約是在岩石裡多深）內插，海水、靠近岩壁的岩石照樣每一點都算。
+ * 海水裡不能內插：內插的點落在兩面牆正中間（密度的谷底）的話，兩邊的斜率被平均掉，「距離 = 密度 / 斜率」會估得太遠
+ * （試過：離岩壁 3～6 公尺的地方估遠 2～3 公尺，碰撞框的大圓半徑快 5 公尺，會陷進岩石；聲納的光線也會一步跨太遠）。
+ * 岩石深處畫面看不到（探照燈、回波只到岩壁表面幾公尺）、碰撞不會陷那麼深、聲納的光線碰到岩石就停了
+ */
+const DEEP = 4
+/** 簡化的地形：岩石裡多深以外才做 tighten()（外面的點都是真的算的，不動） */
+const TIGHT = 3
+/**
+ * 簡化的地形：兩邊的點都在岩石深處（密度 ≥ DEEP），或都在離岩壁很遠的海水裡（密度夾到 -REACH 了）的話，中間的點內插。
+ * 海水只在「兩邊都夾到 -REACH」的時候內插：那裡算出來的密度本來就是 -REACH（離岩壁至少 REACH），內插出來一樣，
+ * 距離、斜率都不會變（不會有上面說的估太遠的問題）
+ */
+const far = (f0: number, f1: number): boolean => (f0 >= DEEP && f1 >= DEEP) || (f0 <= -REACH && f1 <= -REACH)
 
 /**
  * 岩石的種類（Chunk.mat）：畫面照這個上色（冰是淡藍色、探照燈照得進去比較深）；
@@ -159,6 +174,8 @@ export class Terrain {
   private Fbg = new Float32Array((CHUNK + 3) * (ROWS + 2))
   private Mbg = new Uint8Array((CHUNK + 3) * (ROWS + 2))
   private Lbg = new Float32Array((CHUNK + 3) * (ROWS + 2))
+  /** tighten() 的暫存（簡化的地形才用） */
+  private S: Float32Array | null = null
   /** 算一塊花了多久（毫秒，除錯用；慢慢算的話是加起來的時間） */
   msBuild = 0
   /** 要用的時候還沒算好、只好當場整塊算完的次數（除錯用：畫面會卡一下） */
@@ -169,7 +186,13 @@ export class Terrain {
   private asked = new Set<number>()
   readonly shape: Shape
 
-  constructor(readonly seed = 1, shape?: Shape) {
+  /**
+   * coarse（簡化的地形，手機用）：密度只在奇數欄、每隔一列算（四分之一的點），其他的點用旁邊的內插。
+   * 一塊少算四分之三：手機的背景執行緒（大多跑在省電的小核心上）才追得上，也比較不會發熱降頻。
+   * 岩壁少了最細的紋路（0.25 公尺的坑洞變平滑一點），形狀、路線、核心都一樣（核心照樣最後挖出來）。
+   * 同一個裝置上主執行緒和背景執行緒要一樣（terrain-farm.ts 照這個傳給 Worker），算出來才會一模一樣
+   */
+  constructor(readonly seed = 1, shape?: Shape, readonly coarse = false) {
     this.shape = shape ?? new CanyonShape(seed)
   }
 
@@ -322,24 +345,47 @@ export class Terrain {
     else this.rows(job, 16)
     job.ms += now() - t0
     if (job.b < ROWS) return false
+    if (this.coarse) {
+      const t1 = now()
+      this.tighten(job.ch)
+      job.ms += now() - t1
+    }
     this.msBuild = job.ms
     return true
   }
 
-  /** 密度的一欄（多算一圈：左右各一欄、上下各一列，算斜率用） */
+  /**
+   * 密度的一欄（多算一圈：左右各一欄、上下各一列，算斜率用）。
+   * 簡化的地形（coarse）：奇數欄（-1、1、…、CHUNK + 1）每隔一列算；偶數欄先算右邊那一欄，再取左右兩欄的平均，一次前進兩欄。
+   * 只在岩石深處內插（見 DEEP）。CHUNK 是偶數，兩塊交界重疊的那一欄（這一塊的 CHUNK - 1 = 下一塊的 -1）兩邊都是奇數、
+   * 都是一樣算的，所以塊跟塊接得起來
+   */
   private column(job: Job): void {
-    const a = job.a++
+    const a = job.a
+    if (!this.coarse) {
+      this.fill(job, a, false)
+      job.a++
+    } else if ((a & 1) !== 0) {
+      this.fill(job, a, true)
+      job.a++
+    } else {
+      this.fill(job, a + 1, true)
+      // 兩塊交界的那一欄（0、CHUNK）不取左右的平均：兩塊各自算的時候一定要一模一樣（見 tighten()）
+      if (a === 0 || a === CHUNK) this.fill(job, a, true)
+      else this.blend(job, a)
+      job.a += 2
+    }
+  }
+
+  /** 算第 a 欄的密度、岩石種類、到岩石至少多遠（half：每隔一列算，中間的上下兩列都在岩石深處的話取平均，不然真的算） */
+  private fill(job: Job, a: number, half: boolean): void {
     const FW = CHUNK + 3
     const { F, M, L } = job
     const shape = this.shape
     const x = job.ch.k * CHUNK_M + (a + 0.5) * TEX
     if (shape.column(x)) {
       // 整欄都是很深的岩石（關卡的路線外面）：不用一格一格算
-      for (let b = -1; b <= ROWS; b++) {
-        F[(b + 1) * FW + (a + 1)] = REACH
-        M[(b + 1) * FW + (a + 1)] = TMAT.ROCK
-        L[(b + 1) * FW + (a + 1)] = 0
-      }
+      for (let b = -1; b <= ROWS; b++) this.point(job, (b + 1) * FW + (a + 1), x, b, true)
       return
     }
     // 只算形狀說可能有水的那一段（其他的是很深的岩石，跟上面整欄都是岩石一樣填）
@@ -348,18 +394,103 @@ export class Terrain {
     job.lo = Math.min(job.lo, bLo)
     job.hi = Math.max(job.hi, bHi)
     for (let b = -1; b <= ROWS; b++) {
-      if (b < bLo || b > bHi) {
-        F[(b + 1) * FW + (a + 1)] = REACH
-        M[(b + 1) * FW + (a + 1)] = TMAT.ROCK
-        L[(b + 1) * FW + (a + 1)] = 0
+      // 每隔一列：跟 bLo 差奇數列的之後再補（最後一列 bHi 一定算，補的時候上下兩列都是真的算的）
+      if (half && b > bLo && b < bHi && ((b - bLo) & 1) !== 0) continue
+      this.point(job, (b + 1) * FW + (a + 1), x, b, b < bLo || b > bHi)
+    }
+    if (!half) return
+    for (let b = bLo + 1; b < bHi; b += 2) {
+      const q = (b + 1) * FW + (a + 1)
+      if (far(F[q - FW], F[q + FW])) this.mid(F, M, L, q, FW)
+      else this.point(job, q, x, b, false)
+    }
+  }
+
+  /**
+   * 第 a 欄（簡化的地形；左右兩欄都已經算好）：左右兩欄都在岩石深處的取平均，其他的（海水、靠近岩壁）真的算
+   * （要真的算的時候才準備這一欄）
+   */
+  private blend(job: Job, a: number): void {
+    const FW = CHUNK + 3
+    const { F, M, L } = job
+    const shape = this.shape
+    const x = job.ch.k * CHUNK_M + (a + 0.5) * TEX
+    let deep = -1 // -1：這一欄還沒準備；1：整欄都是很深的岩石；0：lo～hi 之間要算
+    let bLo = 0
+    let bHi = -1
+    for (let b = -1; b <= ROWS; b++) {
+      const q = (b + 1) * FW + (a + 1)
+      if (far(F[q - 1], F[q + 1])) {
+        this.mid(F, M, L, q, 1)
         continue
       }
-      const y = Y0 + (b + 0.5) * TEX
-      // 先夾在 ±REACH 以內：離岩壁很遠的地方（海水中間、岩石深處）就算密度有一點跳動，算出來的斜率也是 0，
-      // 不會因為「距離 = 密度 / 斜率」被放大成一道假的薄牆
-      F[(b + 1) * FW + (a + 1)] = clamp(shape.density(x, y), -REACH, REACH)
-      M[(b + 1) * FW + (a + 1)] = shape.mat
-      L[(b + 1) * FW + (a + 1)] = shape.clear
+      if (deep < 0) {
+        deep = shape.column(x) ? 1 : 0
+        if (deep === 0) {
+          bLo = Math.max(-1, Math.floor((shape.lo - Y0) / TEX - 0.5))
+          bHi = Math.min(ROWS, Math.ceil((shape.hi - Y0) / TEX - 0.5))
+          job.lo = Math.min(job.lo, bLo)
+          job.hi = Math.max(job.hi, bHi)
+        }
+      }
+      this.point(job, q, x, b, deep === 1 || b < bLo || b > bHi)
+    }
+  }
+
+  /** 第 b 列（在第 q 格）真的算（deep：形狀說這裡一定是很深的岩石，直接填） */
+  private point(job: Job, q: number, x: number, b: number, deep: boolean): void {
+    const { F, M, L } = job
+    if (deep) {
+      F[q] = REACH
+      M[q] = TMAT.ROCK
+      L[q] = 0
+      return
+    }
+    const shape = this.shape
+    // 先夾在 ±REACH 以內：離岩壁很遠的地方（海水中間、岩石深處）就算密度有一點跳動，算出來的斜率也是 0，
+    // 不會因為「距離 = 密度 / 斜率」被放大成一道假的薄牆
+    F[q] = clamp(shape.density(x, Y0 + (b + 0.5) * TEX), -REACH, REACH)
+    M[q] = shape.mat
+    L[q] = shape.clear
+  }
+
+  /**
+   * 第 q 點 = 前後兩點（q - d、q + d）的平均：密度、到岩石至少多遠都取平均；岩石的種類用密度大的那一點的（比較「裡面」的那一邊）。
+   * 到岩石至少多遠（核心裡到核心邊緣多遠）不取兩邊小的那個：那樣每一點都少算將近一格，路線上碰撞框外面的空間會少 0.1～0.2 公尺；
+   * 核心裡的距離大多是直的（平均剛好）或中間凸起來（平均會少算一點），只有在核心的凹角附近多算幾公分，那裡離碰撞框還有 0.9 公尺
+   */
+  private mid(F: Float32Array, M: Uint8Array, L: Float32Array, q: number, d: number): void {
+    const f0 = F[q - d]
+    const f1 = F[q + d]
+    F[q] = (f0 + f1) * 0.5
+    M[q] = f0 >= f1 ? M[q - d] : M[q + d]
+    L[q] = (L[q - d] + L[q + d]) * 0.5
+  }
+
+  /**
+   * 簡化的地形算完距離以後：岩石裡 TIGHT 公尺以深的點，深度不能比上下左右的點多一格以上（真的距離本來就是這樣）。
+   * 內插的點落在岩石的稜線上（兩邊都是海水的岩石正中間）的話，兩邊的斜率被平均掉，深度會估得太深
+   * （萬一潛水艇被推進岩石，以為陷得很深，一下被推出去很遠）；這裡拉回來，只會變淺、不會變深。
+   * 海水、岩壁附近的點（都是真的算的，跟完整的地形一樣）不動。兩塊交界的那兩欄（0、CHUNK）只看上下：
+   * 左右的鄰居在兩塊裡不一樣，看左右的話兩塊算出來的交界會對不起來
+   */
+  private tighten(ch: Chunk): void {
+    const sdf = ch.sdf
+    const n = STRIDE * ROWS
+    if (!this.S) this.S = new Float32Array(n)
+    const S = this.S
+    S.set(sdf)
+    for (let b = 0; b < ROWS; b++) {
+      for (let a = 0; a < STRIDE; a++) {
+        const o = b * STRIDE + a
+        const d = S[o]
+        if (d >= -TIGHT) continue
+        let m = d
+        if (b > 0) m = Math.max(m, S[o - STRIDE] - TEX)
+        if (b < ROWS - 1) m = Math.max(m, S[o + STRIDE] - TEX)
+        if (a > 0 && a < CHUNK) m = Math.max(m, S[o - 1] - TEX, S[o + 1] - TEX)
+        sdf[o] = m
+      }
     }
   }
 
@@ -468,12 +599,15 @@ export class Terrain {
 
   /**
    * 從 (ox, oy) 往 (dx, dy)（單位向量）走，第一次碰到岩石有多遠；maxR 內都沒碰到回傳 Infinity。
-   * 照距離跨大步（sphere tracing），距離是估的，所以只跨 0.8 倍
+   * 照距離跨大步（sphere tracing），距離是估的，所以只跨 0.8 倍。
+   * 有背景執行緒在算地形（farm）的時候，還沒算好的塊當成海水：聲納的光線走 155 公尺，船開得快的時候最遠那塊可能還在算，
+   * 不能為了它在主執行緒當場整塊算（手機上一卡就是零點幾秒）；頂多那一塊這一次沒有回波
    */
   march(ox: number, oy: number, dx: number, dy: number, maxR: number): number {
+    const loaded = this.farm !== null
     let t = 0.3
     for (let n = 0; n < 400 && t < maxR; n++) {
-      const d = this.sdf(ox + dx * t, oy + dy * t)
+      const d = loaded ? this.sdfLoaded(ox + dx * t, oy + dy * t) : this.sdf(ox + dx * t, oy + dy * t)
       if (d < 0.05) return t
       t += Math.max(0.12, d * 0.8)
     }

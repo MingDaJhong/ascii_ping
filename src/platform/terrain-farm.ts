@@ -13,7 +13,23 @@ import type { ChunkData, ChunkFarm, Terrain } from '../core/terrain'
 /** 每個 Worker 最多同時交幾塊（多交的話，潛水艇轉頭以後要的近的塊要排在一堆遠的後面） */
 const PER = 2
 
-type Reply = ChunkData & { gen: number; k: number }
+type Reply = ChunkData & { gen: number; k: number; ms: number }
+
+/** 背景執行緒的狀況（除錯的時候顯示在畫面上：手機上背景執行緒開不開得了、追不追得上） */
+export interface FarmInfo {
+  /** 開了幾個（0 = 開不了，地形在主執行緒算） */
+  workers: number
+  /** 出錯了（地形換回主執行緒算） */
+  dead: boolean
+  /** 這個世界算好、收到幾塊 */
+  built: number
+  /** 一塊平均、最慢花多久（毫秒，背景執行緒裡量的） */
+  avgMs: number
+  maxMs: number
+  /** 交出去還沒收到幾塊 */
+  busy: number
+}
+const info: FarmInfo = { workers: 0, dead: false, built: 0, avgMs: 0, maxMs: 0, busy: 0 }
 
 class Farm implements ChunkFarm {
   private readonly workers: Worker[] = []
@@ -22,7 +38,11 @@ class Farm implements ChunkFarm {
   /** 第幾個世界（換世界以後，之前交出去的算好了也不要） */
   private gen = 0
   private terrain: Terrain | null = null
-  private dead = false
+  dead = false
+  /** 這個世界收到幾塊、加起來花多久、最慢的一塊 */
+  built = 0
+  msSum = 0
+  msMax = 0
 
   constructor(n: number) {
     for (let i = 0; i < n; i++) {
@@ -41,9 +61,10 @@ class Farm implements ChunkFarm {
     this.terrain?.dropFarm()
     this.terrain = t
     this.gen++
+    this.built = this.msSum = this.msMax = 0
     try {
       for (let i = 0; i < this.workers.length; i++) {
-        this.workers[i].postMessage({ gen: this.gen, seed, plan })
+        this.workers[i].postMessage({ gen: this.gen, seed, plan, coarse: t.coarse })
         this.busy[i] = 0
       }
     } catch {
@@ -53,6 +74,10 @@ class Farm implements ChunkFarm {
     }
     t.farm = this
     return true
+  }
+
+  get size(): number {
+    return this.workers.length
   }
 
   room(): number {
@@ -72,6 +97,9 @@ class Farm implements ChunkFarm {
   private got(i: number, d: Reply): void {
     if (d.gen !== this.gen) return // 換世界之前交的（busy 換世界的時候已經歸零了）
     this.busy[i] = Math.max(0, this.busy[i] - 1)
+    this.built++
+    this.msSum += d.ms
+    this.msMax = Math.max(this.msMax, d.ms)
     this.terrain?.adopt(d.k, d)
   }
 
@@ -87,6 +115,17 @@ class Farm implements ChunkFarm {
 
 let farm: Farm | null | undefined
 
+/** 背景執行緒現在的狀況（同一個物件重複用） */
+export function farmInfo(): FarmInfo {
+  info.workers = farm ? farm.size : 0
+  info.dead = farm ? farm.dead : false
+  info.built = farm ? farm.built : 0
+  info.avgMs = farm && farm.built > 0 ? farm.msSum / farm.built : 0
+  info.maxMs = farm ? farm.msMax : 0
+  info.busy = farm ? PER * farm.size - farm.room() : 0
+  return info
+}
+
 /**
  * 這個地形交給背景執行緒算（第一次呼叫才開 Worker）。開不了的話回傳 false：照舊在主執行緒慢慢算。
  * seed、plan 要跟建這個地形的時候一樣（World：關卡是 planLevel(種子)，自由探索是種子）
@@ -94,9 +133,11 @@ let farm: Farm | null | undefined
 export function farmTerrain(t: Terrain, seed: number, plan: LevelPlan | null): boolean {
   if (farm === undefined) {
     try {
-      // 兩個 Worker：載入的時候一次要算十幾塊，兩個一起算快一倍；玩的時候大多閒著（一秒多才要一塊），不太搶畫面的時間
+      // 兩、三個 Worker：載入的時候一次要算十幾塊，幾個一起算比較快；玩的時候大多閒著（一秒多才要一塊），不太搶畫面的時間。
+      // 背景執行緒常常被排到省電的小核心上（量過：電腦上一塊要比主執行緒慢四倍），手機上一塊可能要一秒，
+      // 船開得快（一秒 20 公尺以上）的時候兩個會追不上：核心夠多的話開三個
       const cores = navigator.hardwareConcurrency || 2
-      farm = typeof Worker === 'undefined' ? null : new Farm(cores >= 2 ? 2 : 1)
+      farm = typeof Worker === 'undefined' ? null : new Farm(cores >= 6 ? 3 : cores >= 2 ? 2 : 1)
     } catch {
       farm = null
     }

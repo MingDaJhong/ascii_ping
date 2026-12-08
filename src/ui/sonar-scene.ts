@@ -28,7 +28,7 @@
  * ?seed=3 地形、?x=500 從哪裡出發、?t=12 先跑幾秒、?pause 暫停、?noping 不自動發聲納、?dark 關探照燈、?debug 顯示每格花多久、
  * ?gpu=0 精緻模式也用 CPU 算（比對、找問題用）。?debug 的時候按 K 把這一格 GPU、CPU 挑的字比一次（結果在畫面左下、console）。
  * 關卡：?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
- * ?fault=flip,tangle,ice=0.6（&sev=3）直接讓它故障
+ * ?fault=flip,tangle,ice=0.6（&sev=3）直接讓它故障。?lite=1 簡化的地形（手機預設開；?lite=0 關）
  */
 import { Classic } from '../core/classic'
 import { EDGE_GLYPHS } from '../core/edge'
@@ -46,7 +46,7 @@ import { glyphCovers } from '../platform/hifi-atlas'
 import { isHandheld } from '../platform/immersive'
 import { bindButton, inputMode, onInputMode } from '../platform/input'
 import { cycleLook, display, LOOK_NAME, onDisplay, toggleCrt, toggleGlow } from '../platform/settings'
-import { farmTerrain } from '../platform/terrain-farm'
+import { farmInfo, farmTerrain } from '../platform/terrain-farm'
 import { getWebGL } from '../platform/webgl'
 import { KeyPrompt } from './keys'
 import { GesturePrompt } from './gesture-prompt'
@@ -66,6 +66,11 @@ const QUALITIES: Quality[] = ['orig', ...PRESETS.map((p) => p.key)]
 const QUALITY_NAME = (q: Quality): string => (q === 'orig' ? '原本' : presetByKey(q)!.name)
 /** 畫面上的深度 = 這個減掉世界座標的 y（地形在 y = 0 附近上下起伏） */
 const DEPTH0 = 420
+/**
+ * 儀表的文字多久更新一次（毫秒）：大約一秒 12 次，數字看起來一樣是即時的。
+ * 船上的圖標、搶修提示（跟著船動的）照樣每一格更新
+ */
+const HUD_MS = 80
 const STEER: Record<string, [number, number]> = { left: [-1, 0], right: [1, 0], up: [0, 1], down: [0, -1] }
 /** 信標在哪個方向（右邊開始逆時針，每 45° 一個） */
 const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
@@ -135,6 +140,8 @@ export class SonarScene {
   private lastLevel = randomSeed()
   /** ?bot：照路線開的自動駕駛 */
   private botOn = false
+  /** 簡化的地形（手機預設開；?lite=0 關、?lite=1 開）：一塊地形少算四分之三（見 Terrain 的 coarse） */
+  private lite = false
   private bot: RouteBot | null = null
   /** 路線上走到哪裡了（公尺） */
   private prog = 0
@@ -166,6 +173,8 @@ export class SonarScene {
   private worstNow = 0
   private worstT = 0
   private prevNow: number | null = null
+  /** 儀表的文字上一次更新的時間（performance.now()；見 HUD_MS） */
+  private hudAt = -Infinity
   // HUD
   private depth = h('span', { class: 'v' })
   private speed = h('span', { class: 'v' })
@@ -255,6 +264,7 @@ export class SonarScene {
     // ?level=7 玩地形 7（可以重玩同一個）；只有 ?level 的話隨機抽一個
     if (lv !== null) this.levelSeed = this.lastLevel = Math.floor(Number(lv)) >= 1 ? Math.floor(Number(lv)) : randomSeed()
     this.botOn = q.has('bot')
+    this.lite = q.has('lite') ? q.get('lite') !== '0' : isHandheld()
     this.world = this.newWorld()
     if (this.world.level && q.has('at')) {
       const s = Math.max(0, Number(q.get('at')) || 0)
@@ -271,12 +281,16 @@ export class SonarScene {
     if (q.has('fault')) this.world.debugFault(q.get('fault') ?? '', Number(q.get('sev')) || 2)
     const warm = Math.min(120, Number(q.get('t')) || 0)
     if (warm > 0) {
-      // 先跑一段（鏡頭往前看多少要知道畫面多寬：先當成 16 : 9）
+      // 先跑一段（鏡頭往前看多少要知道畫面多寬：先當成 16 : 9）。這段是一口氣跑完的，背景執行緒算好的塊這時候傳不回來：
+      // 地形照舊在這裡當場算（不然聲納的光線、回波記憶會少掉還沒算好的塊，截圖、比 GPU 和 CPU 的時候每次不一樣）
+      const farm = this.world.terrain.farm
+      this.world.terrain.farm = null
       this.world.viewW = 104
       while (this.world.t < warm - 1e-9) {
         this.bot?.drive(this.world)
         this.world.step(Math.min(1 / 60, warm - this.world.t))
       }
+      this.world.terrain.farm = farm
     }
     // 除錯：把潛水艇轉到某個偏航角（度：0 朝右、90 船頭正對鏡頭、180 朝左、-90 船尾正對鏡頭）。配 ?pause 看轉身轉到一半的樣子、按 K 比 GPU 和 CPU
     if (q.has('yaw')) {
@@ -376,12 +390,12 @@ export class SonarScene {
     // 地形交給背景執行緒算（terrain-farm.ts；開不了的話照舊在這裡每一格慢慢算）
     if (this.levelSeed === null) {
       this.bot = null
-      const w = new World(this.seed, this.startX, undefined, true)
+      const w = new World(this.seed, this.startX, undefined, true, this.lite)
       farmTerrain(w.terrain, this.seed, null)
       return w
     }
     const plan = planLevel(this.levelSeed)
-    const w = new World(this.levelSeed, 0, plan, true)
+    const w = new World(this.levelSeed, 0, plan, true, this.lite)
     farmTerrain(w.terrain, this.levelSeed, plan)
     this.bot = this.botOn ? new RouteBot(w.level!) : null
     return w
@@ -783,10 +797,19 @@ export class SonarScene {
     const densK = DENSITIES[this.density]
     const st = this.styleOf(hq)
     const pal = this.stage.screen.palette
-    if (!gpu.render(w, cols, rows, densK, st, pal, display.look, display.glow)) return (this.cmp = '比對：GPU 畫不了')
+    // 比的時候兩邊都用算好的地形：平常背景執行緒還沒算好的塊 GPU 版先當成海水（不在主執行緒當場算），
+    // CPU 版查距離的時候會當場算，兩邊就不一樣了（不是公式不一樣）
+    const farm = w.terrain.farm
+    w.terrain.farm = null
+    const ok = gpu.render(w, cols, rows, densK, st, pal, display.look, display.glow)
+    if (!ok) {
+      w.terrain.farm = farm
+      return (this.cmp = '比對：GPU 畫不了')
+    }
     const g = new Uint16Array(cols * rows)
     gpu.readGlyphs(g)
     const f = this.renderer.render(w, cols, rows, densK)
+    w.terrain.farm = farm
     const hf = new HiFrame(cols, rows)
     st.paint(f, pal, display.look, hf)
     let same = 0
@@ -814,6 +837,27 @@ export class SonarScene {
   }
 
   private hud(cols: number, rows: number): void {
+    const w = this.world
+    const now = performance.now()
+    if (now - this.hudAt >= HUD_MS) {
+      this.hudAt = now
+      this.hudText(cols, rows)
+    }
+    // 船上的警示圖標、搶修的按鍵提示（潛水艇的正上方；自由探索、抵達以後藏起來）：跟著船，每一格都要動。
+    // 有按鍵提示的時候畫面上方的警告藏起來：會跟鍵帽疊在一起，壞了哪裡船上的圖標已經標出來了
+    this.marks.update(w, this.stage.box)
+    // 鍵盤：要按的鍵（keys.ts）；觸控：要做的手勢（gesture-prompt.ts）。另一種的 CSS 藏起來
+    const keysOn = inputMode() === 'keyboard'
+      ? this.keys.update(w, this.stage.box, false)
+      : this.gest.update(w, this.stage.box, this.touch.repair)
+    setText(this.warnEl, keysOn ? null : inputMode() === 'keyboard' ? this.warnText : this.shortWarn(this.warnText))
+  }
+
+  /**
+   * 儀表的文字（深度、速度、關卡、警告、除錯的毫秒數）：每 HUD_MS 毫秒更新一次就好。
+   * 每一格都改的話每一格都要重新排版（手機上每格多花一兩毫秒），還一直組新的字串（配置記憶體，累積到一定量就要停下來回收）
+   */
+  private hudText(cols: number, rows: number): void {
     const w = this.world
     const s = w.sub
     setText(this.depth, `${(DEPTH0 - s.y).toFixed(1)} m`)
@@ -843,14 +887,6 @@ export class SonarScene {
     this.pingLamp.classList.toggle('on', w.t - w.lastPing < 0.35)
     this.warnText = null
     this.levelHud()
-    // 船上的警示圖標、搶修的按鍵提示（潛水艇的正上方；自由探索、抵達以後藏起來）。
-    // 有按鍵提示的時候畫面上方的警告藏起來：會跟鍵帽疊在一起，壞了哪裡船上的圖標已經標出來了
-    this.marks.update(w, this.stage.box)
-    // 鍵盤：要按的鍵（keys.ts）；觸控：要做的手勢（gesture-prompt.ts）。另一種的 CSS 藏起來
-    const keysOn = inputMode() === 'keyboard'
-      ? this.keys.update(w, this.stage.box, false)
-      : this.gest.update(w, this.stage.box, this.touch.repair)
-    setText(this.warnEl, keysOn ? null : inputMode() === 'keyboard' ? this.warnText : this.shortWarn(this.warnText))
     const gpu = this.path === 'GPU' ? getGpu() : null
     const gms = gpu && !Number.isNaN(gpu.gpuMs) ? `  GPU 算 ${gpu.gpuMs.toFixed(2)} ms` : ''
     setText(this.perf, this.debug
@@ -858,9 +894,20 @@ export class SonarScene {
         ? `${cols}×${rows}  GPU  CPU ${this.ms.toFixed(1)} ms（模擬 ${this.msStep.toFixed(1)} + 送指令 ${this.msRender.toFixed(1)} + 畫上去 ${this.msPaint.toFixed(1)}）${gms}`
         : `${cols}×${rows}  CPU  ${this.ms.toFixed(1)} ms（模擬 ${this.msStep.toFixed(1)} + 畫 ${this.msRender.toFixed(1)} + 挑字 ${this.msPaint.toFixed(1)}）`) +
         `\n${this.fps.toFixed(0)} fps  最慢一格 ${(this.worst * 1000).toFixed(0)} ms  當場算地形 ${w.terrain.syncBuilds} 次` +
+        `\n${this.farmText()}` +
         `\nt=${w.t.toFixed(2)} 寬 ${w.viewW.toFixed(0)} m  取樣點 ${(this.mps * 100).toFixed(1)} cm  ping ${w.pings.length}  地形塊 ${w.terrain.size}` +
         `  聲速 ${SPEED} m/s` + (this.cmp ? `\n${this.cmp}` : '')
       : null)
+  }
+
+  /** 除錯：地形是誰算的、背景執行緒一塊算多久（手機上追不追得上；追不上的話「當場算地形」會一直變多） */
+  private farmText(): string {
+    const lite = this.lite ? '簡化' : '完整'
+    const f = farmInfo()
+    if (!this.world.terrain.farm) {
+      return `地形（${lite}）主執行緒算：${f.workers === 0 ? '開不了背景執行緒' : f.dead ? '背景執行緒出錯了' : '沒有交給背景執行緒'}`
+    }
+    return `地形（${lite}）背景 ${f.workers} 條：${f.built} 塊 平均 ${f.avgMs.toFixed(0)} ms 最慢 ${f.maxMs.toFixed(0)} ms 在算 ${f.busy}`
   }
 
   /** 警告的短句：「水很混濁：看不到前面，發聲納看地形」→「水很混濁」（後面的說明開場、第一次故障的時候講過了） */

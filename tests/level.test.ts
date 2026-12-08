@@ -69,10 +69,33 @@ function routeYAt(p: LevelPlan, x: number, y0: number, y1: number): number {
   return NaN
 }
 
-const level = (seed: number): World => {
-  const w = new World(seed, 0, planLevel(seed))
+const level = (seed: number, coarse = false): World => {
+  const w = new World(seed, 0, planLevel(seed), false, coarse)
   w.autoPing = false
   return w
+}
+
+/**
+ * 沿著路線，岩壁旁邊（距離 2 公尺以內）左右相鄰兩格的距離最多差多少。密度在某一欄跳一下的話距離會跳 6～13 公尺，
+ * 像一道看不見的薄牆；密度本身是連續的、只是有摺痕的地方（「密度 / 斜率」估得不準）最多跳 3 公尺多
+ */
+function worstJump(w: World): number {
+  const L = w.level!
+  const p = { x: 0, y: 0 }
+  let worst = 0
+  for (let s = 0; s < L.length; s += 6) {
+    L.pointAt(s, p)
+    if (s % 300 < 6) w.teleport(p.x, p.y)
+    const x0 = Math.round(p.x / 0.25) * 0.25 + 0.125
+    for (let dx = -3; dx <= 3; dx += 0.25) {
+      for (let y = p.y - 10; y <= p.y + 18; y += 1) {
+        const a = w.terrain.sdf(x0 + dx, y)
+        const b = w.terrain.sdf(x0 + dx + 0.25, y)
+        if (Math.min(a, b) < 2) worst = Math.max(worst, Math.abs(a - b))
+      }
+    }
+  }
+  return worst
 }
 
 /** 三關照路線開下來每一種故障遇過幾次（照路線開的測試累計） */
@@ -433,29 +456,23 @@ describe('關卡：開得過去', () => {
     expect(total).toBeGreaterThan(50)
   }, 60_000)
 
-  // 密度在某一欄跳一下（某個東西在那一欄突然算進來、算出去）的話，距離會跳 6～13 公尺，像一道看不見的薄牆；
-  // 密度本身是連續的、只是有摺痕的地方（「密度 / 斜率」估得不準）最多跳 3 公尺多
   it('沒有看不見的牆：路線附近岩壁旁邊的距離不會一格跳很多', () => {
-    for (const seed of [1, 2, 3]) {
-      const w = level(seed)
-      const L = w.level!
-      const p = { x: 0, y: 0 }
-      let worst = 0
-      for (let s = 0; s < L.length; s += 6) {
-        L.pointAt(s, p)
-        if (s % 300 < 6) w.teleport(p.x, p.y)
-        const x0 = Math.round(p.x / 0.25) * 0.25 + 0.125
-        for (let dx = -3; dx <= 3; dx += 0.25) {
-          for (let y = p.y - 10; y <= p.y + 18; y += 1) {
-            const a = w.terrain.sdf(x0 + dx, y)
-            const b = w.terrain.sdf(x0 + dx + 0.25, y)
-            if (Math.min(a, b) < 2) worst = Math.max(worst, Math.abs(a - b))
-          }
-        }
-      }
-      expect(worst, `種子 ${seed}`).toBeLessThan(4.5)
-    }
+    for (const seed of [1, 2, 3]) expect(worstJump(level(seed)), `種子 ${seed}`).toBeLessThan(4.5)
   }, 60_000)
+
+  // 手機用簡化的地形（Terrain 的 coarse：岩石深處、離岩壁很遠的海水用旁邊的點內插，一塊少算四成）：
+  // 核心一樣最後挖出來，所以一樣過得去；海水、岩壁附近都是真的算的，所以一樣沒有看不見的牆
+  for (const seed of [1, 2]) {
+    it(`種子 ${seed}：手機的簡化地形一樣過得去（碰撞框離岩石 0.8 公尺以上），也沒有看不見的牆`, () => {
+      const w = level(seed, true)
+      const p = w.level!.plan
+      for (const s of p.segs) expect(segClearance(w, s), `路線 ${s.kind} (${s.ax.toFixed(0)}, ${s.ay.toFixed(0)})`).toBeGreaterThan(0.8)
+      for (const sp of p.spurs) {
+        for (const s of sp.segs) expect(segClearance(w, s), `支線 ${sp.kind} (${s.ax.toFixed(0)}, ${s.ay.toFixed(0)})`).toBeGreaterThan(0.8)
+      }
+      expect(worstJump(w)).toBeLessThan(4.5)
+    }, 60_000)
+  }
 
   it('窄縫真的窄：最斜、晃到最大的時候，每一段窄縫碰撞框外面都不到 4 公尺，每一關最窄的地方不到 2.5 公尺（但都還過得去）', () => {
     for (const seed of [1, 2, 3, 4, 5]) {

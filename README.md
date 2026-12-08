@@ -500,6 +500,12 @@ GPU 版的 shader 常數都填進去了、傳完的 ping 留在 `pastPings` 給�
 
 `pnpm build` 會先跑 `tsc --noEmit`。
 
+## 放上 GitHub Pages
+
+推到 `main` 就會自動 build、部署到 <https://mingdajhong.github.io/ascii_ping/>（`.github/workflows/pages.yml`；也可以在 Actions 頁面手動跑）。
+第一次要先到 repo 的 Settings → Pages，把 Source 改成「GitHub Actions」。`vite.config.ts` 的 `base` 是相對路徑，放在哪個 repo 名稱底下都能用。
+部署只跑 `pnpm build`（含型別檢查），完整的 `pnpm test` 要四、五分鐘，提交前在本機跑。
+
 ## 限制
 
 - 聲速是假的（每秒 40 公尺）。聲音的回波對齊畫面（波前碰到岩壁的那一刻），不是真的聲音來回的時間。

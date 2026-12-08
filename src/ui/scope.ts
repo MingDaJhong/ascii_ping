@@ -51,7 +51,8 @@ function plot(buf: Uint8Array, x: number, y: number): void {
 class Layer {
   readonly el = document.createElement('pre')
   readonly dots = new Uint8Array(COLS * ROWS)
-  private last = ''
+  /** 上一次寫進 DOM 的點（一樣就不用再組字串：每一格組四層字串會一直配置記憶體） */
+  private readonly prev = new Uint8Array(COLS * ROWS).fill(255)
 
   constructor(cls: string) {
     this.el.className = cls
@@ -60,14 +61,20 @@ class Layer {
   /** 點 → 點字，跟上次一樣就不動 DOM（codes 是共用的暫存，換行已經放好了） */
   flush(codes: number[]): void {
     const d = this.dots
+    const prev = this.prev
+    let same = true
+    for (let q = 0; q < d.length; q++) {
+      if (d[q] !== prev[q]) {
+        same = false
+        break
+      }
+    }
+    if (same) return
+    prev.set(d)
     for (let j = 0; j < ROWS; j++) {
       for (let i = 0; i < COLS; i++) codes[j * (COLS + 1) + i] = 0x2800 + d[j * COLS + i]
     }
-    const s = String.fromCharCode(...codes)
-    if (s !== this.last) {
-      this.last = s
-      this.el.textContent = s
-    }
+    this.el.textContent = String.fromCharCode(...codes)
   }
 }
 
@@ -152,7 +159,7 @@ export class Scope {
   update(w: World): void {
     const t = w.t
     const rec = this.recent
-    for (const p of w.pings) if (!rec.includes(p)) rec.push(p)
+    for (let k = 0; k < w.pings.length; k++) if (!rec.includes(w.pings[k])) rec.push(w.pings[k])
     while (rec.length > 0 && t - rec[0].t0 > RANGE / SPEED + KEEP) rec.shift()
     if (this.rx === 0) return
     // 轉身：船身跟著變（差一點點就不重畫）
@@ -168,7 +175,8 @@ export class Scope {
     const ky = this.ry / RANGE
     const at = this.at
     toWorld(w.pose(), DOME_U, 0, at)
-    for (const p of rec) {
+    for (let q = 0; q < rec.length; q++) {
+      const p = rec[q]
       // 這個 ping 是在哪裡發的（潛水艇後來往前開了）
       const ox = p.ox - at.x
       const oy = p.oy - at.y

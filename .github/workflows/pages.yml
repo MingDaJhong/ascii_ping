@@ -1,0 +1,57 @@
+# 推到 main 就自動 build、放上 GitHub Pages（https://<帳號>.github.io/ascii_ping/）。
+# 第一次用要先到 repo 的 Settings → Pages，把 Source 改成「GitHub Actions」。
+# vite.config.ts 的 base 是相對路徑（'./'），放在哪個 repo 名稱底下都能用，這裡不用另外設定。
+name: 部署到 GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  # 也可以在 Actions 頁面手動按一次重新部署
+  workflow_dispatch:
+
+# 部署到 Pages 要的權限（只讀程式碼、寫 Pages）
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 連續推好幾次的話，只部署最新的那一次（舊的還沒跑完就取消）
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # pnpm 的版本照 package.json 的 packageManager（跟本機一樣）；要先裝 pnpm，setup-node 才能快取 pnpm 的套件
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # build 裡面有 tsc --noEmit：型別錯了就不會部署。
+      # 完整的測試（pnpm test）要跑四、五分鐘，不放在部署裡（提交前在本機跑，見 CLAUDE.md）
+      - run: pnpm build
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

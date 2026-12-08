@@ -67,28 +67,29 @@ const vev: VEv = { on: false, start: 0, warn: 0, dur: 0, I: 0 }
  */
 function ventEvent(v: Vent, n: number, o: VEv): VEv {
   const sd = v.ev ?? v.seed
-  const h = (k: number): number => hash2(n, k, sd * 13 + 7)
+  // 直接呼叫 hash2（不建小函式：每一格每個熱泉都要算，建小函式會一直配置記憶體）
+  const hs = sd * 13 + 7
   let skip: number
   if (v.kind === CHATTER) {
     skip = 0.3
-    o.warn = 0.3 + 0.4 * h(1)
-    o.dur = 0.4 + 0.9 * h(2)
-    o.I = 0.35 + 0.45 * h(3)
+    o.warn = 0.3 + 0.4 * hash2(n, 1, hs)
+    o.dur = 0.4 + 0.9 * hash2(n, 2, hs)
+    o.I = 0.35 + 0.45 * hash2(n, 3, hs)
   } else if (v.kind === GEYSER) {
     skip = 0.45
-    o.warn = 1.2 + 1.5 * h(1)
-    o.dur = 2.6 + 3.8 * h(2)
-    o.I = 1.0 + 0.5 * h(3)
+    o.warn = 1.2 + 1.5 * hash2(n, 1, hs)
+    o.dur = 2.6 + 3.8 * hash2(n, 2, hs)
+    o.I = 1.0 + 0.5 * hash2(n, 3, hs)
   } else {
     skip = 0.12
-    o.warn = 0.8 + 1.2 * h(1)
-    o.dur = 1.6 + 2.4 * h(2)
-    o.I = 0.6 + 0.5 * h(3)
+    o.warn = 0.8 + 1.2 * hash2(n, 1, hs)
+    o.dur = 1.6 + 2.4 * hash2(n, 2, hs)
+    o.I = 0.6 + 0.5 * hash2(n, 3, hs)
   }
-  o.on = h(0) >= skip
+  o.on = hash2(n, 0, hs) >= skip
   // 一輪裡一定放得下：警告 + 噴 + 安靜的空檔（噴太久的話縮短；縮短的長度也要亂，不然週期短的熱泉每次都噴一樣久）
-  o.dur = Math.min(o.dur, Math.max(0.3, v.period - o.warn - QUIET_V) * (0.55 + 0.45 * h(5)))
-  o.start = h(4) * Math.max(0, v.period - o.warn - o.dur - QUIET_V)
+  o.dur = Math.min(o.dur, Math.max(0.3, v.period - o.warn - QUIET_V) * (0.55 + 0.45 * hash2(n, 5, hs)))
+  o.start = hash2(n, 4, hs) * Math.max(0, v.period - o.warn - o.dur - QUIET_V)
   return o
 }
 
@@ -260,11 +261,12 @@ const cev: CEv = { type: 0, start: 0, warn: 0, dur: 0, I: 0, b1: 0, gap: 0, chai
  * 火山第 n 格的事件。越大的火山越常真的噴（很少整格沒事、只有地震）、噴得越久、越強
  */
 function volcEvent(c: Volcano, n: number, o: CEv): CEv {
-  const h = (k: number): number => hash2(n, k, c.seed * 17 + 3)
+  // 直接呼叫 hash2（不建小函式：見 ventEvent）
+  const hs = c.seed * 17 + 3
   const big = Math.max(0, c.s - 1.5)
   const lift = Math.min(0.1, 0.03 * big)
   // 小的（寄生火山）比較常只冒煙、地震：沒噴的機率 29%（普通的 20%）
-  const r = c.s < 1 ? 1.12 * h(0) - 0.12 : lift + (1 - lift) * h(0)
+  const r = c.s < 1 ? 1.12 * hash2(n, 0, hs) - 0.12 : lift + (1 - lift) * hash2(n, 0, hs)
   const L = 1 + 0.15 * big
   const up = 0.08 * Math.min(3, big)
   o.b1 = 0
@@ -273,15 +275,15 @@ function volcEvent(c: Volcano, n: number, o: CEv): CEv {
   // 連鎖爆發（同一群共用的雜湊，整群一起決定）：主火山先炸，其他的照離主火山多遠晚一點炸，
   // 地震也一座接一座傳過去。最晚那一座炸完以後一樣留整群的安靜空檔
   if (c.lagMax > 0) {
-    const hc = (k: number): number => hash2(n, k + 50, c.clock * 13 + 7)
-    if (hc(0) < CASCADE_P) {
+    const hcs = c.clock * 13 + 7
+    if (hash2(n, 50, hcs) < CASCADE_P) {
       o.type = BURST
       o.chain = true
-      o.warn = 1.2 + 1.5 * hc(1)
-      o.dur = 1.5 + 3.5 * hc(2)
-      o.I = 1.3 + 0.3 * hc(3) + up
+      o.warn = 1.2 + 1.5 * hash2(n, 51, hcs)
+      o.dur = 1.5 + 3.5 * hash2(n, 52, hcs)
+      o.I = 1.3 + 0.3 * hash2(n, 53, hcs) + up
       const quiet = Math.max(quietOf(c), c.quiet) * (1 + WARP)
-      o.start = hc(4) * Math.max(0, c.period - o.warn - 5 - c.lagMax - quiet) + c.lag
+      o.start = hash2(n, 54, hcs) * Math.max(0, c.period - o.warn - 5 - c.lagMax - quiet) + c.lag
       return o
     }
   }
@@ -292,39 +294,39 @@ function volcEvent(c: Volcano, n: number, o: CEv): CEv {
     o.I = 0
   } else if (r < 0.2) {
     o.type = TREMOR
-    o.warn = 2 + 2 * h(1)
+    o.warn = 2 + 2 * hash2(n, 1, hs)
     o.dur = 0
     o.I = 0
   } else if (r < 0.48) {
     o.type = BURST
-    o.warn = 0.6 + 1.0 * h(1)
-    o.dur = (1.6 + 1.6 * h(2)) * L
-    o.I = 1.15 + 0.35 * h(3) + up
+    o.warn = 0.6 + 1.0 * hash2(n, 1, hs)
+    o.dur = (1.6 + 1.6 * hash2(n, 2, hs)) * L
+    o.I = 1.15 + 0.35 * hash2(n, 3, hs) + up
   } else if (r < 0.74) {
     o.type = LONG
-    o.warn = 2 + 2 * h(1)
-    o.dur = (8 + 6 * h(2)) * L
-    o.I = 0.75 + 0.3 * h(3) + up
+    o.warn = 2 + 2 * hash2(n, 1, hs)
+    o.dur = (8 + 6 * hash2(n, 2, hs)) * L
+    o.I = 0.75 + 0.3 * hash2(n, 3, hs) + up
   } else {
     o.type = DOUBLE
-    o.warn = 1 + 1.5 * h(1)
-    o.b1 = (1.5 + 1.0 * h(2)) * L
-    o.gap = 1.2 + 1.3 * h(5)
-    o.dur = o.b1 + o.gap + (1.5 + 1.5 * h(6)) * L
-    o.I = 1.0 + 0.3 * h(3) + up
+    o.warn = 1 + 1.5 * hash2(n, 1, hs)
+    o.b1 = (1.5 + 1.0 * hash2(n, 2, hs)) * L
+    o.gap = 1.2 + 1.3 * hash2(n, 5, hs)
+    o.dur = o.b1 + o.gap + (1.5 + 1.5 * hash2(n, 6, hs)) * L
+    o.I = 1.0 + 0.3 * hash2(n, 3, hs) + up
   }
   // 超級火山偶爾特大爆發：地震比較久，一下炸開，最強的衝擊波、最多的火山彈
-  if (c.s >= SUPER && h(7) < MEGA_P) {
+  if (c.s >= SUPER && hash2(n, 7, hs) < MEGA_P) {
     o.type = BURST
-    o.warn = 2.5 + 1.5 * h(1)
-    o.dur = (2.5 + 2 * h(2)) * L
-    o.I = 1.9 + 0.2 * h(3)
+    o.warn = 2.5 + 1.5 * hash2(n, 1, hs)
+    o.dur = (2.5 + 2 * hash2(n, 2, hs)) * L
+    o.I = 1.9 + 0.2 * hash2(n, 3, hs)
   }
   // 安靜的空檔照「拉長、壓短過的時間」算：真的時間最快快 WARP 倍，所以多留一點，真的時間還是至少 quietOf(c) 秒。
   // 一輪裡一定放得下：警告 + 噴 + 安靜的空檔（噴很久的那種太長的話縮短）
   const quiet = Math.max(quietOf(c), c.quiet) * (1 + WARP)
   o.dur = Math.min(o.dur, Math.max(1, c.period - o.warn - quiet))
-  o.start = h(4) * Math.max(0, c.period - o.warn - o.dur - quiet)
+  o.start = hash2(n, 4, hs) * Math.max(0, c.period - o.warn - o.dur - quiet)
   return o
 }
 
@@ -504,21 +506,21 @@ export function surgeNow(z: Zone, t: number, o: SurgeNow): SurgeNow {
   o.w = 20
   o.dir = z.fx !== 0 ? Math.sign(z.fx) : hash2(z.seed, 1, 977) < 0.5 ? -1 : 1
   if (z.surge <= 0) return o
-  const h = (n: number, k: number): number => hash2(n, k, z.seed * 31 + 5)
+  const hs = z.seed * 31 + 5
   const span = z.x1 - z.x0 + 80
-  const v = 7 + 4 * h(0, 9)
+  const v = 7 + 4 * hash2(0, 9, hs)
   const travel = span / v
   const P = Math.max(z.surge, travel + 8)
-  const u = t + P * h(0, 8)
+  const u = t + P * hash2(0, 8, hs)
   const n = Math.floor(u / P)
   const tau = u - n * P
-  if (h(n, 0) < 0.35) return o
-  const start = h(n, 1) * (P - travel - 4)
+  if (hash2(n, 0, hs) < 0.35) return o
+  const start = hash2(n, 1, hs) * (P - travel - 4)
   const k = tau - start
   if (k < 0 || k > travel) return o
   o.x = o.dir > 0 ? z.x0 - 40 + v * k : z.x1 + 40 - v * k
-  o.w = 18 + 14 * h(n, 4)
-  o.a = (0.8 + 0.6 * h(n, 3)) * ramp(k / 2) * ramp((travel - k) / 2)
+  o.w = 18 + 14 * hash2(n, 4, hs)
+  o.a = (0.8 + 0.6 * hash2(n, 3, hs)) * ramp(k / 2) * ramp((travel - k) / 2)
   return o
 }
 
@@ -570,7 +572,10 @@ const sTmp: SurgeNow = { x: 0, w: 20, a: 0, dir: 1 }
  * 潛水艇身上檢查的幾個點（局部座標：船身每 4 公尺一個、指揮塔）；每一點被噴到最多算 PT_W
  * （點要夠密：細的熱水柱才不會剛好從兩點中間穿過去、推不到）
  */
-const PTS: [number, number][] = [[-14, 0], [-10, 0], [-6, 0], [-2, 0], [2, 0], [6, 0], [10, 0], [14, 0], [1.5, 6.5]]
+const PU = [-14, -10, -6, -2, 2, 6, 10, 14, 1.5]
+const PW = [0, 0, 0, 0, 0, 0, 0, 0, 6.5]
+/** 拆成兩個數字陣列（不寫成 [u, w] 一對一對）：每一步都要走好幾次，解構一對一對的會一直配置記憶體，手機上垃圾回收的時候卡一下 */
+const NPT = PU.length
 const PT_W = 0.55
 
 /** 亂流：-1～1，一秒變好幾次（雜訊，不是亂數） */
@@ -587,7 +592,9 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
   let vtq = 0
   let vay = 0
   let vax = 0
-  for (const v of volcOnly ? NO_VENTS : plan.vents) {
+  const vents = volcOnly ? NO_VENTS : plan.vents
+  for (let iv = 0; iv < vents.length; iv++) {
+    const v = vents[iv]
     if (Math.abs(v.x - x) > 25 + v.h * 0.4) continue
     const lo = v.dir > 0 ? v.y - 15 : v.y - v.h - 15
     const hi = v.dir > 0 ? v.y + v.h + 10 : v.y + 10
@@ -601,7 +608,9 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
     let k = 0
     // 力矩：每一點被推多少 × 離船身中間多遠（船頭、船尾 ±14 公尺是 ±1）
     let kt = 0
-    for (const [u, w] of PTS) {
+    for (let ip = 0; ip < NPT; ip++) {
+      const u = PU[ip]
+      const w = PW[ip]
       const h = (y + w - v.y) * v.dir
       if (h < 0 || h > v.h) continue
       const wd = (2.5 + 0.3 * h) * (v.w / 1.6)
@@ -631,14 +640,17 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
   o.tq += Math.max(-PUSH_MAX, Math.min(PUSH_MAX, vtq))
   o.ay += Math.max(-PUSH_MAX, Math.min(PUSH_MAX, vay))
   o.ax += Math.max(-0.4 * PUSH_MAX, Math.min(0.4 * PUSH_MAX, vax))
-  for (const c of plan.volcanoes) {
+  for (let ic = 0; ic < plan.volcanoes.length; ic++) {
+    const c = plan.volcanoes[ic]
     // 洞頂上面（隔著岩石的上一層）碰不到
     if (Math.abs(c.x - x) > 40 + 60 * c.s || y > c.top + 10) continue
     const s = volcNow(c, t, cTmp)
     if (s.erupt > 0) {
       let k = 0
       let kt = 0
-      for (const [u, w] of PTS) {
+      for (let ip = 0; ip < NPT; ip++) {
+        const u = PU[ip]
+        const w = PW[ip]
         const h = y + w - c.y
         if (h < 0 || h > s.H) continue
         const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
@@ -675,7 +687,9 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
     // 在熔岩流上面（離熔岩幾公尺以內）
     if (s.flowA > 0) {
       let f = 0
-      for (const [u, w] of PTS) {
+      for (let ip = 0; ip < NPT; ip++) {
+        const u = PU[ip]
+        const w = PW[ip]
         const a = flowAbove(s, x + u, y + w)
         if (a >= 0 && a < 7) f += PT_W * Math.exp(-a / 2)
       }
@@ -693,7 +707,9 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
     if (s.degas > 0) {
       const Hd = degasH(s)
       let k = 0
-      for (const [u, w] of PTS) {
+      for (let ip = 0; ip < NPT; ip++) {
+        const u = PU[ip]
+        const w = PW[ip]
         const h = y + w - c.y
         if (h < 0 || h > Hd) continue
         const wd = degasHalfW(s, h)
@@ -707,7 +723,9 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
       for (let b = 0; b < BOMBS; b++) {
         if (!bombAt(s, b, bTmp)) continue
         const r = bTmp.r + 1.1
-        for (const [u, w] of PTS) {
+        for (let ip = 0; ip < NPT; ip++) {
+          const u = PU[ip]
+          const w = PW[ip]
           const ex = x + u - bTmp.x
           const ey = y + w - bTmp.y
           if (ex * ex + ey * ey > r * r) continue
@@ -741,7 +759,8 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
   }
   if (volcOnly) return o
   const yc = y + BODY_MID
-  for (const z of plan.zones) {
+  for (let iz = 0; iz < plan.zones.length; iz++) {
+    const z = plan.zones[iz]
     const w = zoneW(z, x, yc)
     if (w <= 0) continue
     o.cold += w * z.cold
@@ -813,7 +832,8 @@ export const SNAG_HULL = 2.3
 /** 畫面晃多少（公尺）：附近的火山快要噴、正在噴、衝擊波經過。小小的就好（提示用；晃太大會頭暈），最多 0.35 */
 export function shakeAt(plan: LevelPlan, x: number, t: number): number {
   let a = 0
-  for (const c of plan.volcanoes) {
+  for (let ic = 0; ic < plan.volcanoes.length; ic++) {
+    const c = plan.volcanoes[ic]
     const R = 90 + 50 * c.s
     const d = Math.abs(c.x - x)
     if (d > R) continue
@@ -1006,7 +1026,8 @@ export function frameEnv(
   }
   for (let k = 0; k < nc; k++) volcNow(plan.volcanoes[nearC[k]], t, E.volcs[E.nVolc++])
   let fw = 0
-  for (const z of plan.zones) {
+  for (let iz = 0; iz < plan.zones.length; iz++) {
+    const z = plan.zones[iz]
     // 潛水艇那裡的水往哪邊流（泥沙的紋路照這個飄；沒有在任何水域就是 0）
     const w = zoneW(z, ex, ey)
     if (w > 0) {
@@ -1031,7 +1052,8 @@ export function frameEnv(
     o.sa = s.a
   }
   if (fw > 1) E.flow /= fw
-  for (const f of plan.floes) {
+  for (let jf = 0; jf < plan.floes.length; jf++) {
+    const f = plan.floes[jf]
     if (E.nFloe >= NFLOE) break
     // 跟著海流飄（在 x0～x0 + span 裡，出去就從另一頭進來；兩頭 30 公尺淡出、淡入）
     const lx = f.x0 + mod(f.x - f.x0 + f.vx * t, f.span)
@@ -1049,7 +1071,8 @@ export function frameEnv(
     o.kind = f.kind
     o.fa = fa
   }
-  for (const v of plan.veils) {
+  for (let iv = 0; iv < plan.veils.length; iv++) {
+    const v = plan.veils[iv]
     if (E.nVeil >= NVEIL || v.x + 2 * v.rx < x0 || v.x - 2 * v.rx > x1 || v.y - 2 * v.ry > yt || v.y + 2 * v.ry < yb) continue
     const o = E.veils[E.nVeil++]
     o.x = v.x
@@ -1058,7 +1081,8 @@ export function frameEnv(
     o.ry = v.ry
     o.d = v.d
   }
-  for (const n of plan.snags) {
+  for (let jn = 0; jn < plan.snags.length; jn++) {
+    const n = plan.snags[jn]
     if (E.nSnag >= NSNAG) break
     if (n.x + n.r + n.amp + 3 < x0 || n.x - n.r - n.amp - 3 > x1 || n.y - 3 * n.r - n.amp > yt || n.y + n.r + n.amp < yb) continue
     const o = E.snags[E.nSnag++]

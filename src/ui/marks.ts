@@ -75,7 +75,8 @@ export class FaultMarks {
     const lv = w.level
     const on = !!lv && !lv.done && box.w > 0
     const pose = on ? w.pose() : null
-    for (const m of this.marks) {
+    for (let i = 0; i < this.marks.length; i++) {
+      const m = this.marks[i]
       const sev = F.sev[m.k]
       // 冰封之前：冰快結滿的時候先暗暗地閃
       const pre = m.k === FAULT.FREEZE && sev === 0 && w.hullIce >= ICE_WARN

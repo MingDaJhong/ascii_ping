@@ -137,7 +137,8 @@ export const RING_TAIL = 6
 export function echoDecay(age: number): number {
   if (age < 0) return 0
   let s = 0
-  for (const [a, tau] of ECHO_TERMS) s += a * Math.exp(-age / tau)
+  // 用索引、不解構 [a, tau]：GPU 版每一格每個魚的回波都要算一次，解構會一直配置記憶體
+  for (let k = 0; k < ECHO_TERMS.length; k++) s += ECHO_TERMS[k][0] * Math.exp(-age / ECHO_TERMS[k][1])
   return s
 }
 
@@ -159,7 +160,8 @@ export function echoDecayFast(age: number): number {
 export function blipDecay(age: number): number {
   if (age < 0) return 0
   let s = 0
-  for (const [a, tau] of BLIP_TERMS) s += a * Math.exp(-age / tau)
+  // 用索引、不解構 [a, tau]：GPU 版每一格每個魚的回波都要算一次，解構會一直配置記憶體
+  for (let k = 0; k < BLIP_TERMS.length; k++) s += BLIP_TERMS[k][0] * Math.exp(-age / BLIP_TERMS[k][1])
   return s
 }
 

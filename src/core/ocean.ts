@@ -140,16 +140,17 @@ export interface Fish {
 export function fishNear(terrain: Terrain, x0: number, x1: number, t: number, out: Fish[]): number {
   let n = 0
   for (let s = Math.floor(x0 / SCHOOL_SEG) - 1; s <= Math.floor(x1 / SCHOOL_SEG) + 1; s++) {
-    const h = (m: number): number => hash1(s * 8 + m, terrain.seed + 313)
-    if (h(0) > 0.55) continue
+    // 直接呼叫 hash1（不在迴圈裡建小函式：每一步都建會一直配置記憶體）
+    const sd = terrain.seed + 313
+    if (hash1(s * 8, sd) > 0.55) continue
     const bx = (s + 0.5) * SCHOOL_SEG
-    const by = terrain.centerY(bx) + (h(1) - 0.5) * terrain.halfH(bx) * 0.8
-    const ph = h(2) * 6.28
+    const by = terrain.centerY(bx) + (hash1(s * 8 + 1, sd) - 0.5) * terrain.halfH(bx) * 0.8
+    const ph = hash1(s * 8 + 2, sd) * 6.28
     const sw = Math.sin(t * 0.05 + ph)
     const cx = bx + 16 * sw
     const cy = by + 2.5 * Math.sin(t * 0.13 + ph * 2)
     const dir = Math.cos(t * 0.05 + ph) >= 0 ? 1 : -1
-    const count = 7 + Math.floor(h(3) * 10)
+    const count = 7 + Math.floor(hash1(s * 8 + 3, sd) * 10)
     for (let k = 0; k < count; k++) {
       const a = hash1(s * 64 + k, 71) * 6.28
       const rr = Math.sqrt(hash1(s * 64 + k, 72))

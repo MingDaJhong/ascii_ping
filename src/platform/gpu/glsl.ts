@@ -477,9 +477,12 @@ float jetAt(float x, float y, out int m) {
     float h = (y - V.y) * dir;
     if (h < -0.3 || h > H) continue;
     float hp = max(h, 0.0);
+    float w = (0.9 + 0.3 * hp) * (abs(V2.w) / 1.6);
+    // 先用左右擺的上限（0.1 × hp）篩：離水柱太遠的點不用算 sin、雜訊（篩掉的本來就會被下面篩掉，結果一樣）。
+    // 一整片地熱的時候畫面上有 16 個噴口，每個海水的取樣點都要跑一遍，手機的 GPU 吃不消
+    if (abs(x - V.x) > w + 0.1 * hp) continue;
     float seed = V2.y;
     float dx = x - V.x - sin(hp * 0.17 - t * 1.1 + seed) * 0.1 * hp;
-    float w = (0.9 + 0.3 * hp) * (abs(V2.w) / 1.6);
     if (abs(dx) > w) continue;
     float core = 1.0 - abs(dx) / w;
     float n = vnoise2(dx * 0.8, (h - t * 8.0) * 0.3, 77 + int(seed));
@@ -500,10 +503,12 @@ float jetAt(float x, float y, out int m) {
     float h = y - C.y;
     if (h < -1.0 || h > H) continue;
     float hp = max(h, 0.0);
-    float seed = u_volc2[k].w;
-    float dx = x - C.x - sin(hp * 0.11 - t * 0.7 + seed) * 0.12 * hp;
     float s6 = pow(sc, 0.6);
     float w = (1.6 + 0.42 * min(hp, ${f(PLUME_W)})) * s6;
+    // 同上：先用左右擺的上限（0.12 × hp）篩，結果一樣
+    if (abs(x - C.x) > w + 0.12 * hp) continue;
+    float seed = u_volc2[k].w;
+    float dx = x - C.x - sin(hp * 0.11 - t * 0.7 + seed) * 0.12 * hp;
     if (abs(dx) > w) continue;
     float core = 1.0 - abs(dx) / w;
     // 一團一團往上翻滾的煙（env.ts 的 jetAt）

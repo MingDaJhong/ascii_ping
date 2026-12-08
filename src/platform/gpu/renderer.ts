@@ -45,6 +45,12 @@ const AT_BLIP = 0
 const AT_FISH = Blips.MAX
 const AT_BUBBLE = Blips.MAX + FISH_MAX
 const MAX_PAL = 40
+/**
+ * 地形塊一次傳給 GPU 幾列（一段；一塊 ROWS = 1280 列，剛好十段）。一整塊是 2.6 MB 的浮點數貼圖，
+ * 手機上一次傳完那一格會卡幾十毫秒（船開得快的時候一兩秒就有一塊新的進畫面，一直一頓一頓的）。
+ * 改成畫面兩邊的下一塊每一格先傳一段，進畫面的時候已經在 GPU 上了
+ */
+const BAND = 128
 
 /** 一組 shader：uniform 的位置先查好 */
 class Prog {
@@ -151,8 +157,11 @@ export class GpuRenderer {
   private nextUnit = 8
   // 地形塊：第幾格放的是哪一塊
   private slotChunk: (Chunk | null)[] = new Array<Chunk | null>(NSLOT).fill(null)
+  /** 那一格的地形塊已經傳了幾列（ROWS = 傳完了） */
+  private slotRows = new Int32Array(NSLOT)
   private slotOf = new Int32Array(NSLOT)
-  private terrBuf = new Float32Array(STRIDE * ROWS * 4)
+  /** 一段剛好這麼大：給 WebGL 的陣列比要傳的大的話，有的瀏覽器會整個陣列都送去 GPU 那邊 */
+  private terrBuf = new Float32Array(STRIDE * BAND * 4)
   // ping：還在傳的 + 傳完、回波還看得到的（world.pastPings），舊的在前面
   private pings: Ping[] = []
   private hitsBuf = new Float32Array(BINS * NP)
@@ -238,6 +247,7 @@ export class GpuRenderer {
     this.depthW = this.depthH = 0
     this.nextUnit = 8
     this.slotChunk.fill(null)
+    this.slotRows.fill(0)
     this.pings.length = 0
     this.style = null
     this.tabVer = -1
@@ -416,7 +426,10 @@ export class GpuRenderer {
   }
 
   // ── 不常變的資料 ────────────────────────────────────────────────
-  /** 畫面附近的地形塊：還沒算的現在算（跟 CPU 版查距離時一樣），新的才上傳 */
+  /**
+   * 畫面附近的地形塊：還沒算的現在算（跟 CPU 版查距離時一樣），還沒傳完的現在傳完。
+   * 畫面左右兩邊的下一塊（已經算好的才傳，不會為了這個當場算地形）每一格先傳一段（BAND 列），潛水艇往哪邊開先傳哪邊
+   */
   private syncTerrain(w: World, x0: number, x1: number, kBase: number): void {
     const { terrain } = w
     this.slotOf.fill(-1)
@@ -425,22 +438,45 @@ export class GpuRenderer {
     for (let k = k0; k <= k1; k++) {
       const kr = k - kBase
       if (kr < 0 || kr >= NSLOT) continue
+      // 背景執行緒還在算這一塊：這一格先當成海水（畫面邊上晚一點出來），不在這裡當場整塊算（手機上一卡就是零點幾秒）
+      if (terrain.farm && !terrain.has(k)) continue
       const slot = ((k % NSLOT) + NSLOT) % NSLOT
-      const ch = terrain.chunk(k)
-      if (this.slotChunk[slot] !== ch) {
-        const buf = this.terrBuf
-        const { sdf, nx, ny, mat } = ch
-        for (let o = 0, n = STRIDE * ROWS; o < n; o++) {
-          buf[4 * o] = sdf[o]
-          buf[4 * o + 1] = nx[o]
-          buf[4 * o + 2] = ny[o]
-          buf[4 * o + 3] = mat[o] // 岩石的種類（TMAT：冰 = 1、礦石 = 2）
-        }
-        this.upload('terr', slot * STRIDE, 0, STRIDE, ROWS, buf)
-        this.slotChunk[slot] = ch
-      }
+      this.feed(slot, terrain.chunk(k), ROWS)
       this.slotOf[kr] = slot
     }
+    // 兩邊各多一塊也要放得下（不會蓋掉畫面上的）才先傳
+    if (k1 - k0 + 3 > NSLOT) return
+    const right = w.sub.vx >= 0
+    for (let s = 0; s < 2; s++) {
+      const k = (s === 0) === right ? k1 + 1 : k0 - 1
+      if (terrain.has(k) && this.feed(((k % NSLOT) + NSLOT) % NSLOT, terrain.chunk(k), BAND) > 0) return
+    }
+  }
+
+  /** 第 slot 格放地形塊 ch：還沒傳的列最多再傳 max 列（一段一段，從上一次傳到的地方接著傳），回傳這次傳了幾列 */
+  private feed(slot: number, ch: Chunk, max: number): number {
+    if (this.slotChunk[slot] !== ch) {
+      this.slotChunk[slot] = ch
+      this.slotRows[slot] = 0
+    }
+    const buf = this.terrBuf
+    const { sdf, nx, ny, mat } = ch
+    let sent = 0
+    while (sent < max && this.slotRows[slot] < ROWS) {
+      const r0 = this.slotRows[slot]
+      // ROWS 不是 BAND 的倍數的話（改了地形的高度）最後一段短一點
+      const n = Math.min(BAND, ROWS - r0)
+      for (let o = r0 * STRIDE, e = (r0 + n) * STRIDE, i = 0; o < e; o++, i += 4) {
+        buf[i] = sdf[o]
+        buf[i + 1] = nx[o]
+        buf[i + 2] = ny[o]
+        buf[i + 3] = mat[o] // 岩石的種類（TMAT：冰 = 1、礦石 = 2）
+      }
+      this.upload('terr', slot * STRIDE, r0, STRIDE, n, buf)
+      this.slotRows[slot] = r0 + n
+      sent += n
+    }
+    return sent
   }
 
   /** 回波看得到的 ping（傳完的 + 還在傳的，最新的 NP 個）；變了才重傳聲影 */

@@ -292,6 +292,22 @@ describe('世界：地形', () => {
     expect(most).toBeLessThanOrEqual(26)
   })
 
+  it('有背景執行緒在算地形的時候，開得快就往前多要幾塊（背景執行緒有更多時間算，開到的時候已經好了）', () => {
+    const asked = (vx: number): { max: number; x: number } => {
+      const w = new World(1, 0)
+      const sent: number[] = []
+      w.terrain.farm = { room: () => 99, send: (k) => void sent.push(k) }
+      w.sub.vx = vx
+      w.step(1 / 60)
+      return { max: Math.max(...sent), x: w.sub.x }
+    }
+    const slow = asked(0)
+    const fast = asked(20)
+    // 停著：只要到聲納範圍前面 60 公尺；一秒 20 公尺：再往前多 100 公尺左右
+    expect(slow.max).toBeLessThanOrEqual(Math.floor((slow.x + RANGE + 61) / CHUNK_M))
+    expect(fast.max).toBeGreaterThanOrEqual(Math.floor((fast.x + RANGE + 60 + 90) / CHUNK_M))
+  })
+
   it('丟掉的地形再回去看，算出來跟原本的一樣', () => {
     const w = new World(2, 0)
     w.autoPing = false

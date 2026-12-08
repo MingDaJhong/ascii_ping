@@ -106,4 +106,25 @@ describe('地形', () => {
     expect(Math.abs(t.sdf(50, p + up))).toBeLessThan(0.3)
     expect(t.march(50, p, 0, 1, 2)).toBe(Infinity)
   })
+
+  it('march：有背景執行緒在算的時候，還沒算好的塊當成海水（不在主執行緒當場整塊算）；算好的地方跟平常一樣', () => {
+    const t = new Terrain(1)
+    t.prefetch(0, 31, Infinity) // 只有第 0 塊
+    t.farm = { room: () => 0, send: () => {} }
+    const y = t.pathY(20)
+    const n = t.syncBuilds
+    // 往右走 155 公尺（聲納的光線）：經過的塊都還沒算。沒有背景執行緒的話會一路當場算到第 1 塊以後
+    t.march(20, y, 1, 0, 155)
+    expect(t.syncBuilds).toBe(n)
+    expect(t.has(1)).toBe(false)
+    const own = new Terrain(1)
+    own.march(20, y, 1, 0, 155)
+    expect(own.has(1)).toBe(true)
+    // 都在第 0 塊裡的光線：跟沒有背景執行緒的一樣
+    const ref = new Terrain(1)
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2
+      expect(t.march(16, y, Math.cos(a), Math.sin(a), 11)).toBe(ref.march(16, y, Math.cos(a), Math.sin(a), 11))
+    }
+  })
 })
