@@ -56,7 +56,7 @@ const s2 = performance.now()
 
 if (process.env.SHOW === 'mat' || process.env.SHOW === 'obj') {
   const names = Object.keys(MAT)
-  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObdjo$'
+  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObdjo$c'
   const lines: string[] = []
   for (let j = 0; j < H; j++) {
     let line = ''

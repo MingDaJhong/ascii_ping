@@ -13,7 +13,8 @@
  *      疊在所有東西上面（聲納看到的東西霧擋不太住）
  *   8. 每一格：平均亮度、材質、要不要細分挑字（field.ts 的 resolve）
  *
- * 關卡另外在 2 畫冰（岩石的種類是冰）、火山口的熔岩和被照紅的岩壁，3 之後畫熱水柱、火山的噴發柱、信標，4 畫熔岩碎塊
+ * 關卡另外在 2 畫冰（岩石的種類是冰）、火山口的熔岩和被照紅的岩壁，3 之後畫熱水柱、火山的噴發柱、信標、海中斷崖的邊界（聲納掃到的回波），
+ * 4 畫熔岩碎塊
  *
  * 畫面看到多大：寬 × 高大約 VIEW_AREA 平方公尺（照畫面比例分），所以直的手機、寬的螢幕看到的潛水艇差不多大。
  * 密度調高時看到的範圍不變，取樣點變小：同一個世界畫得更細
@@ -27,11 +28,12 @@ import { GOAL_R } from './level/plan'
 import { type Field, makeField, OBJ, resolve, SX, SY } from './field'
 import { clamp, hashInt, smoothstep, vnoise2 } from './noise'
 import { eachSnow, SNOW_LAYERS } from './ocean'
-import { blipDecay, echoDecayFast, ORE_FADE, RANGE, RING_TAIL, ringAmp, ringProfile, SPEED, type Ping } from './sonar'
+import { ATTEN, blipDecay, echoDecayFast, ORE_FADE, RANGE, RING_TAIL, ringAmp, ringProfile, SPEED, type Ping } from './sonar'
 import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, TMAT, Y0 } from './terrain'
 import {
-  ACOUSTIC, beaconAt, snagAt, SNAG_DOWN, SNAG_PAD, BOMBS, bombAt, type Bomb, BURST, DOUBLE, EMBERS, emberAt, envCell, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
+  ACOUSTIC, beaconAt, snagAt, SNAG_DOWN, SNAG_PAD, BOMBS, bombAt, type Bomb, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE,
+  cliffDash, cliffXL, cliffXR, cliffYB, cliffYT, DOUBLE, EMBERS, emberAt, envCell, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
   ventHalfW, ventSway, type Ember, type EnvCell, type FloeHit, type Lava, type Spot,
 } from './level/env'
 import { BODY_MID } from './level/plan'
@@ -202,6 +204,9 @@ export class Renderer {
   private beam = new Float32Array(1)
   private beamRock = new Float32Array(1)
   private haze = new Float32Array(1)
+  /** 海中斷崖：每一欄的下緣、上緣（畫面變寬才重配） */
+  private cliffB = new Float64Array(1)
+  private cliffT = new Float64Array(1)
   private readonly aim = makeAim()
   /** 燈頭在哪裡（岩石哪一面朝著燈要用） */
   private lampX = 0
@@ -277,6 +282,7 @@ export class Renderer {
     lap(1)
     for (const p of w.pings) this.ring(w, p)
     if (E.on) this.hazards()
+    if (E.nCliff > 0) this.cliffs(w)
     lap(2)
     const snowK = 0.8 + 0.3 * densK
     this.snow(w, 0, snowK)
@@ -569,6 +575,77 @@ export class Renderer {
         }
       }
     }
+  }
+
+  // ── 3. 海中斷崖的邊界：聲納掃過去的時候散射一點回波 ─────────────────
+  /**
+   * 一團輕的水（env.ts 的 cliffS）的邊界在 bw 公尺以內的海水，照最近幾個 ping 掃過那裡多久（blipDecay：先亮一下，兩三秒褪掉）亮一點，
+   * 在聲影裡（被岩石擋住）的不算。邊界的位置一列（斷崖面）、一欄（下緣、上緣）算一次。GPU 版在 glsl.ts 的 cliffEcho
+   */
+  private cliffs(w: World): void {
+    const E = this.env
+    const f = this.field
+    const { SW, sv, sm, so } = f
+    const SH = f.H * SY
+    const mps = this.mps
+    const t = w.t
+    const bw = Math.max(CLIFF_BAND, 0.7 * mps)
+    const pad = CLIFF_FRONT + CLIFF_WAVE + bw
+    if (this.cliffB.length < SW) {
+      this.cliffB = new Float64Array(SW)
+      this.cliffT = new Float64Array(SW)
+    }
+    const { cliffB, cliffT } = this
+    for (let ic = 0; ic < E.nCliff; ic++) {
+      const c = E.cliffs[ic]
+      const i0 = Math.max(0, Math.floor((c.x0 - pad - this.x0) / mps))
+      const i1 = Math.min(SW - 1, Math.ceil((c.x1 + pad - this.x0) / mps))
+      const j0 = Math.max(0, Math.floor((this.y0 - c.yt - pad) / mps))
+      const j1 = Math.min(SH - 1, Math.ceil((this.y0 - c.yb + pad) / mps))
+      if (i0 > i1 || j0 > j1) continue
+      for (let i = i0; i <= i1; i++) {
+        const u = this.x0 + (i + 0.5) * mps - c.x0
+        cliffB[i] = cliffYB(c.yb, c.ph, u, t)
+        cliffT[i] = cliffYT(c.yt, c.ph, u, t)
+      }
+      for (let j = j0; j <= j1; j++) {
+        const y = this.y0 - (j + 0.5) * mps
+        const xl = cliffXL(c.x0, c.ph, y - c.yb, t)
+        const xr = cliffXR(c.x1, c.ph, y - c.yb, t)
+        for (let i = i0; i <= i1; i++) {
+          const k = j * SW + i
+          if (so[k] !== OBJ.WATER) continue
+          const x = this.x0 + (i + 0.5) * mps
+          const d = Math.abs(Math.min(x - xl, xr - x, y - cliffB[i], cliffT[i] - y))
+          if (d >= bw) continue
+          const a = this.cliffPing(w.pings, x, y, t, this.cliffPing(w.pastPings, x, y, t, 0))
+          if (a <= 0) continue
+          const cv = CLIFF_ECHO * (1 - d / bw) * cliffDash(c.ph, x - c.x0, y) * a
+          if (cv < 0.004) continue
+          const before = sv[k]
+          sv[k] = before + cv
+          if (cv > 0.05 && cv > before * 0.6) sm[k] = MAT.CLIFF
+        }
+      }
+    }
+  }
+
+  /** 這幾個 ping 掃過 (x, y) 以後最亮的回波還剩多少（best 起算；聲影裡的不算） */
+  private cliffPing(pings: readonly Ping[], x: number, y: number, t: number, best: number): number {
+    for (let n = 0; n < pings.length; n++) {
+      const p = pings[n]
+      const dx = x - p.ox
+      const dy = y - p.oy
+      const r2 = dx * dx + dy * dy
+      if (r2 > RANGE * RANGE) continue
+      const r = Math.sqrt(r2)
+      const age = t - p.t0 - r / SPEED
+      if (age < 0 || age > CLIFF_KEEP) continue
+      const a = blipDecay(age) * Math.exp(-r / ATTEN)
+      if (a <= best || p.shade(dx, dy, r) < 0.5) continue
+      best = a
+    }
+    return best
   }
 
   // ── 4. 海雪 ─────────────────────────────────────────────────────

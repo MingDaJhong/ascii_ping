@@ -53,6 +53,7 @@ import { getGpu, prepareGpu } from '../platform/gpu/renderer'
 import { glyphCovers } from '../platform/hifi-atlas'
 import { canFullscreen, isFullscreen, isHandheld, isStandalone, onFullscreen, toggleFullscreen } from '../platform/immersive'
 import { bindTap, inputMode, onInputMode } from '../platform/input'
+import { reloadFresh } from '../platform/update'
 import { cycleLook, display, toggleCrt, toggleGlow } from '../platform/settings'
 import { farmInfo, farmTerrain } from '../platform/terrain-farm'
 import { getWebGL } from '../platform/webgl'
@@ -61,6 +62,7 @@ import { KeyPrompt } from './keys'
 import { GesturePrompt } from './gesture-prompt'
 import { browserOf, HomeGuide } from './home-guide'
 import { FlowMark } from './flow-mark'
+import { SinkMark } from './sink-mark'
 import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
@@ -108,6 +110,16 @@ for (let k = 0; k <= LOAD_N; k++) LOAD_BAR.push(`[${'█'.repeat(k)}${'·'.repea
 const LOAD_W_FIRST = [0.08, 0.37, 0.05, 0.5]
 const LOAD_W_AGAIN = [0, 0, 0, 1]
 const LOAD_WHAT = ['量字型', '準備 GPU', '準備字', '算地形']
+/**
+ * 馬達表：中間是停，往右是往前（最右邊是全速）、往左是倒車，一邊 MOTOR_N 格。先排好每一種（MOTOR[k + MOTOR_N]，k = -N～N）
+ */
+const MOTOR_N = 5
+const MOTOR: string[] = []
+for (let k = -MOTOR_N; k <= MOTOR_N; k++) {
+  const r = Math.max(0, -k)
+  const f = Math.max(0, k)
+  MOTOR.push('·'.repeat(MOTOR_N - r) + '█'.repeat(r) + '│' + '█'.repeat(f) + '·'.repeat(MOTOR_N - f))
+}
 /** 量表：████····（船殼、船溫） */
 const meter = (p: number, n = DENT_N): string => {
   const k = Math.max(0, Math.min(n, Math.round(p * n)))
@@ -195,6 +207,8 @@ export class SonarScene {
   private tempRow!: HTMLElement
   private hull = h('span', { class: 'v' })
   private hullRow!: HTMLElement
+  /** 馬達（推進器現在出多少力，倒車在左、往前在右；不是航速：有海流的時候船速跟馬達不一樣，海流看船下面的圖標） */
+  private motor = h('span', { class: 'v' })
   private hint = h('div', { class: 'hint' })
   // 上面中間的信標（關卡）：方向、還有多遠，底下一條進度
   private goalArrow = h('span', { class: 'arrow' })
@@ -222,6 +236,8 @@ export class SonarScene {
   private soundBtn = h('button', { class: 'mbtn' })
   /** 密度（格子多密；鍵盤 D）：按了選單不關，後面的畫面馬上換，看得到差多少 */
   private densBtn = h('button', { class: 'mbtn' })
+  /** 重新整理（拿最新版本；加到主畫面的網頁 App 沒有瀏覽器的重新整理鈕） */
+  private reloadBtn = h('button', { class: 'mbtn' }, '重新整理')
   private fullBtn = h('button', { class: 'mbtn' })
   /** 加到主畫面的說明（手機、平板，還不是從主畫面打開的才有）：按了選單的框裡換成步驟（home-guide.ts） */
   private homeBtn = h('button', { class: 'mbtn' }, '加到主畫面（全螢幕）')
@@ -248,6 +264,7 @@ export class SonarScene {
   private portrait = matchMedia('(orientation: portrait)')
   private marks = new FaultMarks()
   private flow = new FlowMark()
+  private sink = new SinkMark()
   /** 分段載入（startLoading()）：做到哪一段（0 字型、1 GPU、2 字的表、3 地形）、那一段做了幾成；null = 好了 */
   private loading: { first: boolean; stage: number; frac: number } | null = null
   private loadTitle = h('div', { class: 'ltitle' })
@@ -323,21 +340,23 @@ export class SonarScene {
 
     // 上面一排：左上選單鈕 + 船況、中間信標、右上小地圖。疊在觸控層上面（按鈕要按得到），按鈕以外的地方手指穿過去（搖桿、手勢照常）
     const row = (label: string, v: HTMLElement): HTMLElement => h('div', { class: 'gauge' }, h('span', { class: 'k' }, label), v)
+    const motorRow = row('馬達', this.motor)
+    motorRow.classList.add('motor')
     this.goalEl = h('div', { class: 'beacon' },
       h('div', { class: 'gl' }, this.goalArrow, h('span', { class: 'gk' }, '信標'), this.goalLeft),
       h('div', { class: 'gbar' }, this.goalFill))
     this.mapBtn = h('div', { class: 'minimap', role: 'button', 'aria-label': '打開海圖', title: '海圖（Tab）' }, this.scope.el, this.mapCap)
     const top = h('div', { class: 'topbar' },
       h('div', { class: 'tl' }, this.menuBtn,
-        h('div', { class: 'vitals' }, row('深度', this.depth), (this.helmRow = row('駕駛', this.helm)),
+        h('div', { class: 'vitals' }, row('深度', this.depth), motorRow, (this.helmRow = row('駕駛', this.helm)),
           (this.hullRow = row('船殼', this.hull)), (this.tempRow = row('船溫', this.temp)))),
       this.goalEl, this.mapBtn)
     const hud = h('div', { class: 'hud' },
-      this.flow.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
+      this.flow.el, this.sink.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
-      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.densBtn, this.fullBtn, this.homeBtn),
+      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.densBtn, this.fullBtn, this.reloadBtn, this.homeBtn),
       this.menuKeys, this.guide.el)
     this.menuEl = h('div', { class: 'menu-ov empty', role: 'dialog', 'aria-label': '選單' }, this.mbox)
     this.chartView = new ChartView(this.chart, () => this.toggleChart(false))
@@ -383,6 +402,7 @@ export class SonarScene {
     })
     bindTap(this.soundBtn, () => this.toggleSound())
     bindTap(this.densBtn, () => this.cycleDensity())
+    bindTap(this.reloadBtn, () => void reloadFresh())
     // 全螢幕要在瀏覽器認的「使用者操作」裡叫（click 可以）；iPhone 的 Safari 不行，按鈕藏起來
     bindTap(this.fullBtn, () => toggleFullscreen())
     // 從主畫面打開的（Android 照 manifest 已經全螢幕）也不用這顆
@@ -924,6 +944,7 @@ export class SonarScene {
     this.marks.update(w, this.stage.box)
     // 海流的圖標（船的正下方，往水流的方向跑的箭頭）
     this.flow.update(w, this.stage.box)
+    this.sink.update(w, this.stage.box)
     // 鍵盤：要按的鍵、規則（keys.ts）；觸控：要做的手勢、在哪裡做（gesture-prompt.ts）。另一種的 CSS 藏起來
     if (inputMode() === 'keyboard') this.keys.update(w, this.stage.box, false)
     else this.gest.update(w, this.stage.box, this.touch.repair)
@@ -938,6 +959,9 @@ export class SonarScene {
     const s = w.sub
     // 整數就好（小數點一直跳，眼睛會被拉過去）；航速、聲納的倒數、第幾個 ping、波前到多遠都拿掉了：畫面上看得到
     setText(this.depth, `${(DEPTH0 - s.y).toFixed(0)} m`)
+    // 馬達：油門（照船頭的方向，往前是正的）× 推力剩幾成（故障、結冰、進水、斷電會變小：按到底也到不了最右邊）
+    const mk = Math.round(s.throttle * s.face * w.thrustK * MOTOR_N)
+    setText(this.motor, MOTOR[Math.max(-MOTOR_N, Math.min(MOTOR_N, mk)) + MOTOR_N])
     // 自由探索放著不管會自動駕駛：那時候多一行，告訴你船不是自己亂跑
     this.helmRow.classList.toggle('hidden', !!w.level || !w.autopilot)
     // 船殼溫度：過熱（一半以上）變紅、停機的時候閃

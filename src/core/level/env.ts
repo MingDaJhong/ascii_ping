@@ -11,7 +11,7 @@
  *   霧的區域（濁流的前緣在哪裡）、浮冰飄到哪裡、一團團的泥沙。CPU、GPU 用同一份（GPU 版當成 uniform 傳上去）
  * - 每個取樣點、每一格的公式（下面的 jetAt、lavaAt、envCell、floeAt…），GLSL 照抄
  *
- * 對潛水艇的影響（hazardAt）在 world.ts 每一步算：熱泉、噴發柱往上推（冷泉往下）、亂流左右甩、噴發的衝擊波一圈往外推、
+ * 對潛水艇的影響（hazardAt）在 world.ts 每一步算：熱泉、噴發柱往上推（冷泉只往下帶一點點，主要是冷）、亂流左右甩、噴發的衝擊波一圈往外推、
  * 火山灰和濁流裡推不動（阻力）、海流帶著走、冷的地方螺旋槳結冰、熱的地方化冰。
  * 火山另外會讓船殼變熱（burn）：噴發柱、火山彈、熔岩流、火山口、熱的火山灰；熱到 100% 過熱停機（world.ts）。
  * 熱泉也會熱，但加起來最多 VENT_BURN（溫度停在一半以下，永遠不會停機）：火山的危險等級比地熱高很多。
@@ -22,7 +22,7 @@
 import { MAT } from '../grid'
 import { fbm1, hash2, vnoise1, vnoise2, VNoise } from '../noise'
 import { blink } from '../sub'
-import { BODY_MID, CHATTER, FLOE_PAR, GEYSER, GOAL_R, type LevelPlan, PULSE, type Snag, SUPER, type Vent, type Volcano, type Zone } from './plan'
+import { BODY_MID, CHATTER, type Cliff, FLOE_PAR, GEYSER, GOAL_R, type LevelPlan, PULSE, type Snag, SUPER, type Vent, type Volcano, type Zone } from './plan'
 
 const mod = (a: number, b: number): number => ((a % b) + b) % b
 const ramp = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x)
@@ -172,10 +172,55 @@ export const BURN_ASH = 0.2
  */
 export const PUSH_MAX = 32
 export const PLUME_MAX = 60
+/**
+ * 冷泉的鹵水推潛水艇的力是熱泉的幾成，而且不推斜（沒有力矩）。真的鹵水不是噴出來的：海水結冰擠出來的濃鹽水又冷又重，
+ * 靠比較重慢慢往下沉（像糖漿往下滴），沒有熱泉那種壓力、熱浮力往上衝的力道；比海水重的話泡在裡面的那一頭反而被抬一點，
+ * 一條細細的鹵水流兩個加起來幾乎沒有，只留一點點往下帶的感覺。鹵水真正的危險是冷：螺旋槳結冰、船殼冰封（o.cold）
+ */
+export const BRINE_PUSH = 0.1
 /** 熱泉最多把潛水艇往上推到多快（公尺／秒，噴得越高越快；再快就不推了） */
 export const ventVmax = (h: number): number => 6 + 0.15 * h
 /** 熱泉加起來最多熱多少（每秒）：散熱 0.35 × 溫度，所以溫度最多 0.4，不會停機 */
 export const VENT_BURN = 0.14
+/**
+ * 海中斷崖（plan.ts 的 Cliff）：船身整個在輕的水裡的時候往下掉多快（公尺／秒²，乘在 Cliff.k 上）。
+ * 升降 LIFT 14：一直按著 ↑ 撐得住（還能慢慢往上，4 m/s 左右）；放開的話沒有反推（world.ts 的 brakeY），
+ * 一下子掉到 7 m/s 左右，一兩秒就撞到下面的岩壁（超過 DENT_V，船殼受損）。
+ * 船身有幾成進去就掉幾成（CLIFF_FILL：一半多一點進去就整個掉）：開過斷崖面的那一兩秒突然往下沉
+ */
+export const CLIFF_ACC = 9
+const CLIFF_FILL = 1.5
+/** 邊界多寬（公尺）：浮力在這一段裡變（很窄：斷崖） */
+export const CLIFF_EDGE = 1
+/** 斷崖面左右彎多少、下緣（內波）上下起伏多少（公尺） */
+export const CLIFF_FRONT = 1.5
+export const CLIFF_WAVE = 2.2
+/**
+ * 聲納掃過邊界的回波（只有聲納看得到，探照燈照不出來：水就是水）：多亮、多粗（公尺；最少照取樣點大小）、
+ * 幾秒以後不畫（blipDecay：先亮一下，兩三秒褪掉）
+ */
+export const CLIFF_ECHO = 0.6
+export const CLIFF_BAND = 0.55
+export const CLIFF_KEEP = 6
+
+/**
+ * 點 (x, y) 在斷崖（x0～x1、下緣 yb、上緣 yt、相位 ph）裡面多深（公尺；正的在輕的水裡，0 在邊界上，負的在外面）：
+ * 左右兩個斷崖面照高度彎一點、慢慢晃；下緣、上緣是往前跑的內波。GPU 版（platform/gpu/glsl.ts 的 cliffS）同一個公式
+ */
+export function cliffS(x0: number, x1: number, yb: number, yt: number, ph: number, x: number, y: number, t: number): number {
+  const v = y - yb
+  const u = x - x0
+  return Math.min(x - cliffXL(x0, ph, v, t), cliffXR(x1, ph, v, t) - x, y - cliffYB(yb, ph, u, t), cliffYT(yt, ph, u, t) - y)
+}
+/** 斷崖的左、右面在高度 v（離下緣幾公尺）的地方在哪裡；下緣、上緣在 u（離左邊幾公尺）的地方多高（cliffS 拆開：畫面一列、一欄算一次） */
+export const cliffXL = (x0: number, ph: number, v: number, t: number): number => x0 + CLIFF_FRONT * Math.sin(v * 0.19 + ph + 0.35 * t)
+export const cliffXR = (x1: number, ph: number, v: number, t: number): number => x1 + CLIFF_FRONT * Math.sin(v * 0.23 + 1.7 * ph - 0.3 * t)
+export const cliffYB = (yb: number, ph: number, u: number, t: number): number =>
+  yb + CLIFF_WAVE * (0.65 * Math.sin(u * 0.13 - 0.9 * t + ph) + 0.35 * Math.sin(u * 0.31 + 1.4 * t + 2.3 * ph))
+export const cliffYT = (yt: number, ph: number, u: number, t: number): number => yt + CLIFF_WAVE * Math.sin(u * 0.11 + 0.6 * t + 0.7 * ph)
+/** 邊界的回波一段一段的（斜的條紋：橫的、直的邊都斷成虛線）：u 離左邊幾公尺 */
+export const cliffDash = (ph: number, u: number, y: number): number => 0.4 + 0.3 * (1 + Math.sin((u + y) * 1.3 + ph))
+
 /** 脫氣的氣泡柱：水變輕，往下掉多快（公尺／秒²，乘在 degas 上；升降 LIFT 8.6，按著 ↑ 還是上得去） */
 export const DEGAS_ACC = 5
 /** 火山的時間軸（volcU）最多快慢多少 */
@@ -543,8 +588,8 @@ export interface Haz {
   /** 火山打到多猛（噴發柱正面、衝擊波、火山彈；0 = 沒有）：World 照這個決定會不會故障（翻覆、當機、舵卡死） */
   hit: number
   /**
-   * 熱泉、冷泉、噴發柱推在船身的哪一頭（力矩，公尺／秒² × 離中間多遠的比例；正的 = 右邊那一頭被往上推）：
-   * 只噴到船頭（或船尾）的時候那一頭翹起來（World 的傾斜）；整艘一起被推的話左右抵消，不會斜
+   * 熱泉、噴發柱推在船身的哪一頭（力矩，公尺／秒² × 離中間多遠的比例；正的 = 右邊那一頭被往上推）：
+   * 只噴到船頭（或船尾）的時候那一頭翹起來（World 的傾斜）；整艘一起被推的話左右抵消，不會斜。冷泉不推斜（見 BRINE_PUSH）
    */
   tq: number
   ax: number
@@ -559,9 +604,11 @@ export interface Haz {
   burn: number
   sink: number
   bomb: number
+  /** 船身有幾成在海中斷崖（輕的水）裡（0～1）：畫面上船下面的 ▼▼（ui/sink-mark.ts） */
+  cliff: number
 }
 
-export const newHaz = (): Haz => ({ hit: 0, tq: 0, ax: 0, ay: 0, ux: 0, uy: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0 })
+export const newHaz = (): Haz => ({ hit: 0, tq: 0, ax: 0, ay: 0, ux: 0, uy: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0, cliff: 0 })
 
 const vTmp = newVentNow()
 const cTmp = newVolcNow()
@@ -587,7 +634,19 @@ const turbN = (t: number, seed: number): number => vnoise1(t * 3.1, seed)
  * 但不會快到穿牆。衝擊波很短（零點幾秒），一下把潛水艇推開幾公尺
  */
 export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy: number, t: number, o: Haz, volcOnly = false): Haz {
-  o.ax = o.ay = o.ux = o.uy = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = o.tq = 0
+  o.ax = o.ay = o.ux = o.uy = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = o.tq = o.cliff = 0
+  // 海中斷崖：船身有幾成在輕的水裡就往下掉幾成（每個點照 cliffS，邊界 CLIFF_EDGE 公尺）
+  if (!volcOnly) {
+    for (let ic = 0; ic < plan.cliffs.length; ic++) {
+      const c = plan.cliffs[ic]
+      if (x < c.x0 - 25 || x > c.x1 + 25 || y < c.yb - 20 || y > c.yt + 20) continue
+      let k = 0
+      for (let ip = 0; ip < NPT; ip++) k += sst(-CLIFF_EDGE, CLIFF_EDGE, cliffS(c.x0, c.x1, c.yb, c.yt, c.ph, x + PU[ip], y + PW[ip], t))
+      k = Math.min(1, (CLIFF_FILL * k) / NPT)
+      o.sink += CLIFF_ACC * c.k * k
+      o.cliff = Math.max(o.cliff, k)
+    }
+  }
   let vb = 0
   let vtq = 0
   let vay = 0
@@ -623,9 +682,11 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
     }
     k = Math.min(1, k)
     if (k <= 0) continue
-    const push = v.power * s.a * k
+    // 冷泉：只往下帶一點點、不推斜（BRINE_PUSH）
+    const hot = v.dir > 0
+    const push = v.power * s.a * k * (hot ? 1 : BRINE_PUSH)
     const vmax = ventVmax(v.h)
-    vtq += v.dir * v.power * s.a * kt
+    if (hot) vtq += v.power * s.a * kt
     vay += v.dir * push * Math.max(0, 1 - (vy * v.dir) / vmax)
     vax += push * 0.6 * turbN(t, v.seed)
     o.turb = Math.max(o.turb, Math.min(1, s.a * k))
@@ -853,6 +914,8 @@ export const NVOLC = 8
 export const NZONE = 6
 export const NFLOE = 6
 export const NVEIL = 4
+/** 畫面附近最多畫幾個海中斷崖（一關最多 2 個） */
+export const NCLIFF = 2
 /** 畫面附近最多畫幾團漂流網、纏絲水母（GPU 版的 uniform 陣列大小） */
 export const NSNAG = 12
 /** 霧、光束、泥沙紋路的雜訊多密（每公尺） */
@@ -925,6 +988,9 @@ export class EnvFrame {
   readonly floes: FloeNow[] = Array.from({ length: NFLOE }, () => ({ x: 0, y: 0, hx: 0, hy: 0, seed: 0, kind: 0, fa: 1 }))
   nVeil = 0
   readonly veils: VeilNow[] = Array.from({ length: NVEIL }, () => ({ x: 0, y: 0, rx: 1, ry: 1, d: 0 }))
+  /** 畫面附近的海中斷崖（形狀跟 plan 一樣，照 cliffS 畫邊界的回波） */
+  nCliff = 0
+  readonly cliffs: Cliff[] = Array.from({ length: NCLIFF }, () => ({ x0: 0, x1: 0, yb: 0, yt: 0, k: 0, ph: 0 }))
   /** 畫面附近的漂流網、纏絲水母（現在漂到哪裡） */
   nSnag = 0
   readonly snags: SnagNow[] = Array.from({ length: NSNAG }, () => ({ x: 0, y: 0, r: 1, kind: 0, seed: 0 }))
@@ -1009,7 +1075,7 @@ export function frameEnv(
   E.ex = ex
   E.ey = ey
   E.flow = 0
-  E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nSnag = 0
+  E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nSnag = E.nCliff = 0
   E.on = plan !== null
   E.beacon = false
   E.swY.fill(NaN)
@@ -1090,6 +1156,18 @@ export function frameEnv(
     o.rx = v.rx
     o.ry = v.ry
     o.d = v.d
+  }
+  const cm = CLIFF_FRONT + CLIFF_WAVE + 2
+  for (let ic = 0; ic < plan.cliffs.length; ic++) {
+    const c = plan.cliffs[ic]
+    if (E.nCliff >= NCLIFF || c.x1 + cm < x0 || c.x0 - cm > x1 || c.yb - cm > yt || c.yt + cm < yb) continue
+    const o = E.cliffs[E.nCliff++]
+    o.x0 = c.x0
+    o.x1 = c.x1
+    o.yb = c.yb
+    o.yt = c.yt
+    o.k = c.k
+    o.ph = c.ph
   }
   for (let jn = 0; jn < plan.snags.length; jn++) {
     const n = plan.snags[jn]
@@ -1280,9 +1358,12 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   return o
 }
 
-/** 是不是聲納看到的東西（霧、浮冰擋不太住：聲波穿得過去，畫面上是聲納的顯示） */
+/**
+ * 是不是聲納看到的東西（霧、浮冰擋不太住：聲波穿得過去，畫面上是聲納的顯示）。
+ * 海中斷崖的邊界（CLIFF）也是：只有聲納看得到，濁水裡照樣看得到那條線（濁水跟斷崖常常在一起）
+ */
 export function acoustic(m: number): boolean {
-  return m === MAT.RING || m === MAT.WAKE || m === MAT.ECHO || m === MAT.ECHO_HOT || m === MAT.BLIP || m === MAT.BEACON
+  return m === MAT.RING || m === MAT.WAKE || m === MAT.ECHO || m === MAT.ECHO_HOT || m === MAT.BLIP || m === MAT.BEACON || m === MAT.CLIFF
 }
 
 /** acoustic 查表（每個取樣點都要問，查表比較快）：1 = 聲納看到的 */

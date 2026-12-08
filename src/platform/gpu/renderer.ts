@@ -20,9 +20,10 @@
  * 精緻模式改用 CPU 版（core/render.ts + core/hifi.ts）算好再上傳。原本的畫質一律是 CPU 版
  */
 import { SX, SY } from '../../core/field'
+import { MAT_COUNT } from '../../core/grid'
 import { GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
 import { aimBeam, BEAM_RAYS, envOf, makeAim, viewOf, type View } from '../../core/render'
-import { BOMBS, EMBERS, EnvFrame, FOG_F, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
+import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
 import { flippedFull, SubSprite } from '../../core/sub'
@@ -44,7 +45,7 @@ const DATA_H = Math.ceil(DATA_N / DATA_W)
 const AT_BLIP = 0
 const AT_FISH = Blips.MAX
 const AT_BUBBLE = Blips.MAX + FISH_MAX
-const MAX_PAL = 40
+const MAX_PAL = MAT_COUNT // u_pal 的大小（跟 glsl.ts 一樣照 MAT 的種類數）
 /**
  * 地形塊一次傳給 GPU 幾列（一段；一塊 ROWS = 1280 列，剛好十段）。一整塊是 2.6 MB 的浮點數貼圖，
  * 手機上一次傳完那一格會卡幾十毫秒（船開得快的時候一兩秒就有一塊新的進畫面，一直一頓一頓的）。
@@ -190,6 +191,7 @@ export class GpuRenderer {
     floe: new Float32Array(NFLOE * 4), floe2: new Float32Array(NFLOE * 4),
     veil: new Float32Array(NVEIL * 4), veil2: new Float32Array(NVEIL * 4),
     snag: new Float32Array(NSNAG * 4), snag2: new Float32Array(NSNAG * 4),
+    cliff: new Float32Array(NCLIFF * 4), cliff2: new Float32Array(NCLIFF * 4),
   }
   private maxTex = 0
   /** 一個取樣點幾公尺（儀表用） */
@@ -892,6 +894,14 @@ export class GpuRenderer {
       u.snag[4 * k + 3] = n.kind
       u.snag2[4 * k] = n.seed
     }
+    for (let k = 0; k < E.nCliff; k++) {
+      const c = E.cliffs[k]
+      u.cliff[4 * k] = c.x0 - x0
+      u.cliff[4 * k + 1] = c.x1 - x0
+      u.cliff[4 * k + 2] = c.yb
+      u.cliff[4 * k + 3] = c.yt
+      u.cliff2[4 * k] = c.ph
+    }
     return E
   }
 
@@ -900,7 +910,7 @@ export class GpuRenderer {
     const E = this.env
     p.i('u_envOn', E.on ? 1 : 0)
     if (!E.on) {
-      p.i('u_nVent', 0).i('u_nVolc', 0).i('u_nZone', 0).i('u_nFloe', 0).i('u_nVeil', 0).i('u_nSnag', 0)
+      p.i('u_nVent', 0).i('u_nVolc', 0).i('u_nZone', 0).i('u_nFloe', 0).i('u_nVeil', 0).i('u_nSnag', 0).i('u_nCliff', 0)
       return
     }
     const x0 = this.view.x0
@@ -913,6 +923,7 @@ export class GpuRenderer {
     p.i('u_nFloe', E.nFloe).v4('u_floe', u.floe).v4('u_floe2', u.floe2)
     p.i('u_nVeil', E.nVeil).v4('u_veil', u.veil).v4('u_veil2', u.veil2)
     p.i('u_nSnag', E.nSnag).v4('u_snag', u.snag).v4('u_snag2', u.snag2)
+    p.i('u_nCliff', E.nCliff).v4('u_cliff', u.cliff).v4('u_cliff2', u.cliff2)
     p.f2('u_eye', E.ex - x0, E.ey)
     p.f4('u_beacon', E.bx - x0, E.by, E.bFloor, E.beacon ? 1 : 0)
     p.f2('u_goal', E.gx - x0, E.gy)

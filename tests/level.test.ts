@@ -13,12 +13,13 @@ import { OBJ } from '../src/core/field'
 import { MAT } from '../src/core/grid'
 import { RouteBot } from '../src/core/level/level'
 import {
-  bombAt, BOMBS, BURST, DOUBLE, ventVmax, envCell, EnvFrame, frameEnv, hazardAt, LONG, newHaz, newVentNow, newVolcNow, QUIET_C, QUIET_V, quietOf, surgeNow, TREMOR,
+  ACOUSTIC, bombAt, BOMBS, BURST, CLIFF_ACC, CLIFF_KEEP, DOUBLE, ventVmax, envCell, EnvFrame, frameEnv, hazardAt, LONG, newHaz, newVentNow, newVolcNow, QUIET_C, QUIET_V,
+  quietOf, surgeNow, TREMOR,
   ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../src/core/level/env'
 import {
-  BODY_MID, bandOf, CHATTER, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, type Ore, ORE_EDGE, planLevel, PULSE, routeLength, STYLE, SUPER,
-  type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
+  BODY_MID, bandOf, BUSY_FLOW, BUSY_FOG, CHATTER, type Cliff, CLIFF_MAX, CLIFF_W0, CLIFF_W1, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, type Ore, ORE_EDGE,
+  planLevel, PULSE, routeLength, STYLE, SUPER, type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
 import { CaveShape } from '../src/core/level/cave'
 import { Renderer } from '../src/core/render'
@@ -754,6 +755,149 @@ describe('關卡：礦脈區', () => {
   }, 60_000)
 })
 
+describe('關卡：海中斷崖', () => {
+  /** 路線上在斷崖 c 裡面（離左右兩面 5 公尺以上、上下緣 3 公尺以上）的點 */
+  const through = (p: LevelPlan, c: Cliff): { x: number; y: number }[] => {
+    const out: { x: number; y: number }[] = []
+    for (let i = 1; i < p.route.length; i++) {
+      const a = p.route[i - 1]
+      const b = p.route[i]
+      const len = Math.hypot(b.x - a.x, b.y - a.y)
+      for (let s = 0; s < len; s += 2) {
+        const x = a.x + ((b.x - a.x) * s) / len
+        const y = a.y + ((b.y - a.y) * s) / len
+        if (x > c.x0 + 5 && x < c.x1 - 5 && y > c.yb + 3 && y < c.yt - 3) out.push({ x, y })
+      }
+    }
+    return out
+  }
+  /** 斷崖範圍裡最濁、海流最強的水域 */
+  const busy = (p: LevelPlan, c: Cliff): boolean => {
+    let fog = 0
+    let flow = 0
+    for (const z of p.zones) {
+      if (z.x1 < c.x0 || z.x0 > c.x1 || z.y1 < c.yb || z.y0 > c.yt) continue
+      fog = Math.max(fog, z.fog)
+      flow = Math.max(flow, Math.hypot(z.fx, z.fy))
+    }
+    return fog > BUSY_FOG && flow > BUSY_FLOW
+  }
+
+  it('一關一到兩塊，路線從中間穿過去；大小、高度合理；起點不在裡面；同一個種子每次一樣', () => {
+    const H = newHaz()
+    let none = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      const p = planLevel(seed)
+      expect(planLevel(seed).cliffs).toEqual(p.cliffs)
+      expect(p.cliffs.length, `種子 ${seed}`).toBeLessThanOrEqual(CLIFF_MAX)
+      if (p.cliffs.length === 0) none++
+      for (const c of p.cliffs) {
+        const msg = `種子 ${seed} 斷崖 ${c.x0.toFixed(0)}`
+        expect(Number.isFinite(c.yb) && Number.isFinite(c.yt), msg).toBe(true)
+        expect(c.x1 - c.x0, msg).toBeGreaterThanOrEqual(CLIFF_W0 - 1e-6)
+        expect(c.x1 - c.x0, msg).toBeLessThanOrEqual(CLIFF_W1 + 1e-6)
+        expect(c.yt - c.yb, msg).toBeGreaterThan(ED + EU)
+        expect(through(p, c).length, msg).toBeGreaterThan(5)
+        expect(c.k, msg).toBeGreaterThan(0.5)
+      }
+      expect(hazardAt(p, p.start.x, p.start.y, 0, 0, 0, H).cliff, `種子 ${seed}`).toBe(0)
+    }
+    expect(none).toBeLessThanOrEqual(3)
+  })
+
+  it('濁水區少放、又濁海流又強的地方更少（開進去分不出是被海流推還是在掉），但偶爾還是會碰到', () => {
+    let n = 0
+    let murk = 0
+    let crowded = 0
+    for (let seed = 1; seed <= 60; seed++) {
+      const p = planLevel(seed)
+      for (const c of p.cliffs) {
+        n++
+        if (busy(p, c)) crowded++
+        const inMurk = p.legs.some((leg) => leg.kind === 'h' && leg.biome === 'murk' && p.segs.slice(leg.seg0, leg.seg1 + 1).some((g) =>
+          Math.max(g.ax, g.bx) > c.x0 && Math.min(g.ax, g.bx) < c.x1 && Math.max(g.ay, g.by) > c.yb && Math.min(g.ay, g.by) < c.yt))
+        if (inMurk) murk++
+      }
+    }
+    // 不管的話一半多在濁水區、將近一半又濁海流又強
+    expect(murk / n).toBeLessThan(0.4)
+    expect(crowded / n).toBeLessThan(0.3)
+    expect(crowded).toBeGreaterThan(0)
+  })
+
+  it('開進去整艘往下掉：放開沒有反推（一下子掉很快）；按住 ↑ 撐得住；船身一半進去掉得少一點', () => {
+    const make = (): World => {
+      const w = sea({})
+      w.teleport(0, 0, 1)
+      w.level!.plan.cliffs = [{ x0: -60, x1: 60, yb: -1000, yt: 40, k: 1, ph: 0 }]
+      return w
+    }
+    // 放開
+    const w = make()
+    run(w, 2)
+    expect(w.haz.cliff).toBe(1)
+    expect(w.haz.sink).toBeCloseTo(CLIFF_ACC, 6)
+    expect(w.sub.vy).toBeLessThan(-4)
+    // 按住 ↑：撐得住，還慢慢往上
+    const up = make()
+    run(up, 2, () => {
+      up.input.y = 1
+    })
+    expect(up.sub.vy).toBeGreaterThan(2)
+    // 沒有斷崖：放開就停住
+    const calm = sea({})
+    calm.teleport(0, 0, 1)
+    run(calm, 2)
+    expect(calm.haz.cliff).toBe(0)
+    expect(Math.abs(calm.sub.vy)).toBeLessThan(0.3)
+    // 斷崖面在船身中間：一部分在裡面；離開斷崖面就沒事
+    const H = newHaz()
+    const p: LevelPlan = { ...w.level!.plan, cliffs: [{ x0: 0, x1: 100, yb: -1000, yt: 1000, k: 1, ph: 0 }] }
+    const half = hazardAt(p, 0, 0, 0, 0, 0, H).cliff
+    expect(half).toBeGreaterThan(0.2)
+    expect(half).toBeLessThan(1)
+    expect(hazardAt(p, -30, 0, 0, 0, 0, H).cliff).toBe(0)
+    expect(hazardAt(p, 50, 0, 0, 0, 0, H).cliff).toBe(1)
+  })
+
+  it('平常看不到；聲納掃過去邊界亮一條（自己的材質），幾秒就褪掉；濁水擋不住（是聲納看到的）', () => {
+    const r = new Renderer()
+    const count = (w: World): number => {
+      const f = r.render(w, 160, 48)
+      let n = 0
+      for (let k = 0; k < f.sm.length; k++) if (f.sm[k] === MAT.CLIFF) n++
+      return n
+    }
+    const make = (fog: number): World => {
+      const p = planLevel(7)
+      const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, smoke: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
+      const w = new World(7, 0, { ...p, vents: [], volcanoes: [], floes: [], veils: [], snags: [], zones: fog > 0 ? [zone] : [] })
+      w.autoPing = false
+      w.sub.light = false
+      const s = w.sub
+      // 船頭前面 12 公尺是斷崖面（起點的房間裡：都是水）
+      w.level!.plan.cliffs = [{ x0: s.x + 12, x1: s.x + 60, yb: s.y - 40, yt: s.y + 40, k: 1, ph: 0 }]
+      return w
+    }
+    const w = make(0)
+    run(w, 0.5)
+    expect(count(w)).toBe(0)
+    w.ping()
+    run(w, 1)
+    const lit = count(w)
+    expect(lit).toBeGreaterThan(20)
+    run(w, CLIFF_KEEP + 1)
+    expect(count(w)).toBe(0)
+    // 很濁的水裡一樣看得到
+    expect(ACOUSTIC[MAT.CLIFF]).toBe(1)
+    const m = make(1.3)
+    run(m, 0.5)
+    m.ping()
+    run(m, 1)
+    expect(count(m)).toBeGreaterThan(lit * 0.5)
+  }, 30_000)
+})
+
 describe('關卡：碰撞', () => {
   it('在窄縫裡全速往上、往下、斜著撞牆：只會輕輕陷進去一點，不會穿過岩石，也不會卡住', () => {
     for (const seed of [1, 2, 3]) {
@@ -1228,7 +1372,7 @@ describe('關卡：危險怎麼影響開船', () => {
   })
 
 
-  it('熱泉往上推、冷泉往下壓；噴的時候還會左右亂甩；往上衝到上限就不再推', () => {
+  it('熱泉往上推、冷泉只往下帶一點點（不推斜，主要是冷）；熱泉噴的時候還會左右亂甩；往上衝到上限就不再推', () => {
     const H = newHaz()
     const o = newVentNow()
     for (const seed of [1, 2, 3]) {
@@ -1260,9 +1404,14 @@ describe('關卡：危險怎麼影響開船', () => {
           }
           if (ax.length >= 12) expect(Math.max(...ax) - Math.min(...ax), `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(0.15 * up)
         } else {
-          // 冷泉很細：往下壓得不多，主要是很冷（螺旋槳很快結冰）
-          expect(hazardAt(p, v.x, v.y - 8, 0, 0, t, H).ay, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeLessThan(-0.3)
+          // 冷泉：鹵水靠比較重慢慢往下沉，只往下帶一點點（BRINE_PUSH），主要是很冷（螺旋槳很快結冰）
+          const ay = hazardAt(p, v.x, v.y - 8, 0, 0, t, H).ay
+          expect(ay, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeLessThan(-0.1)
+          expect(ay, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeGreaterThan(-1.5)
           expect(H.cold).toBeGreaterThan(0.15)
+          // 不推斜：只碰到船頭、船尾也沒有力矩（不會被鹵水弄翻）
+          expect(hazardAt(p, v.x + 10, v.y - 8, 0, 0, t, H).tq).toBe(0)
+          expect(hazardAt(p, v.x - 10, v.y - 8, 0, 0, t, H).tq).toBe(0)
         }
       }
     }
@@ -1434,7 +1583,7 @@ describe('關卡：危險怎麼影響開船', () => {
     expect(found).toBeGreaterThan(3)
   })
 
-  it('混濁的水：離潛水艇越遠越看不到（很濁的地方 30 公尺外幾乎全黑，探照燈也沒用），清的水看得很遠', () => {
+  it('混濁的水：離潛水艇越遠越看不到（很濁的地方 30 公尺外暗掉一大半，但不會整片黑掉：MURK），清的水看得很遠', () => {
     const p = planLevel(1)
     const E = new EnvFrame()
     const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
@@ -1449,9 +1598,12 @@ describe('關卡：危險怎麼影響開船', () => {
       }
       return sum / 64
     }
-    expect(murk(1, 3)).toBeLessThan(0.65)
-    expect(murk(1, 30)).toBeGreaterThan(0.9)
-    expect(murk(1.3, 30)).toBeGreaterThan(0.95)
+    expect(murk(1, 3)).toBeLessThan(0.3)
+    expect(murk(1, 30)).toBeGreaterThan(0.55)
+    expect(murk(1, 30)).toBeGreaterThan(murk(1, 3) + 0.4)
+    // 濁水只是難開：再濁也看得到一點
+    expect(murk(1.3, 30)).toBeGreaterThan(murk(1, 30))
+    expect(murk(1.3, 30)).toBeLessThan(0.9)
     expect(murk(0.45, 30)).toBeLessThan(murk(1.3, 30))
     expect(murk(0, 30)).toBeLessThan(0.1)
   })

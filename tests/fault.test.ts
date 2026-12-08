@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_PATCH, NEED_TANGLE, POWER_T, QTE_T,
-  REARM, SEQ_KEYS, SEQ_N, TANGLE_WORSEN, type FaultKey,
+  NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, TANGLE_WORSEN, WELD_PTS, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
 import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/level/plan'
 import { flippedFull, HITBOX, toWorld } from '../src/core/sub'
@@ -126,23 +126,56 @@ describe('故障：修法', () => {
     expect(G.press('space', 0)).toBe(false)
   })
 
-  it('破洞：空白鍵抓時機焊補丁（比冰封先修：一直在進水）；按錯補丁被沖開一點', () => {
+  it('破洞：一道要在游標掃過去的同一趟裡把每個焊點都焊上（比冰封先修：一直在進水）；漏掉一個重來，按錯燒穿', () => {
     const F = new Faults(8)
     F.start(FAULT.FREEZE, 1, 0)
     F.start(FAULT.BREACH, 3, 0)
     expect(F.qteFor).toBe(FAULT.BREACH)
-    expect(F.qteW).toBeCloseTo(0.15, 6)
+    // 游標比冰封快、焊點比冰封的亮格窄、一趟好幾個
+    expect(F.qteT).toBeCloseTo(WELD_T[3], 6)
+    expect(WELD_T[3]).toBeLessThan(QTE_T)
+    expect(F.qteW).toBeCloseTo(WELD_W[3], 6)
+    expect(F.weldN).toBe(WELD_PTS[3])
+    // 焊點不擠在一起、不在最邊邊
+    for (let i = 0; i < F.weldN; i++) {
+      expect(F.weldAt[i]).toBeGreaterThan(0.1)
+      expect(F.weldAt[i]).toBeLessThan(0.9)
+      if (i > 0) expect(F.weldAt[i] - F.weldAt[i - 1]).toBeGreaterThan(WELD_W[3])
+    }
+    // 第一趟（游標往右）：焊上一點還不算一道，同一趟每一點都焊上才算
     let t = hitQte(F, 0.05)
+    expect(F.weldHit).toBe(1)
+    expect(F.prog[FAULT.BREACH]).toBe(0)
+    for (let k = 1; k < F.weldN; k++) t = hitQte(F, t + 0.05)
+    expect(Math.floor(t / F.qteT)).toBe(0)
     expect(F.prog[FAULT.BREACH]).toBeCloseTo(1 / NEED_PATCH[3], 6)
     expect(F.prog[FAULT.FREEZE]).toBe(0)
-    // 按錯：退半格、一下子不能按
-    t += 0.05
-    while (F.qteIn(t) || Math.abs(F.qtePos(t) - F.qteAt) < F.qteW) t += 0.01
+    // 漏掉：焊上一點以後等游標折返（換一趟），焊上的那一點不算了
+    t = hitQte(F, t + 0.05)
+    expect(F.weldHit).not.toBe(0)
+    const next = (Math.floor(t / F.qteT) + 1) * F.qteT + 0.01
+    F.qteIn(next)
+    expect(F.weldHit).toBe(0)
+    // 按錯（沒有焊點的地方）：燒穿——焊好的退半道、水一下子衝進來一點、一下子不能再按
+    t = next
+    while (F.weldOn(t) >= 0 || F.weldAt.slice(0, F.weldN).some((a) => Math.abs(F.qtePos(t) - a) < F.qteW)) t += 0.01
+    const surge0 = F.surge
     F.press('space', t)
     expect(F.fbOk).toBe(false)
     expect(F.prog[FAULT.BREACH]).toBeCloseTo(0.5 / NEED_PATCH[3], 6)
+    expect(F.surge).toBeCloseTo(surge0 + WELD_SURGE, 6)
+    expect(F.qteIn(t + 0.1)).toBe(false)
+    // 水已經進滿了（斷電、沉到底）：燒穿只是這一趟重來，焊好的不再退（手慢的人才補得好）
+    F.full = true
     t += 0.5
-    for (let k = 0; k < 20 && F.has(FAULT.BREACH); k++) t = hitQte(F, t + 0.05)
+    while (F.weldOn(t) >= 0 || F.weldAt.slice(0, F.weldN).some((a) => Math.abs(F.qtePos(t) - a) < F.qteW)) t += 0.01
+    F.press('space', t)
+    expect(F.fbOk).toBe(false)
+    expect(F.prog[FAULT.BREACH]).toBeCloseTo(0.5 / NEED_PATCH[3], 6)
+    F.full = false
+    // 一直抓準按：補得好
+    t += 0.5
+    for (let k = 0; k < 200 && F.has(FAULT.BREACH); k++) t = hitQte(F, t + 0.05)
     expect(F.has(FAULT.BREACH)).toBe(false)
     // 補好了換冰封
     expect(F.qteFor).toBe(FAULT.FREEZE)
@@ -150,6 +183,56 @@ describe('故障：修法', () => {
     expect(F.holeU).toBeGreaterThan(-9.01)
     expect(F.holeU).toBeLessThan(8.01)
     expect(Math.abs(F.holeV)).toBeLessThan(2.3)
+  })
+
+  it('螺旋槳損壞：按住空白鍵試轉，轉速到綠色那一段放開才算；太早、太晚放開、按著超轉都算失敗；不是玩家放開的不算', () => {
+    const F = new Faults(9)
+    F.start(FAULT.PROP, 3, 0)
+    // 空白鍵輪到螺旋槳，但不是游標那一種
+    expect(F.spaceFor).toBe(FAULT.PROP)
+    expect(F.qteFor).toBe(-1)
+    expect(F.spinW).toBeCloseTo(SPIN_W[3], 6)
+    // 綠色那一段不會太低（要按住一陣子）、也不貼著最快
+    expect(F.spinAt).toBeGreaterThan(0.4)
+    expect(F.spinAt + F.spinW / 2).toBeLessThan(1)
+    let t = 0.5
+    /** 按住，等 at(t) 成立就放開 */
+    const spin = (at: (t: number) => boolean): void => {
+      expect(F.press('space', t)).toBe(true)
+      expect(F.spinning).toBe(true)
+      while (!at(t) && t < 100) {
+        F.step(1 / 120, t, 0)
+        t += 1 / 120
+      }
+      if (F.spinning) expect(F.release('space', t)).toBe(true)
+      t += 0.5
+    }
+    // 轉速從 0 一直升：SPIN_T 秒到頂
+    expect(F.press('space', t)).toBe(true)
+    expect(F.spinOf(t + SPIN_T[3] / 2)).toBeCloseTo(0.5, 6)
+    F.spinStop()
+    // 不是玩家放開的（選單打開、手指被取消）：不算失敗
+    expect(F.spinning).toBe(false)
+    expect(F.fbT).toBe(-Infinity)
+    t += 0.1
+    // 抓準：校正一次
+    spin((u) => F.spinIn(u))
+    expect(F.fbOk).toBe(true)
+    expect(F.prog[FAULT.PROP]).toBeCloseTo(1 / NEED_PROP[3], 6)
+    // 太早放開：退半次
+    spin((u) => F.spinOf(u) > 0.1)
+    expect(F.fbOk).toBe(false)
+    expect(F.prog[FAULT.PROP]).toBeCloseTo(0.5 / NEED_PROP[3], 6)
+    // 按著不放：超轉（自己算失敗、自己停下來）
+    spin(() => !F.spinning)
+    expect(F.fbOk).toBe(false)
+    expect(F.prog[FAULT.PROP]).toBe(0)
+    expect(t).toBeGreaterThan(SPIN_T[3] * (1 + SPIN_OVER))
+    // 沒在試轉的時候放開：沒用掉
+    expect(F.release('space', t)).toBe(false)
+    // 每一次都抓準：NEED_PROP 次修好
+    for (let k = 0; k < NEED_PROP[3]; k++) spin((u) => F.spinIn(u))
+    expect(F.has(FAULT.PROP)).toBe(false)
   })
 
   it('破洞多嚴重：撞得越猛越嚴重；大部分輕微，全速正面撞上去常常危急', () => {
@@ -278,10 +361,14 @@ describe('故障：在世界裡', () => {
     expect(w.faults.flipE).toBe(1)
     expect(most).toBeGreaterThan(0.02)
     expect(most).toBeLessThan(0.5)
-    // 修好以後放平
+    // 修好以後像鐘擺一樣擺回平的（壓艙水流回來，晃一下就停）
     w.faults.clear()
-    run(w, 0.5)
-    expect(w.tilt).toBe(0)
+    let back = 0
+    run(w, 4, () => {
+      back = Math.max(back, Math.abs(w.tilt))
+    })
+    expect(back).toBeLessThan(0.5)
+    expect(Math.abs(w.tilt)).toBeLessThan(0.01)
   })
 
   it('很冷的水（冷泉的鹵水）裡待太久整艘冰封：推不動、往上浮；抓時機修好以後冰剩一點，離開冷水慢慢化', () => {
@@ -381,6 +468,43 @@ function seabed(floor = -20): World {
   return w
 }
 
+describe('螺旋槳損壞（在世界裡）', () => {
+  it('螺旋槳頂著岩壁還在轉：磨幾秒就打壞（慢慢轉不算）；壞了推力剩一點，修好恢復、磨損歸零', () => {
+    /** 船尾後面一道牆，很強的海流一直把船往牆上推（比油門推得動的快）：螺旋槳頂著岩壁 */
+    const make = (): World => {
+      const w = sea({ fx: -14 })
+      w.terrain.sdf = (x: number) => x + 17.5
+      w.terrain.normal = (_x: number, _y: number, o: { x: number; y: number }) => {
+        o.x = 1
+        o.y = 0
+      }
+      w.faults.rearm.fill(0)
+      return w
+    }
+    // 慢慢轉（油門在 PROP_IDLE 以下）：頂著也不會壞
+    const slow = make()
+    run(slow, 8, () => {
+      slow.input.x = 0.15
+    })
+    expect(slow.faults.has(FAULT.PROP)).toBe(false)
+    expect(slow.propWear).toBe(0)
+    // 催油門頂著：幾秒就打壞
+    const w = make()
+    let at = -1
+    run(w, 8, () => {
+      w.input.x = 0.4
+      if (at < 0 && w.faults.has(FAULT.PROP)) at = w.t
+    })
+    expect(at).toBeGreaterThan(0.5)
+    expect(at).toBeLessThan(8)
+    const sev = w.faults.sev[FAULT.PROP]
+    expect(w.thrustK).toBeCloseTo(PROP_K[sev], 6)
+    // 修好：推力恢復
+    w.faults.clear()
+    expect(w.thrustK).toBe(1)
+  })
+})
+
 describe('撞岩壁的損傷、破洞、進水', () => {
   it('撞得越猛損傷越多（輕輕碰到、貼著滑不算）；損傷不會自己消退', () => {
     // 慢慢降到海底（碰到了，但是很慢）：不算
@@ -469,7 +593,9 @@ describe('撞岩壁的損傷、破洞、進水', () => {
       w.step(1 / 30)
     }
     expect(w.faults.has(FAULT.BREACH)).toBe(false)
-    expect(n).toBe(NEED_PATCH[sev])
+    // 每一道要焊 WELD_PTS 個點（游標折返前沒焊完的那一趟重來，所以會多按幾下）
+    expect(n).toBeGreaterThanOrEqual(NEED_PATCH[sev] * WELD_PTS[sev])
+    expect(n).toBeLessThan(2 * NEED_PATCH[sev] * WELD_PTS[sev])
     expect(w.pingCount).toBe(pings)
     expect(w.pose().hole).toBe(0)
     // 補好了：量表剩一點；抽水抽到 POWER_BACK 以下恢復電力，浮得起來

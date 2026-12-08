@@ -17,7 +17,7 @@
  * 要整數座標的地方（地形塊、雜湊）在 CPU 用 double 先算好整數的部分
  */
 import { EDGE_REL, EDGE_T, OBJ, SX, SY } from '../../core/field'
-import { MAT } from '../../core/grid'
+import { MAT, MAT_COUNT } from '../../core/grid'
 import { TILE } from '../../core/ocean'
 import { BAYER, CONTRAST, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
 import { BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, ECHO_GAIN, HAZE, ICE_DEPTH, ORE_GLINT, ROCK_LIT, SKIN_FADE, VIGNETTE } from '../../core/render'
@@ -31,7 +31,8 @@ import {
 } from '../../core/sub'
 import { CHUNK, CHUNK_M, DMAX, ROWS, SKIN, STRIDE, TEX, Y0, Y1 } from '../../core/terrain'
 import {
-  BOMB_G, BOMBS, BURST, COLD_FOG, DOUBLE, EMBERS, FLOE_A, FOG_F, ICE_FOG, MURK, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F,
+  BOMB_G, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE, COLD_FOG, DOUBLE, EMBERS, FLOE_A, FOG_F, ICE_FOG, MURK, NCLIFF, NFLOE,
+  NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F,
 } from '../../core/level/env'
 import { GOAL_R } from '../../core/level/plan'
 import { GLOW } from '../screen'
@@ -98,6 +99,12 @@ const int NZONE = ${NZONE};
 const int NFLOE = ${NFLOE};
 const int NVEIL = ${NVEIL};
 const int NSNAG = ${NSNAG};
+const int NCLIFF = ${NCLIFF};
+const float CLIFF_FRONT = ${f(CLIFF_FRONT)};
+const float CLIFF_WAVE = ${f(CLIFF_WAVE)};
+const float CLIFF_ECHO = ${f(CLIFF_ECHO)};
+const float CLIFF_BAND = ${f(CLIFF_BAND)};
+const float CLIFF_KEEP = ${f(CLIFF_KEEP)};
 const int EMBERS = ${EMBERS};
 const float FOG_F = ${f(FOG_F)};
 const float SHAFT_F = ${f(SHAFT_F)};
@@ -257,6 +264,9 @@ uniform vec4 u_veil2[NVEIL];  // 多濃
 uniform int u_nSnag;
 uniform vec4 u_snag[NSNAG];   // 漂流網、纏絲水母：x、y、r、kind（0 漂流網、1 纏絲水母）
 uniform vec4 u_snag2[NSNAG];  // seed
+uniform int u_nCliff;
+uniform vec4 u_cliff[NCLIFF];  // 海中斷崖：x0、x1（離畫面左邊幾公尺）、下緣 yb、上緣 yt
+uniform vec4 u_cliff2[NCLIFF]; // 相位 ph
 uniform vec4 u_beacon;        // 燈的 x、y、桿子插在哪裡、1 = 畫面附近有信標
 uniform vec2 u_goal;          // 目的地那一圈的中心
 uniform vec2 u_nbF;           // 霧的雜訊座標（畫面左邊 × FOG_F + 時間 × 0.05）的整數、小數部分
@@ -1521,7 +1531,58 @@ bool subShade(float X, float V, float mps, out float val, out int m) {
 }
 `
 
-export const FIELD_FRAG = HEAD + consts() + NOISE + PINGS + TERRAIN + SUB + ENV_U + ENV_FIELD + `
+/**
+ * 海中斷崖的邊界被聲納掃到的回波（core/render.ts 的 cliffs、env.ts 的 cliffS）：邊界 bw 公尺以內，
+ * 最近幾個 ping 掃過多久（blipDecay）、聲影裡的不算；一段一段的（cliffDash）
+ */
+const CLIFF = `
+float cliffS(int c, float x, float y) {
+  vec4 C = u_cliff[c];
+  float ph = u_cliff2[c].x;
+  float t = u_et;
+  float v = y - C.z;
+  float u = x - C.x;
+  float xl = C.x + CLIFF_FRONT * sin(v * 0.19 + ph + 0.35 * t);
+  float xr = C.y + CLIFF_FRONT * sin(v * 0.23 + 1.7 * ph - 0.3 * t);
+  float b = C.z + CLIFF_WAVE * (0.65 * sin(u * 0.13 - 0.9 * t + ph) + 0.35 * sin(u * 0.31 + 1.4 * t + 2.3 * ph));
+  float tp = C.w + CLIFF_WAVE * sin(u * 0.11 + 0.6 * t + 0.7 * ph);
+  return min(min(x - xl, xr - x), min(y - b, tp - y));
+}
+
+float cliffEcho(float x, float y, float mps) {
+  float bw = max(CLIFF_BAND, 0.7 * mps);
+  float pad = CLIFF_FRONT + CLIFF_WAVE + bw;
+  float cv = 0.0;
+  for (int c = 0; c < NCLIFF; c++) {
+    if (c >= u_nCliff) break;
+    vec4 C = u_cliff[c];
+    if (x < C.x - pad || x > C.y + pad || y < C.z - pad || y > C.w + pad) continue;
+    float d = abs(cliffS(c, x, y));
+    if (d >= bw) continue;
+    float best = 0.0;
+    for (int k = 0; k < NP; k++) {
+      if (k >= u_np) break;
+      vec4 P = u_ping[k];
+      float dx = x - P.x;
+      float dy = y - P.y;
+      float r2 = dx * dx + dy * dy;
+      if (r2 > RANGE * RANGE) continue;
+      float r = sqrt(r2);
+      float age = P.z - r / SPEED;
+      if (age < 0.0 || age > CLIFF_KEEP) continue;
+      float a = blipDecay(age) * exp(-r / ATTEN);
+      if (a <= best || pshade(k, dx, dy, r) < 0.5) continue;
+      best = a;
+    }
+    if (best <= 0.0) continue;
+    float e = CLIFF_ECHO * (1.0 - d / bw) * (0.4 + 0.3 * (1.0 + sin((x - C.x + y) * 1.3 + u_cliff2[c].x))) * best;
+    if (e >= 0.004) cv += e;
+  }
+  return cv;
+}
+`
+
+export const FIELD_FRAG = HEAD + consts() + NOISE + PINGS + TERRAIN + SUB + ENV_U + ENV_FIELD + CLIFF + `
 uniform float u_mps;
 uniform float u_y0;
 uniform sampler2D u_light; // 每一格的探照燈
@@ -1668,6 +1729,15 @@ void main() {
         if (sv > v) {
           v = sv;
           m = sm;
+        }
+      }
+      // 海中斷崖的邊界（聲納掃到才亮）
+      if (u_nCliff > 0) {
+        float cv = cliffEcho(x, y, mps);
+        if (cv > 0.0) {
+          float before = v;
+          v = before + cv;
+          if (cv > 0.05 && cv > before * 0.6) m = M_CLIFF;
         }
       }
     }
@@ -2006,7 +2076,7 @@ uniform bool u_pattern;
 uniform int u_firstInk;
 uniform int u_fixG[5];     // 指定的字（codes）→ 第幾個字
 uniform int u_look;        // 0 彩色、1 灰階、2 單色
-uniform vec3 u_pal[40];
+uniform vec3 u_pal[${MAT_COUNT}];
 uniform sampler2D u_env;   // 關卡：每一格的霧（light 算的）
 uniform float u_mps;
 uniform float u_y0;
@@ -2024,7 +2094,7 @@ float edgeTone(float v) {
 }
 int rampIdx(float v) { return min(int(RES), max(0, int(v * (RES / VMAX)))); }
 
-bool acoustic(int m) { return m == M_RING || m == M_WAKE || m == M_ECHO || m == M_ECHO_HOT || m == M_BLIP || m == M_BEACON; }
+bool acoustic(int m) { return m == M_RING || m == M_WAKE || m == M_ECHO || m == M_ECHO_HOT || m == M_BLIP || m == M_BEACON || m == M_CLIFF; }
 
 /** 畫面四周暗多少（render.ts 的 vignette） */
 float vignette(ivec2 c, ivec2 N) {

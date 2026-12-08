@@ -281,6 +281,12 @@ html[data-input="touch"] .menu-btn {
   font-variant-numeric: tabular-nums;
 }
 
+/* 馬達：淡淡的（常常在變，太亮眼睛會一直被拉過去） */
+.gauge.motor .v {
+  color: var(--dim);
+  letter-spacing: -0.05em;
+}
+
 /* 船殼溫度：過熱變紅、過熱停機的時候閃 */
 .gauge.hidden {
   display: none;
@@ -622,6 +628,10 @@ html[data-input="touch"] .menu-btn {
   .flow {
     font-size: 1.15em;
   }
+
+  .sink {
+    font-size: 0.85em;
+  }
 }
 
 /*
@@ -707,9 +717,66 @@ html[data-input="touch"] .menu-btn {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .flow i {
+  .flow i,
+  .sink i {
     animation: none;
   }
+}
+
+/*
+ * 掉深的圖標（ui/sink-mark.ts）：船的正下方一串直的 ▼，一個接一個由上往下亮（往下掉）；
+ * 船身越多在輕的水裡越多個。顏色跟聲納掃到的斷崖邊界一樣（screen.ts 的 CLIFF）：一看就知道是同一個東西。
+ * 從海流的圖標底下開始畫（兩個同時出現不會疊在一起）
+ */
+.sink {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font-family: Menlo, 'DejaVu Sans Mono', Consolas, 'Liberation Mono', monospace;
+  font-size: 1em;
+  --d: 0.9s;
+}
+
+.sink.off {
+  display: none;
+}
+
+.sink > b {
+  position: absolute;
+  left: 0;
+  top: 0.9em;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.1em 0.25ch;
+  border-radius: 0.6em;
+  color: #82b9ff;
+  background: rgba(0, 8, 16, 0.45);
+  text-shadow: 0 0 6px rgba(130, 185, 255, 0.75);
+  line-height: 0.85;
+}
+
+.sink i {
+  font-style: normal;
+  animation: flow-run var(--d) linear infinite;
+}
+
+.sink i:nth-child(2) {
+  animation-delay: calc(var(--d) * 0.25);
+}
+
+.sink i:nth-child(3) {
+  animation-delay: calc(var(--d) * 0.5);
+}
+
+.sink.l2 i:nth-child(3) {
+  display: none;
+}
+
+.sink.l3 {
+  --d: 0.6s;
 }
 
 .banner {

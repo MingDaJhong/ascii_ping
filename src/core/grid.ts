@@ -59,8 +59,9 @@ export const MAT = {
   SNAG: 38, // 纏絲水母（外星的生物，自己微微發著紫光）
   ORE: 39, // 被探照燈照到的礦石（礦脈區：暗暗的金屬色）
   ORE_GLINT: 40, // 礦石上一點一點反光的金屬顆粒
+  CLIFF: 41, // 海中斷崖（一團輕的水）的邊界被聲納掃到的回波（偏藍：是水不是岩石）
 } as const
-export const MAT_COUNT = 41
+export const MAT_COUNT = 42
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */

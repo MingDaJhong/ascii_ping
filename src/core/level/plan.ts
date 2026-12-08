@@ -282,6 +282,26 @@ export interface Ore {
 /** 礦脈區的邊上多寬慢慢淡掉（公尺） */
 export const ORE_EDGE = 12
 
+/**
+ * 海中斷崖（掉深）：一大團比較輕的水（比較淡、比較溫），左右兩邊是幾乎垂直的「斷崖面」（水平方向的密度鋒面），
+ * 下緣是密度躍層（上下起伏的內波）。潛水艇開進去浮力突然變小，整艘往下掉，掉到下緣碰到比較重的水才停
+ * （真的潛艇遇過，海軍叫「掉深」）；下緣在通道底下的話一路掉到海底。按著 ↑ 撐得住（env.ts 的 CLIFF_ACC 比升降小一點）。
+ * 平常看不到，聲納掃過去的時候邊界散射一點回波（真的：密度躍層在漁船的聲納上是一條條波浪），幾秒就褪掉。
+ * 形狀照 env.ts 的 cliffS（邊上照 sin 彎、慢慢晃）
+ */
+export interface Cliff {
+  /** 左右兩個斷崖面（公尺） */
+  x0: number
+  x1: number
+  /** 下緣（密度躍層）、上緣（在天花板的岩石裡，看不到）的高度 */
+  yb: number
+  yt: number
+  /** 多輕（0～1：往下掉的加速度乘這個） */
+  k: number
+  /** 邊上彎曲、內波的相位（弧度） */
+  ph: number
+}
+
 /** 環境 */
 export type Biome = 'cave' | 'vent' | 'volcano' | 'ice' | 'murk'
 
@@ -320,6 +340,8 @@ export interface LevelPlan {
   snags: Snag[]
   /** 礦脈區（聲納的回波只有一半） */
   ores: Ore[]
+  /** 海中斷崖（一團比較輕的水，開進去整艘往下掉） */
+  cliffs: Cliff[]
   /** 信標：燈在 (x, y)，桿子插在 floor */
   beacon: { x: number; y: number; floor: number }
   start: { x: number; y: number }
@@ -377,7 +399,7 @@ class Builder {
   constructor(readonly seed: number, name: string, readonly salt = 0) {
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
-      veils: [], snags: [], ores: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
+      veils: [], snags: [], ores: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
     }
   }
 
@@ -1819,6 +1841,7 @@ function safeStart(plan: LevelPlan): void {
     cands[0].f()
   }
   plan.zones = plan.zones.filter((z) => z.x1 > z.x0 && z.y1 > z.y0)
+  plan.cliffs = plan.cliffs.filter((c) => x < c.x0 - SAFE || x > c.x1 + SAFE || y < c.yb - SAFE || y > c.yt + SAFE)
 }
 
 /**
@@ -1899,6 +1922,107 @@ function combos(b: Builder): void {
     }
   }
   ores(b)
+  cliffs(b)
+}
+
+/**
+ * 海中斷崖：每個橫的路段（不放第一格、火山的盆地、熱泉旁邊、太斜的地方）擲一次，一關一到 CLIFF_MAX 個。
+ * 寬 30～70 公尺；下緣大部分在通道的底下（一路掉到海底），有時候在通道裡（掉到一半停住，聲納看得到那條起伏的線）。
+ * 濁水區的路段又長又平，不管的話大部分斷崖都放在濁水裡、還常常有很強的海流：一開進去分不出是被海流推、
+ * 還是在往下掉，而且看不到別的地方的斷崖。所以濁水區的路段機率小一點（CLIFF_MURK），
+ * 放的地方又濁、海流又強的話再小一點（CLIFF_BUSY）：還是會同時出現，只是少見。
+ * 最後才用亂數，前面的地形、危險都不會變
+ */
+const CLIFF_P = 0.25
+export const CLIFF_MAX = 2
+/** 寬多少（公尺）；一段路線裡最高、最低差超過寬的 CLIFF_SLOPE 倍就不放（太斜：斷崖是一團水，路線要大致平的穿過去） */
+export const CLIFF_W0 = 30
+export const CLIFF_W1 = 70
+const CLIFF_SLOPE = 0.3
+/** 濁水區的路段：機率乘這個（不管的話一半多的斷崖在濁水區，這樣大約剩三成） */
+const CLIFF_MURK = 0.7
+/**
+ * 放的地方霧超過 BUSY_FOG、海流超過 BUSY_FLOW（公尺／秒）：只有這個機率放得下去。
+ * 濁水區幾乎都有很強的海流，所以濁水區的斷崖大部分要過這一關（不管的話將近一半，這樣大約兩成）
+ */
+const CLIFF_BUSY = 0.4
+export const BUSY_FOG = 0.5
+export const BUSY_FLOW = 3
+function cliffs(b: Builder): void {
+  const plan = b.plan
+  // 一段路線很短（30～45 公尺），橫的路段裡連在一起的幾段接起來看；豎井、窄縫不放（窄縫一掉就撞上去，躲不了），
+  // 在那裡斷開（窄縫前面、後面各算一串）
+  const cand: { ss: Seg[]; murk: boolean }[] = []
+  plan.legs.forEach((leg, k) => {
+    if (k === 0 || leg.kind !== 'h' || leg.biome === 'volcano') return
+    let ss: Seg[] = []
+    for (const s of plan.segs.slice(leg.seg0, leg.seg1 + 1)) {
+      if (s.kind !== 'shaft' && s.kind !== 'squeeze') ss.push(s)
+      else if (ss.length > 0) {
+        cand.push({ ss, murk: leg.biome === 'murk' })
+        ss = []
+      }
+    }
+    if (ss.length > 0) cand.push({ ss, murk: leg.biome === 'murk' })
+  })
+  /** 在這個路段裡找一塊放（隨便挑位置；太斜、旁邊有熱泉、又濁又有強海流（沒抽中）就不放，回傳 false） */
+  const put = (ss: Seg[]): boolean => {
+    let xa = Infinity
+    let xb = -Infinity
+    for (const s of ss) {
+      xa = Math.min(xa, s.ax, s.bx)
+      xb = Math.max(xb, s.ax, s.bx)
+    }
+    const lo = xa + 12
+    const hi = xb - 12
+    if (hi - lo < CLIFF_W0) return false
+    const w = b.range(CLIFF_W0, Math.min(CLIFF_W1, hi - lo))
+    const x0 = lo + (hi - lo - w) * b.rnd()
+    const x1 = x0 + w
+    const yb0 = b.range(-0.3, 1.5)
+    const k = b.range(0.8, 1)
+    const ph = b.range(0, 2 * Math.PI)
+    const busyRoll = b.rnd()
+    // 這一塊裡路線最高、最低在哪裡，上下最寬多少（每 2 公尺看一次）
+    let ylo = Infinity
+    let yhi = -Infinity
+    let pad = 0
+    let cover = 0
+    for (const s of ss) {
+      const sa = Math.max(x0, Math.min(s.ax, s.bx))
+      const sb = Math.min(x1, Math.max(s.ax, s.bx))
+      if (sa > sb) continue
+      cover += sb - sa
+      for (let x = sa; ; x += 2) {
+        const y = yOn(s, Math.min(x, sb))
+        ylo = Math.min(ylo, y)
+        yhi = Math.max(yhi, y)
+        if (x >= sb) break
+      }
+      pad = Math.max(pad, s.padY)
+    }
+    // 保險：這一塊要幾乎都在路段上（不然量不到高低）
+    if (cover < 0.9 * w || !(yhi - ylo <= CLIFF_SLOPE * w)) return false
+    if (plan.vents.some((v) => v.x > x0 - 15 && v.x < x1 + 15 && v.y > ylo - 40 && v.y < yhi + 40)) return false
+    // 又濁、海流又強：大部分不放
+    let fog = 0
+    let flow = 0
+    for (const z of plan.zones) {
+      if (z.x1 < x0 || z.x0 > x1 || z.y1 < ylo - ED || z.y0 > yhi + EU) continue
+      fog = Math.max(fog, z.fog)
+      flow = Math.max(flow, Math.hypot(z.fx, z.fy))
+    }
+    if (fog > BUSY_FOG && flow > BUSY_FLOW && busyRoll >= CLIFF_BUSY) return false
+    // 下緣大部分在通道底下（一路掉到海底），有時候在通道裡（掉到一半停住）；上緣在天花板的岩石裡
+    plan.cliffs.push({ x0, x1, yb: ylo - ED - 2 - pad * yb0, yt: yhi + EU + pad + 20, k, ph })
+    return true
+  }
+  for (const c of cand) {
+    if (plan.cliffs.length >= CLIFF_MAX) break
+    if (b.chance(CLIFF_P * (c.murk ? CLIFF_MURK : 1))) put(c.ss)
+  }
+  // 一關至少一個（挑幾次，都不行就算了；又濁又有強海流的一樣只有 CLIFF_BUSY 的機率）
+  for (let n = 0; n < 16 && plan.cliffs.length === 0 && cand.length > 0; n++) put(cand[Math.floor(b.rnd() * cand.length)].ss)
 }
 
 /**

@@ -24,7 +24,7 @@
  * - 精緻模式能整個在 GPU 上算的話（platform/gpu/），每格的字、顏色、光暈本來就在 GPU 的貼圖上，
  *   drawHiTex() 直接拿來畫，連每格的資料都不用上傳
  */
-import type { Grid } from '../core/grid'
+import { MAT_COUNT, type Grid } from '../core/grid'
 import type { HiFrame } from '../core/hifi'
 import { ATLAS_COLS, type HiAtlas } from './hifi-atlas'
 import { FrameWatch } from './calibrate'
@@ -51,7 +51,7 @@ uniform ivec2 u_size;      // 整張多少像素
 uniform bool u_flip;       // 直接畫到畫面上（y 要倒過來）；畫到貼圖上不用
 uniform bool u_color;
 uniform bool u_glowOn;
-uniform vec3 u_pal[40];    // 每種東西的顏色
+uniform vec3 u_pal[${MAT_COUNT}];    // 每種東西的顏色（MAT 的種類數）
 uniform float u_lift;      // 整體提亮（見 LIFT）
 out vec4 o;
 
@@ -177,7 +177,10 @@ export function liftOf(shortSide: number): number {
   const f = Math.min(1, Math.max(0, (shortSide - CURVE.SMALL) / (CURVE.LARGE - CURVE.SMALL)))
   return LIFT.SMALL + (LIFT.LARGE - LIFT.SMALL) * f
 }
-const MAX_MATS = 40 // u_pal 的大小（MAT 的種類不能超過這個）
+/**
+ * u_pal 的大小：照 MAT 的種類數（以前寫死 40，加到 41 種的時候超過了，整個 WebGL 默默退回 Canvas 2D、CRT 濾鏡不見）
+ */
+const MAX_MATS = MAT_COUNT
 
 interface Program {
   prog: WebGLProgram

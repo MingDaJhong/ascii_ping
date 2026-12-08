@@ -5,6 +5,7 @@ import './style.css'
 import { FrameWatch, drawEvery } from './platform/calibrate'
 import { initImmersive } from './platform/immersive'
 import { initInputMode, inputMode, keyName } from './platform/input'
+import { watchUpdates } from './platform/update'
 import { SonarScene } from './ui/sonar-scene'
 
 const MAX_FPS = 60 // 120 Hz 以上的螢幕也只畫大約 60 格（見 drawEvery()）
@@ -13,6 +14,8 @@ const app = document.getElementById('app')!
 initInputMode()
 // 手機、平板：第一次手指放開進全螢幕、鎖成橫的（瀏覽器可以的話）、螢幕不要自己變暗、擋掉長按選單
 initImmersive(() => inputMode() === 'touch')
+// 部署了新版本就用新的（加到主畫面的網頁 App 很容易一直開到快取的舊版，見 platform/update.ts）
+watchUpdates()
 const scene = new SonarScene()
 app.append(scene.root)
 

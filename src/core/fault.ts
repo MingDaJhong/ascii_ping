@@ -64,7 +64,7 @@ export const NEED_PROP = [0, 2, 3, 4]
 export const SPIN_T = [0, 1.1, 0.95, 0.8]
 export const SPIN_W = [0, 0.22, 0.16, 0.12]
 /** 螺旋槳損壞：按著超過最快（1）再多這麼多就是超轉（算失敗） */
-const SPIN_OVER = 0.08
+export const SPIN_OVER = 0.08
 /** 破洞的大小（半徑，公尺；畫面用） */
 export const HOLE_R = [0, 0.55, 0.8, 1.05]
 /** 舵卡死：照順序按幾個方向鍵 */
@@ -99,7 +99,7 @@ export const FLIP_ANG = [0, 1.22, 1.66, Math.PI]
 const FLIP_DOWN = 0.6
 /** 每種故障的推力剩幾成（照嚴重程度；冰封是 0） */
 const TANGLE_K = [1, 0.55, 0.3, 0.12]
-const PROP_K = [1, 0.5, 0.3, 0.15]
+export const PROP_K = [1, 0.5, 0.3, 0.15]
 export const FLIP_K = 0.45
 /** 扶正的時候每抽一次水，船身往平的方向被推多快（弧度／秒）：一直快按的話船身會壓低一點，停手就慢慢回去 */
 const FLIP_KICK = 0.3
