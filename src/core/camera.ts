@@ -61,6 +61,15 @@ export class Camera {
     this.ready = false
   }
 
+  /**
+   * 還沒走第一步以前先放在潛水艇那裡（下一步照樣直接跳到目標）。不放的話鏡頭在 (0, 0)：
+   * 載入完的第一格畫面會去要原點附近的地形（關卡的起點不在原點），還沒算的話只好當場算，整個畫面卡住
+   */
+  place(s: CamSubject, viewW: number, viewH: number): void {
+    Camera.anchor(s.x, s.y, viewW, viewH, this.pos, s.k)
+    this.ready = false
+  }
+
   /** 潛水艇原點在 (sx, sy)、船身左右比例 k 的時候，鏡頭（畫面中間）要在哪裡：寫進 out */
   static anchor(sx: number, sy: number, viewW: number, viewH: number, out: { x: number; y: number }, k = 1): void {
     const hw = viewW / 2

@@ -193,9 +193,14 @@ export class GpuRenderer {
   /** GPU 畫一格花幾毫秒（量不到是 NaN） */
   gpuMs = NaN
 
-  constructor(private screen: WebGLScreen) {
+  /**
+   * staged = true：shader 先不編（分段載入：每一格叫 advance() 編一點，畫面上的進度條才會動；
+   * 手機上一個大的 shader 要編好幾百毫秒，七個一起編會整個卡住好幾秒）
+   */
+  constructor(private screen: WebGLScreen, staged = false) {
     this.gl = screen.gl
-    this.init()
+    if (staged) this.begin()
+    else this.init()
   }
 
   /** shader、貼圖都建好了（context 掉了、shader 編不過就是 false） */
@@ -205,7 +210,24 @@ export class GpuRenderer {
     return this.ok
   }
 
+  /** 一次全部編好（context 掉了又回來的時候） */
   private init(): void {
+    this.begin()
+    while (!this.advance()) {
+      // 一直編到好
+    }
+  }
+
+  /** 要編的 shader（照順序）；能平行編的話全部先丟出去 */
+  private todo: [keyof GpuRenderer['p'], string, string][] = []
+  private pend: { key: keyof GpuRenderer['p']; prog: WebGLProgram; vs: WebGLShader; fs: WebGLShader }[] = []
+  private built: Partial<GpuRenderer['p']> = {}
+  private par: { COMPLETION_STATUS_KHR: number } | null = null
+  /** 編完了（成功或失敗） */
+  settled = false
+
+  /** 開始建：清掉舊的、看需要的功能有沒有、排好要編的 shader */
+  private begin(): void {
     const gl = this.gl
     const sc = this.screen
     this.gen = sc.generation
@@ -220,23 +242,102 @@ export class GpuRenderer {
     this.style = null
     this.tabVer = -1
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
+    this.settled = false
+    this.built = {}
+    this.pend.length = 0
+    this.todo = []
     if (!gl.getExtension('EXT_color_buffer_float')) {
       console.warn('GPU 畫面：沒有 EXT_color_buffer_float，精緻模式改用 CPU 算')
+      this.settled = true
       return
     }
-    const mk = (vert: string, frag: string): Prog | null => {
-      const prog = sc.compile(vert, frag)
-      return prog ? new Prog(gl, prog) : null
+    this.todo = [['field', FULL_VERT, FIELD_FRAG], ['light', FULL_VERT, LIGHT_FRAG], ['echo', FULL_VERT, ECHO_FRAG],
+      ['sprite', SPRITE_VERT, SPRITE_FRAG], ['codes', CODES_VERT, CODES_FRAG], ['cell', FULL_VERT, CELL_FRAG], ['blur', FULL_VERT, BLUR_FRAG]]
+    // KHR_parallel_shader_compile：瀏覽器在別的執行緒編，問「好了沒」不會等（不問 COMPILE_STATUS 就不會卡住）
+    this.par = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null
+    if (this.par) for (const [key, v, f] of this.todo) this.pend.push({ key, ...this.startProg(v, f) })
+  }
+
+  /** 編幾成了（0～1；分段載入的進度條） */
+  get progress(): number {
+    if (this.settled) return 1
+    return (this.par ? this.doneN : Object.keys(this.built).length) / (this.todo.length || 1)
+  }
+
+  /** 平行編的時候已經編好幾個（進度條用） */
+  private doneN = 0
+
+  /**
+   * 再編一點：能平行編的話看全部好了沒，不能的話編下一個（一個一個編，每一格最多卡一個 shader 的時間）。
+   * 全部好了（或失敗了）回傳 true
+   */
+  advance(): boolean {
+    if (this.settled) return true
+    const gl = this.gl
+    if (this.par) {
+      let n = 0
+      for (const p of this.pend) if (gl.getProgramParameter(p.prog, this.par.COMPLETION_STATUS_KHR)) n++
+      this.doneN = n
+      if (n < this.pend.length) return false
+      for (const p of this.pend) if (!this.finishProg(p)) return this.fail()
+    } else {
+      const next = this.todo.find(([key]) => !this.built[key])
+      if (next) {
+        const [key, v, f] = next
+        if (!this.finishProg({ key, ...this.startProg(v, f) })) return this.fail()
+        if (this.todo.some(([k]) => !this.built[k])) return false
+      }
     }
-    const echo = mk(FULL_VERT, ECHO_FRAG)
-    const light = mk(FULL_VERT, LIGHT_FRAG)
-    const field = mk(FULL_VERT, FIELD_FRAG)
-    const sprite = mk(SPRITE_VERT, SPRITE_FRAG)
-    const codes = mk(CODES_VERT, CODES_FRAG)
-    const cell = mk(FULL_VERT, CELL_FRAG)
-    const blur = mk(FULL_VERT, BLUR_FRAG)
-    if (!echo || !light || !field || !sprite || !codes || !cell || !blur) return
-    this.p = { echo, light, field, sprite, codes, cell, blur }
+    this.p = this.built as GpuRenderer['p']
+    this.ready2()
+    this.settled = true
+    return true
+  }
+
+  private fail(): boolean {
+    this.settled = true
+    this.ok = false
+    return true
+  }
+
+  /** 丟出去編（不問好了沒） */
+  private startProg(vert: string, frag: string): { prog: WebGLProgram; vs: WebGLShader; fs: WebGLShader } {
+    const gl = this.gl
+    const sh = (type: number, src: string): WebGLShader => {
+      const s = gl.createShader(type)!
+      gl.shaderSource(s, src)
+      gl.compileShader(s)
+      return s
+    }
+    const vs = sh(gl.VERTEX_SHADER, vert)
+    const fs = sh(gl.FRAGMENT_SHADER, frag)
+    const prog = gl.createProgram()!
+    gl.attachShader(prog, vs)
+    gl.attachShader(prog, fs)
+    gl.linkProgram(prog)
+    return { prog, vs, fs }
+  }
+
+  /** 編好了：看有沒有成功（失敗的話把錯誤印出來） */
+  private finishProg(p: { key: keyof GpuRenderer['p']; prog: WebGLProgram; vs: WebGLShader; fs: WebGLShader }): boolean {
+    const gl = this.gl
+    const ok = gl.getProgramParameter(p.prog, gl.LINK_STATUS) as boolean
+    if (!ok) {
+      for (const s of [p.vs, p.fs]) {
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.warn('WebGL shader：', gl.getShaderInfoLog(s))
+      }
+      console.warn('WebGL shader：', gl.getProgramInfoLog(p.prog))
+    }
+    gl.deleteShader(p.vs)
+    gl.deleteShader(p.fs)
+    if (!ok) return false
+    this.built[p.key] = new Prog(gl, p.prog)
+    return true
+  }
+
+  /** shader 都好了：建不常變的資料的貼圖 */
+  private ready2(): void {
+    const gl = this.gl
     // 不常變的資料
     this.makeTex('terr', NSLOT * STRIDE, ROWS, gl.RGBA32F, gl.RGBA, gl.FLOAT)
     this.makeTex('hits', BINS, NP, gl.R32F, gl.RED, gl.FLOAT)
@@ -882,13 +983,39 @@ const DRAW_BUFS = [
 ]
 
 let shared: GpuRenderer | null | undefined
+/** 分段載入時正在編的那一個（編好了變成 shared） */
+let staged: GpuRenderer | null = null
 
-/** 精緻模式的 GPU 畫面（第一次用到才建；沒有 WebGL2、或少了需要的功能就是 null） */
+/** 精緻模式的 GPU 畫面（第一次用到才建；沒有 WebGL2、或少了需要的功能就是 null）。分段載入還沒編完的話現在一次編完 */
 export function getGpu(): GpuRenderer | null {
   if (shared === undefined) {
     const gl = getWebGL()
-    shared = gl ? new GpuRenderer(gl) : null
+    if (staged) {
+      while (!staged.advance()) {
+        // 編完
+      }
+      shared = staged
+      staged = null
+    } else shared = gl ? new GpuRenderer(gl) : null
     if (shared && !shared.ready) shared = null
   }
   return shared
+}
+
+/**
+ * 分段載入：GPU 的 shader 編一點（能平行編的話全部丟出去、每一格看好了沒；不能的話一格編一個）。
+ * 回傳編了幾成（0～1；1 = 好了，或者不能用 GPU：getGpu() 會是 null）
+ */
+export function prepareGpu(): number {
+  if (shared !== undefined) return 1
+  const gl = getWebGL()
+  if (!gl) {
+    shared = null
+    return 1
+  }
+  staged ??= new GpuRenderer(gl, true)
+  if (!staged.advance()) return staged.progress
+  shared = staged.ready ? staged : null
+  staged = null
+  return 1
 }

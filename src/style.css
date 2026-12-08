@@ -28,6 +28,8 @@ body {
   height: 100%;
   background: var(--bg);
   color: var(--fg);
+  /* 手機：不要下拉重新整理、不要整頁彈來彈去（要設在 html，捲動的是它） */
+  overscroll-behavior: none;
 }
 
 body {
@@ -691,4 +693,539 @@ html[data-input="touch"] .btn.icon {
   .scope {
     display: none;
   }
+}
+
+/* ── 觸控（ui/touch-ui.ts）：手機、平板橫拿，左手搖桿、右手按鈕，其他地方是做手勢的觸控板 ──────────
+ * 鍵盤的時候整層藏起來（鍵盤的控制列、按鍵提示不變）。畫面滿版（連瀏海、圓角後面都畫，看得到的世界大一點），
+ * 儀表、搖桿、按鈕縮在 safe-area 裡面（不被瀏海、圓角、Home 條擋到、不會誤觸系統手勢）。
+ * 按鈕半透明（後面的岩石、回波看得到），大小照螢幕的短邊（vmin），在小手機、平板上拇指都按得到、又不會太大蓋住畫面
+ */
+html[data-input="keyboard"] .touch,
+html[data-input="keyboard"] .keys.gest,
+html[data-input="keyboard"] .weld,
+html[data-input="touch"] .keys:not(.gest) {
+  display: none;
+}
+
+html[data-input="touch"] .scene {
+  padding: 0;
+}
+
+html[data-input="touch"] .hud .top {
+  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right)) 0
+    max(var(--gap), env(safe-area-inset-left));
+}
+
+.touch {
+  /* 搖桿的半徑、PING 鈕、小鈕的大小；離邊多遠 */
+  --R: clamp(42px, 12vmin, 68px);
+  --B: clamp(56px, 16vmin, 80px);
+  --b: clamp(40px, 11vmin, 56px);
+  --edge: clamp(10px, 3vmin, 22px);
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.touch .tpad,
+.touch .tzone {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* 觸控板：整個畫面（搖桿的範圍、按鈕疊在上面） */
+.touch .tpad {
+  inset: 0;
+}
+
+/* 搖桿的範圍：左半邊的下面大半（上面是儀表；浮動搖桿：這裡哪裡按下去搖桿就出現在那裡） */
+.touch .tzone {
+  left: 0;
+  bottom: 0;
+  width: 42%;
+  height: 80%;
+}
+
+/* 搖桿：沒按的時候在左下角（淡淡的，知道它在那裡），按下去跑到拇指下面 */
+.joy {
+  position: absolute;
+  left: calc(env(safe-area-inset-left) + var(--edge) + var(--R) + 8px);
+  top: calc(100% - env(safe-area-inset-bottom) - var(--edge) - var(--R) - 4px);
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  opacity: 0.42;
+  transition: left 0.16s ease-out, top 0.16s ease-out, opacity 0.16s;
+}
+
+.joy.held {
+  opacity: 0.8;
+  transition: opacity 0.08s;
+}
+
+.joy .ring,
+.joy .knob {
+  position: absolute;
+  border-radius: 50%;
+  translate: -50% -50%;
+}
+
+.joy .ring {
+  width: calc(2 * var(--R));
+  height: calc(2 * var(--R));
+  border: 1.5px solid rgba(95, 255, 215, 0.42);
+  background: radial-gradient(circle, rgba(0, 10, 12, 0.18) 40%, rgba(0, 10, 12, 0.42));
+  box-shadow: inset 0 0 14px rgba(95, 255, 215, 0.1);
+}
+
+.joy .knob {
+  width: calc(0.84 * var(--R));
+  height: calc(0.84 * var(--R));
+  margin: 0;
+  border: 1.5px solid rgba(95, 255, 215, 0.75);
+  background: rgba(95, 255, 215, 0.2);
+  box-shadow: 0 0 10px rgba(95, 255, 215, 0.25);
+}
+
+/* 翻覆：搖桿亮起來，兩邊的 ◀ ▶ 是要甩的方向（下一下要甩的那邊亮、一跳一跳） */
+.joy .arr {
+  display: none;
+  position: absolute;
+  top: 0;
+  translate: -50% -50%;
+  color: var(--dim);
+  font: bold 1.5em Menlo, "DejaVu Sans Mono", Consolas, monospace;
+}
+
+.joy .arr.l {
+  left: calc(-1 * var(--R) - 0.8em);
+}
+
+.joy .arr.r {
+  left: calc(var(--R) + 0.8em);
+}
+
+.joy.shake {
+  opacity: 0.95;
+}
+
+.joy.shake .arr {
+  display: block;
+  opacity: 0.45;
+}
+
+.joy.shake.wl .arr.l,
+.joy.shake.wr .arr.r {
+  opacity: 1;
+  color: var(--fg);
+  text-shadow: 0 0 8px var(--accent);
+  animation: arr-pulse 0.3s steps(2, jump-none) infinite alternate;
+}
+
+.joy.good .ring {
+  border-color: #7dffc0;
+  box-shadow: 0 0 18px rgba(125, 255, 192, 0.6);
+}
+
+@keyframes arr-pulse {
+  to {
+    scale: 1.25;
+  }
+}
+
+/* 右手的按鈕：PING 在拇指放著的右下角，探照燈在它左邊、自動聲納在它上面（拇指一轉就按得到） */
+.tacts {
+  position: absolute;
+  right: calc(env(safe-area-inset-right) + var(--edge));
+  bottom: calc(env(safe-area-inset-bottom) + var(--edge));
+  width: calc(var(--B) + var(--b) + 12px);
+  height: calc(var(--B) + var(--b) + 12px);
+  pointer-events: none;
+}
+
+.tbtn {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1.5px solid rgba(95, 255, 215, 0.36);
+  border-radius: 50%;
+  background: rgba(0, 10, 12, 0.32);
+  color: rgba(216, 230, 226, 0.82);
+  font: inherit;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.12s, color 0.12s, scale 0.08s;
+}
+
+.tbtn.ping {
+  right: 0;
+  bottom: 0;
+  width: var(--B);
+  height: var(--B);
+  border-color: rgba(95, 255, 215, 0.62);
+  color: var(--accent);
+  letter-spacing: 0.08em;
+}
+
+.tbtn.light {
+  right: calc(var(--B) + 12px);
+  bottom: 2px;
+  width: var(--b);
+  height: var(--b);
+}
+
+.tbtn.auto {
+  right: 2px;
+  bottom: calc(var(--B) + 12px);
+  width: var(--b);
+  height: var(--b);
+  font-size: 0.9em;
+}
+
+/* 開著（探照燈、自動聲納）：框亮起來 */
+.tbtn.on {
+  border-color: rgba(95, 255, 215, 0.8);
+  color: var(--fg);
+  box-shadow: 0 0 10px rgba(95, 255, 215, 0.28);
+}
+
+/* 按下去：亮起來、縮一點（手指蓋住了也看得到旁邊在亮） */
+.tbtn.pressed {
+  background: rgba(95, 255, 215, 0.55);
+  color: #001a14;
+  scale: 0.92;
+  transition: none;
+}
+
+/* 選單、全螢幕：下面正中間，兩個拇指之間（不會誤按），小小的 */
+.tsys {
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 6px);
+  translate: -50% 0;
+  display: flex;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.tbtn.sys {
+  position: relative;
+  width: 38px;
+  height: 34px;
+  border-radius: 8px;
+  opacity: 0.6;
+  font-size: 1.2em;
+}
+
+/* 手指放下、滑過的地方噴的字（* 火花、≈ 刷、· 滑）：手勢有沒有被收到一眼就看得到 */
+.tfx {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tfx > i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  font: bold 1.3em/1 Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  font-style: normal;
+  white-space: pre;
+  color: var(--fg);
+  animation-duration: 0.45s;
+  animation-timing-function: ease-out;
+  animation-fill-mode: forwards;
+}
+
+/* 兩個一樣的動畫輪流用：換名字動畫才會從頭播 */
+.tfx > i.a {
+  animation-name: fx-a;
+}
+
+.tfx > i.b {
+  animation-name: fx-b;
+}
+
+@keyframes fx-a {
+  from {
+    opacity: 1;
+    scale: 0.6;
+  }
+  to {
+    opacity: 0;
+    scale: 1.7;
+  }
+}
+
+@keyframes fx-b {
+  from {
+    opacity: 1;
+    scale: 0.6;
+  }
+  to {
+    opacity: 0;
+    scale: 1.7;
+  }
+}
+
+/* 敲冰：冰藍色、大一點 */
+.tfx > i.tap {
+  color: #dff6ff;
+  text-shadow: 0 0 10px rgba(160, 220, 255, 0.95);
+  font-size: 2em;
+}
+
+/* 焊：火花 */
+.tfx > i.spark {
+  color: var(--warm);
+  text-shadow: 0 0 8px rgba(255, 196, 100, 0.95);
+}
+
+.tfx > i.rub {
+  color: var(--accent);
+  text-shadow: 0 0 6px rgba(95, 255, 215, 0.7);
+}
+
+.tfx > i.hold {
+  color: var(--accent);
+  animation-duration: 0.9s;
+}
+
+/* 觸控的手勢提示（ui/gesture-prompt.ts）：跟鍵帽同一套樣子；正在演的卡片亮著，排在後面的暗著等 */
+.keys .cap.live {
+  color: var(--k-hi);
+  text-shadow: 0 0 6px var(--k-glow);
+}
+
+.keys.gest .cap.wait {
+  opacity: 0.4;
+}
+
+/* 舵卡死：現在要滑的那一個往那個方向一直滑出去 */
+.keys .cap.next.f-left {
+  animation: fl-left 0.7s ease-in infinite;
+}
+
+.keys .cap.next.f-right {
+  animation: fl-right 0.7s ease-in infinite;
+}
+
+.keys .cap.next.f-up {
+  animation: fl-up 0.7s ease-in infinite;
+}
+
+.keys .cap.next.f-down {
+  animation: fl-down 0.7s ease-in infinite;
+}
+
+@keyframes fl-left {
+  70% {
+    translate: -0.7em 0;
+    opacity: 0.25;
+  }
+}
+
+@keyframes fl-right {
+  70% {
+    translate: 0.7em 0;
+    opacity: 0.25;
+  }
+}
+
+@keyframes fl-up {
+  70% {
+    translate: 0 -0.6em;
+    opacity: 0.25;
+  }
+}
+
+@keyframes fl-down {
+  70% {
+    translate: 0 0.6em;
+    opacity: 0.25;
+  }
+}
+
+/* 破洞：洞的四周一圈焊道，畫了多少圈就亮多少 */
+.weld {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font: bold 1.15em/1 Menlo, "DejaVu Sans Mono", Consolas, monospace;
+}
+
+.weld > b {
+  position: absolute;
+  left: -0.3em;
+  top: -0.5em;
+  color: rgba(255, 196, 100, 0.6);
+  text-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+}
+
+.weld > b.on {
+  color: #ffe0a8;
+  text-shadow: 0 0 6px rgba(255, 196, 100, 0.95);
+}
+
+/* 觸控的選單：鍵盤時下面那一排控制列，觸控的時候收起來，按 ≡ 浮在下面正中間（方向、PING、探照燈、自動聲納在右手邊了，不用再放） */
+html[data-input="touch"] .controls {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 50px);
+  translate: -50% 0;
+  z-index: 3;
+  width: max-content;
+  max-width: calc(100% - 2 * max(var(--gap), env(safe-area-inset-left), env(safe-area-inset-right)));
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(2, 6, 6, 0.94);
+}
+
+html[data-input="touch"] .scene.menu .controls {
+  display: block;
+}
+
+html[data-input="touch"] .controls .row {
+  flex-wrap: wrap;
+  justify-content: center;
+  overflow: visible;
+}
+
+html[data-input="touch"] .controls .display {
+  display: flex;
+}
+
+html[data-input="touch"] .controls .pad,
+html[data-input="touch"] .controls .btn.ping,
+html[data-input="touch"] .controls .btn.auto,
+html[data-input="touch"] .controls .btn.light {
+  display: none;
+}
+
+/* 觸控的時候下面的說明、搶修面板往上一點、窄一點（兩個下角是搖桿、按鈕） */
+html[data-input="touch"] .repair {
+  bottom: calc(env(safe-area-inset-bottom) + 48px);
+  max-width: 52%;
+}
+
+/* 開場的說明：兩行、小一點（手機橫拿畫面很矮，潛水艇上下的空間不多） */
+html[data-input="touch"] .banner {
+  bottom: 24%;
+  max-width: 56%;
+  padding: 0.4em 1em;
+  font-size: 0.85em;
+  line-height: 1.45;
+}
+
+/*
+ * 警告（只有短句，sonar-scene.ts 切掉冒號後面的說明）：放到下方正中間、搖桿和按鈕中間的空處。
+ * 放在上面的話會壓到信標的面板（畫面很矮，22% 的高度就在面板上）
+ */
+html[data-input="touch"] .warn {
+  top: auto;
+  bottom: calc(env(safe-area-inset-bottom) + 10px);
+  padding: 0.15em 0.7em;
+  font-size: 0.85em;
+}
+
+html[data-input="touch"] .perf {
+  bottom: auto;
+  top: 45%;
+  right: max(var(--gap), env(safe-area-inset-right));
+}
+
+/* 直的手機：蓋一層「橫著拿」，手機的圖一直轉成橫的（鎖不了方向的瀏覽器；sonar-scene.ts 同時暫停） */
+.rotate {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2.2em;
+  background: #000;
+  color: var(--accent);
+  letter-spacing: 0.2em;
+}
+
+.rotate pre {
+  margin: 0;
+  font: 1.6em/1 Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  text-shadow: 0 0 8px rgba(95, 255, 215, 0.5);
+  animation: rotate-phone 2.4s ease-in-out infinite;
+}
+
+@keyframes rotate-phone {
+  0%,
+  25% {
+    rotate: 0deg;
+  }
+  55%,
+  100% {
+    rotate: -90deg;
+  }
+}
+
+@media (orientation: portrait) {
+  html[data-input="touch"] .rotate {
+    display: flex;
+  }
+}
+
+/*
+ * 分段載入（sonar-scene.ts 的 loadStep()）：第一次整個蓋住（字型、GPU 的 shader、地形都還沒好，沒東西可以畫），
+ * 之後換地形、重來的時候上一格的畫面留著、蓋一層半透明。進度條是字（跟儀表一樣）
+ */
+.loading {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.loading.first {
+  background: #000;
+}
+
+.loading .lbox {
+  padding: 0.8em 1.4em 0.9em;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
+  background: rgba(0, 8, 10, 0.88);
+  text-align: center;
+  font-family: Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  line-height: 1.6;
+}
+
+.loading .ltitle {
+  color: var(--accent);
+  letter-spacing: 0.1em;
+}
+
+.loading .lbar {
+  color: var(--accent);
+  white-space: pre;
+  text-shadow: 0 0 6px rgba(95, 255, 215, 0.5);
+}
+
+.loading .lwhat {
+  color: var(--dim);
+  font-size: 0.85em;
 }

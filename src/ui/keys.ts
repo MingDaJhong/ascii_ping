@@ -95,11 +95,26 @@ interface Row {
 const tmp = { x: 0, y: 0 }
 const scr = { x: 0, y: 0 }
 
+/**
+ * 潛水艇正上方的那一點（畫面區裡的 CSS 像素，寫到 out）：對著指揮塔，在天線頂再高一點。高度照船身的中間算（不照天線頂轉）：
+ * 平常的俯仰、搖晃不會讓提示上上下下；翹起來（翻覆、被噴斜）的時候照翹了多少往上移（翹到垂直的時候在翹起來的那一頭上面）。
+ * 鍵盤的按鍵提示、觸控的手勢提示（gesture-prompt.ts）都放在這裡
+ */
+export function anchorAbove(w: World, box: Box, out: { x: number; y: number }): void {
+  toWorld(w.pose(), SAIL_C, BODY_MID, tmp)
+  const a = w.tilt
+  const ay = tmp.y + HALF_L * Math.abs(Math.sin(a)) + HALF_H * Math.abs(Math.cos(a)) + LIFT
+  toScreen(w, box, tmp.x, ay, out)
+}
+
 export class KeyPrompt {
   readonly el: HTMLElement
   private rows: Row[] = []
   private px = NaN
   private py = NaN
+  /** 整組多高（像素；列數變了才重量）：放不下的時候往下移，不要超出畫面的上緣 */
+  private hPx = 0
+  private nShown = -1
 
   constructor() {
     const inner = h('div', { class: 'in' })
@@ -173,10 +188,17 @@ export class KeyPrompt {
     }
     for (let r = n; r < this.rows.length; r++) this.rows[r].el.classList.add('empty')
     this.el.classList.toggle('empty', n === 0)
-    if (n === 0) return false
+    if (n === 0) {
+      this.nShown = 0
+      return false
+    }
     const fb = w.t - F.fbT < FB
     this.el.classList.toggle('good', fb && F.fbOk)
     this.el.classList.toggle('bad', fb && !F.fbOk)
+    if (n !== this.nShown) {
+      this.nShown = n
+      this.hPx = (this.el.firstElementChild as HTMLElement).offsetHeight
+    }
     this.place(w, box)
     return true
   }
@@ -236,10 +258,9 @@ export class KeyPrompt {
    * 平常的俯仰、搖晃不會讓提示上上下下；翹起來（翻覆、被噴斜）的時候照翹了多少往上移（翹到垂直的時候在翹起來的那一頭上面）
    */
   private place(w: World, box: Box): void {
-    toWorld(w.pose(), SAIL_C, BODY_MID, tmp)
-    const a = w.tilt
-    const ay = tmp.y + HALF_L * Math.abs(Math.sin(a)) + HALF_H * Math.abs(Math.cos(a)) + LIFT
-    toScreen(w, box, tmp.x, ay, scr)
+    anchorAbove(w, box, scr)
+    // 矮的畫面、船翹起來的時候船上面放不下：貼著畫面的上緣（不要跑出去）
+    scr.y = Math.max(scr.y, box.y + this.hPx + 4)
     if (scr.x === this.px && scr.y === this.py) return
     this.px = scr.x
     this.py = scr.y

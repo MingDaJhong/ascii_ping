@@ -1,0 +1,264 @@
+/**
+ * 觸控的搶修提示：浮在潛水艇正上方（跟鍵盤的按鍵提示 keys.ts 同一個位置、同一組顏色），用字畫的小卡片「演」要做的手勢，
+ * 眼睛不用離開船，也不用讀字：
+ *
+ *   ╭───────╮  翻覆：搖桿頭在 ◀ ▶ 中間來回（左手的搖桿左右快甩；搖桿旁邊的 ◀ ▶ 亮的是下一下要甩的那邊）
+ *   │◀──●──▶│
+ *   ╰───────╯
+ *   纏住：●≈≈ 在一條上面快速來回（來回刷）   冰封：( ● ) 一圈一圈地點（連點）
+ *   當機：● 按著，裡面的格子充滿（按住）      破洞：一個點繞著洞 o 轉（畫圈），洞的四周一圈 · 照畫了多少變成 *（焊道）
+ *   舵卡死：照順序排的箭頭 ━━▶ ▲ …（滑的方向）：按過的變綠，現在要滑的那一個往那個方向一直滑出去
+ *
+ * 每一列下面一條進度條（冰封、破洞連正在裂、正在焊的那一塊也算進去，停下來會看到退回去）。
+ * 觸控板一次修一種（touch-repair.ts 的 PAD_ORDER），排在後面的那一種暗著等；修對一下整組變綠、滑錯變紅晃一下（跟鍵帽一樣）。
+ * 卡片的每一格動畫都是先排好的字串，每一格只在換格的時候碰 DOM
+ */
+import { FAULT, MAX_ACTIVE, NEED_ICE, NEED_PATCH, SEQ_KEYS } from '../core/fault'
+import { toWorld } from '../core/sub'
+import type { World } from '../core/world'
+import { anchorAbove } from './keys'
+import { toScreen, type Box } from './marks'
+import { h, setText } from './stage'
+import { WELD_TURNS, type TouchRepair } from './touch-repair'
+
+/** 一列最多幾格（舵卡死的順序最長 Faults.seq 的長度） */
+const CELLS = 8
+/** 一列一種故障，照這個順序（跟鍵盤的提示一樣：最要緊的在上面） */
+const ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+const FB = 0.18
+const BAR_N = 9
+/** 焊道：洞的四周幾個點、離洞多遠（em：跟著字的大小） */
+const RING_N = 16
+const RING_R = 2.1
+
+/** 卡片：圓角框，裡面一行 7 格 */
+const IN_W = 7
+const card = (inner: string): string => `╭${'─'.repeat(IN_W)}╮\n│${inner}│\n╰${'─'.repeat(IN_W)}╯`
+
+/** 翻覆：搖桿頭在 ◀ ▶ 中間來回 */
+const SHAKE: string[] = []
+for (const p of [0, 1, 2, 3, 4, 3, 2, 1]) {
+  let s = ''
+  for (let i = 0; i < 5; i++) s += i === p ? '●' : '─'
+  SHAKE.push(card(`◀${s}▶`))
+}
+/** 纏住：手指快速來回，後面拖著兩格 ≈ */
+const SCRUB: string[] = []
+for (const [p, d] of [[0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [5, 1], [6, -1], [5, -1], [4, -1], [3, -1], [2, -1], [1, -1]]) {
+  let s = ''
+  for (let i = 0; i < IN_W; i++) s += i === p ? '●' : i === p - d || i === p - 2 * d ? '≈' : '·'
+  SCRUB.push(card(s))
+}
+/** 冰封：點下去、一圈一圈擴散 */
+const TAP = ['   ·   ', '   ●   ', '  (●)  ', ' ( ● ) ', '(  ●  )', '       '].map(card)
+/** 當機：按著（0）、充電到幾格（1～5） */
+const HOLD: string[] = [card('   ●   ')]
+for (let n = 1; n <= 5; n++) HOLD.push(card(` ${'█'.repeat(n)}${'·'.repeat(5 - n)} `))
+/** 破洞：5 × 3 的一圈，點繞著洞 o 轉，後面留一顆火花 *（寬度補到跟卡片一樣 9 格） */
+const RING_AT = [[1, 0], [2, 0], [3, 0], [4, 1], [3, 2], [2, 2], [1, 2], [0, 1]]
+const WELD: string[] = []
+for (let i = 0; i < RING_AT.length; i++) {
+  const g = [[...'     '], [...'     '], [...'     ']]
+  for (const [x, y] of RING_AT) g[y][x] = '·'
+  g[1][2] = 'o'
+  const [px, py] = RING_AT[(i + RING_AT.length - 1) % RING_AT.length]
+  g[py][px] = '*'
+  const [cx, cy] = RING_AT[i]
+  g[cy][cx] = '●'
+  WELD.push(g.map((r) => `  ${r.join('')}  `).join('\n'))
+}
+/** 舵卡死：要滑的方向（圓角框，裡面 3 格） */
+const FLICK: Record<string, string> = {}
+for (const [k, s] of [['left', '◀━━'], ['right', '━━▶'], ['up', ' ▲ '], ['down', ' ▼ ']]) FLICK[k] = `╭───╮\n│${s}│\n╰───╯`
+const BAR_FILL: string[] = []
+const BAR_REST: string[] = []
+for (let k = 0; k <= BAR_N; k++) {
+  BAR_FILL.push('█'.repeat(k))
+  BAR_REST.push('·'.repeat(BAR_N - k))
+}
+
+interface Cell {
+  el: HTMLElement
+  text: string
+  cls: string
+}
+
+interface Row {
+  el: HTMLElement
+  cells: Cell[]
+  bar: HTMLElement
+  fill: HTMLElement
+  rest: HTMLElement
+  prog: number
+}
+
+const tmp = { x: 0, y: 0 }
+const scr = { x: 0, y: 0 }
+
+export class GesturePrompt {
+  readonly el: HTMLElement
+  /** 洞的四周一圈（焊道）：疊在畫面上，位置跟著洞 */
+  readonly ring: HTMLElement
+  private rows: Row[] = []
+  private dots: HTMLElement[] = []
+  private lit = -1
+  private litDir = 0
+  private px = NaN
+  private py = NaN
+  private rx = NaN
+  private ry = NaN
+  /** 整組多高（像素；列數變了才重量）：放不下的時候往下移，不要超出畫面的上緣 */
+  private hPx = 0
+  private nShown = -1
+
+  constructor() {
+    const inner = h('div', { class: 'in' })
+    for (let r = 0; r < MAX_ACTIVE; r++) {
+      const line = h('div', { class: 'line' })
+      const cells: Cell[] = []
+      for (let i = 0; i < CELLS; i++) {
+        const el = h('span', { class: 'cap empty' })
+        line.append(el)
+        cells.push({ el, text: '', cls: '' })
+      }
+      const fill = h('span', { class: 'f' })
+      const rest = h('span', { class: 'r' })
+      const bar = h('span', { class: 'kbar' }, '[', fill, rest, ']')
+      const el = h('div', { class: 'krow empty' }, line, bar)
+      inner.append(el)
+      this.rows.push({ el, cells, bar, fill, rest, prog: -1 })
+    }
+    this.el = h('div', { class: 'keys gest empty', 'aria-hidden': 'true' }, inner)
+    this.ring = h('div', { class: 'weld empty', 'aria-hidden': 'true' })
+    for (let j = 0; j < RING_N; j++) {
+      // 從正上面開始順時針（畫面的 y 往下）
+      const a = -Math.PI / 2 + (2 * Math.PI * j) / RING_N
+      const d = h('b', {}, '·')
+      d.style.transform = `translate(${(RING_R * Math.cos(a)).toFixed(3)}em, ${(RING_R * Math.sin(a)).toFixed(3)}em)`
+      this.ring.append(d)
+      this.dots.push(d)
+    }
+  }
+
+  /**
+   * 每一格：哪幾種故障要修、現在演哪一格動畫、進度；整組放在潛水艇的正上方，破洞的話洞的四周畫焊道。
+   * 回傳有沒有顯示（有的話畫面上方的警告藏起來，跟鍵盤的提示一樣）
+   */
+  update(w: World, box: Box, R: TouchRepair): boolean {
+    const F = w.faults
+    const lv = w.level
+    let n = 0
+    const on = !!lv && !lv.done && box.w > 0
+    if (on) {
+      const t = w.t
+      for (const k of ORDER) {
+        if (F.sev[k] === 0 || n >= this.rows.length) continue
+        const row = this.rows[n]
+        // 翻覆用搖桿（翹到底了才甩得動）；其他的要輪到觸控板修這一種才動，不然暗著等
+        const live = k === FAULT.FLIP ? F.flipE > 0.8 : k === R.pad
+        let used = 0
+        if (k === FAULT.JAM) {
+          for (let i = 0; i < F.seqN && used < CELLS; i++) {
+            const key = SEQ_KEYS[F.seq[i]]
+            this.cell(row.cells[used++], FLICK[key], i < F.seqK ? 'done' : i === F.seqK && live ? `next f-${key}` : 'idle')
+          }
+        } else this.cell(row.cells[used++], this.icon(k, t, R), live ? 'live' : 'wait')
+        for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
+        this.progress(row, k === FAULT.JAM ? -1 : this.progOf(w, k, R))
+        row.el.classList.remove('empty')
+        n++
+      }
+    }
+    for (let r = n; r < this.rows.length; r++) this.rows[r].el.classList.add('empty')
+    this.el.classList.toggle('empty', n === 0)
+    if (n === 0) this.nShown = 0
+    this.weldRing(w, box, R, on && R.pad === FAULT.BREACH)
+    if (n === 0) return false
+    const fb = w.t - F.fbT < FB
+    this.el.classList.toggle('good', fb && F.fbOk)
+    this.el.classList.toggle('bad', fb && !F.fbOk)
+    if (n !== this.nShown) {
+      this.nShown = n
+      this.hPx = (this.el.firstElementChild as HTMLElement).offsetHeight
+    }
+    anchorAbove(w, box, scr)
+    // 矮的畫面、船翹起來的時候船上面放不下：貼著畫面的上緣（不要跑出去）
+    scr.y = Math.max(scr.y, box.y + this.hPx + 4)
+    if (scr.x !== this.px || scr.y !== this.py) {
+      this.px = scr.x
+      this.py = scr.y
+      this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
+    }
+    return true
+  }
+
+  /** 卡片現在演到哪一格 */
+  private icon(k: number, t: number, R: TouchRepair): string {
+    const f = (frames: string[], dt: number): string => frames[Math.floor(t / dt) % frames.length]
+    switch (k) {
+      case FAULT.FLIP: return f(SHAKE, 0.06)
+      case FAULT.TANGLE: return f(SCRUB, 0.05)
+      case FAULT.FREEZE: return f(TAP, 0.1)
+      case FAULT.BREACH: return f(WELD, 0.1)
+      case FAULT.POWER: return HOLD[R.pad === FAULT.POWER && R.fingers > 0 ? 1 + Math.min(4, Math.floor(R.charge * 5)) : 0]
+    }
+    return ''
+  }
+
+  /** 進度：冰封、破洞連正在裂、正在焊的那一塊也算進去（停下來會看到它退回去） */
+  private progOf(w: World, k: number, R: TouchRepair): number {
+    const F = w.faults
+    let p = F.prog[k]
+    if (k === FAULT.FREEZE && R.pad === k) p += R.crack / NEED_ICE[F.sev[k]]
+    if (k === FAULT.BREACH && R.pad === k) p += Math.abs(R.turn) / (2 * Math.PI * WELD_TURNS) / NEED_PATCH[F.sev[k]]
+    return p
+  }
+
+  private cell(c: Cell, text: string, cls: string): void {
+    if (c.text !== text) {
+      c.text = text
+      setText(c.el, text)
+    }
+    if (c.cls !== cls) {
+      c.cls = cls
+      c.el.className = text ? `cap ${cls}` : 'cap empty'
+    }
+  }
+
+  private progress(row: Row, p: number): void {
+    row.bar.classList.toggle('empty', p < 0)
+    if (p < 0) return
+    const q = Math.round(Math.max(0, Math.min(1, p)) * BAR_N)
+    if (q === row.prog) return
+    row.prog = q
+    setText(row.fill, BAR_FILL[q])
+    setText(row.rest, BAR_REST[q])
+  }
+
+  /** 破洞的四周一圈焊道：畫了多少圈就亮多少（從正上面開始，往畫的方向亮過去） */
+  private weldRing(w: World, box: Box, R: TouchRepair, on: boolean): void {
+    this.ring.classList.toggle('empty', !on)
+    if (!on) return
+    const F = w.faults
+    toWorld(w.pose(), F.holeU, F.holeV, tmp)
+    toScreen(w, box, tmp.x, tmp.y, scr)
+    if (scr.x !== this.rx || scr.y !== this.ry) {
+      this.rx = scr.x
+      this.ry = scr.y
+      this.ring.style.transform = `translate(${scr.x}px, ${scr.y}px)`
+    }
+    const lit = Math.min(RING_N, Math.floor((Math.abs(R.turn) / (2 * Math.PI * WELD_TURNS)) * RING_N))
+    const dir = R.turn < 0 ? -1 : 1
+    if (lit === this.lit && dir === this.litDir) return
+    this.lit = lit
+    this.litDir = dir
+    for (let j = 0; j < RING_N; j++) {
+      // 順時針畫的話從正上面往右亮，逆時針往左亮
+      const i = dir > 0 ? j : (RING_N - j) % RING_N
+      const d = this.dots[i]
+      const hot = j < lit
+      setText(d, hot ? '*' : '·')
+      d.className = hot ? 'on' : ''
+    }
+  }
+}

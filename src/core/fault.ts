@@ -298,74 +298,104 @@ export class Faults {
 
   /**
    * 按了一個鍵（剛按下去的那一下；按住不放的重複不算）。修故障用掉的話回傳 true：
-   * 空白鍵沒用掉的話畫面那一層照常發聲納；方向鍵不管有沒有用掉都照常駕駛
+   * 空白鍵沒用掉的話畫面那一層照常發聲納；方向鍵不管有沒有用掉都照常駕駛。
+   * 鍵盤用這個；觸控的手勢（ui/touch-repair.ts）直接叫下面每一種故障自己的動作（rockLR、jerk、nudge、hit），
+   * 進度、修好、回饋都是同一套
    */
   press(key: FaultKey, t: number): boolean {
     let used = false
     // 翻覆：← → 交替（同一邊連按不算）
-    if (this.sev[FAULT.FLIP] > 0 && this.flipE > 0.8 && (key === 'left' || key === 'right')) {
-      const d = key === 'left' ? -1 : 1
-      if (d !== this.lastLR) {
-        this.prog[FAULT.FLIP] += 1 / NEED_FLIP[this.sev[FAULT.FLIP]]
-        this.rockSign = -this.rockSign
-        this.rock = 0.3 * this.rockSign * (0.5 + this.prog[FAULT.FLIP])
-        this.feedback(true, t)
-        if (this.prog[FAULT.FLIP] >= 1 - 1e-9) this.fixed(FAULT.FLIP, t)
-      }
-      this.lastLR = d
-      used = true
-    }
+    if (key === 'left' || key === 'right') used = this.rockLR(key === 'left' ? -1 : 1, t)
     // 纏住：↑ ↓ 連按（交替比較快：同一個鍵連按只算一半）
-    if (this.sev[FAULT.TANGLE] > 0 && (key === 'up' || key === 'down')) {
-      const d = key === 'up' ? 1 : -1
-      this.prog[FAULT.TANGLE] += (d !== this.lastUD ? 1 : 0.5) / NEED_TANGLE[this.sev[FAULT.TANGLE]]
-      this.lastUD = d
-      this.feedback(true, t)
-      if (this.prog[FAULT.TANGLE] >= 1 - 1e-9) this.fixed(FAULT.TANGLE, t)
-      used = true
-    }
-    // 舵卡死：照順序按（翻覆、纏住在用的鍵也照樣算：兩種一起來的時候不會卡死）
-    if (this.sev[FAULT.JAM] > 0 && key !== 'space') {
-      const want = SEQ_KEYS[this.seq[this.seqK]]
-      if (key === want) {
-        this.seqK++
-        this.prog[FAULT.JAM] = this.seqK / this.seqN
-        this.feedback(true, t)
-        if (this.seqK >= this.seqN) this.fixed(FAULT.JAM, t)
-      } else if (!used) {
-        // 按錯：從頭來（翻覆、纏住正在用這個鍵的話不算錯）
-        this.seqK = 0
-        this.prog[FAULT.JAM] = 0
-        this.feedback(false, t)
-      }
-      used = true
-    }
+    if (key === 'up' || key === 'down') used = this.jerk(key === 'up' ? 1 : -1, t) || used
+    // 舵卡死：照順序按（翻覆、纏住在用的鍵也照樣算：兩種一起來的時候不會卡死；按錯了也不算錯）
+    if (key !== 'space' && this.nudge(key, t, used)) used = true
     // 破洞、冰封、系統當機：空白鍵抓時機
     if (key === 'space') {
       const k = this.qteFor
       if (k < 0) return used
       if (t < this.qteLock) return true
-      const need = k === FAULT.BREACH ? NEED_PATCH : NEED_ICE
-      if (this.qteIn(t)) {
-        this.feedback(true, t)
-        if (k !== FAULT.POWER) {
-          this.prog[k] += 1 / need[this.sev[k]]
-          if (this.prog[k] >= 1 - 1e-9) this.fixed(k, t)
-        } else {
-          this.powerLeft *= 1 - POWER_HIT
-          this.prog[k] = 1 - this.powerLeft / POWER_T[this.sev[k]]
-          if (this.powerLeft < 0.6) this.fixed(k, t)
-        }
-        if (this.sev[k] > 0) this.newWindow()
-      } else {
+      if (this.qteIn(t)) this.hit(k, t)
+      else {
         // 按錯：冰又結回去一點（補丁被水沖開一點），一下子不能再按
         this.feedback(false, t)
-        if (k !== FAULT.POWER) this.prog[k] = Math.max(0, this.prog[k] - 0.5 / need[this.sev[k]])
+        if (k !== FAULT.POWER) {
+          const need = k === FAULT.BREACH ? NEED_PATCH : NEED_ICE
+          this.prog[k] = Math.max(0, this.prog[k] - 0.5 / need[this.sev[k]])
+        }
         this.qteLock = t + QTE_LOCK
       }
       return true
     }
     return used
+  }
+
+  /**
+   * 翻覆：往 d 那邊搖一下（-1 左、1 右；鍵盤的 ← →、觸控把搖桿左右甩）。要交替才算（同一邊連按不算），
+   * 翹到底了才搖得動。回傳有沒有用掉
+   */
+  rockLR(d: number, t: number): boolean {
+    if (this.sev[FAULT.FLIP] === 0 || this.flipE <= 0.8) return false
+    if (d !== this.lastLR) {
+      this.prog[FAULT.FLIP] += 1 / NEED_FLIP[this.sev[FAULT.FLIP]]
+      this.rockSign = -this.rockSign
+      this.rock = 0.3 * this.rockSign * (0.5 + this.prog[FAULT.FLIP])
+      this.feedback(true, t)
+      if (this.prog[FAULT.FLIP] >= 1 - 1e-9) this.fixed(FAULT.FLIP, t)
+    }
+    this.lastLR = d
+    return true
+  }
+
+  /**
+   * 纏住：螺旋槳往 d 抖一下（1 正轉、-1 反轉；鍵盤的 ↑ ↓、觸控在畫面上來回刷一下）。
+   * 一正一反交替算一下，同一個方向連著只算半下。回傳有沒有用掉
+   */
+  jerk(d: number, t: number): boolean {
+    if (this.sev[FAULT.TANGLE] === 0) return false
+    this.prog[FAULT.TANGLE] += (d !== this.lastUD ? 1 : 0.5) / NEED_TANGLE[this.sev[FAULT.TANGLE]]
+    this.lastUD = d
+    this.feedback(true, t)
+    if (this.prog[FAULT.TANGLE] >= 1 - 1e-9) this.fixed(FAULT.TANGLE, t)
+    return true
+  }
+
+  /**
+   * 舵卡死：往 key 那邊扳一下（鍵盤的方向鍵、觸控往那個方向滑一下）。照順序的話往下一個，錯了從頭來；
+   * lenient = true（別的故障正在用這個鍵）的時候錯了不算。回傳有沒有用掉
+   */
+  nudge(key: FaultKey, t: number, lenient = false): boolean {
+    if (this.sev[FAULT.JAM] === 0 || key === 'space') return false
+    if (key === SEQ_KEYS[this.seq[this.seqK]]) {
+      this.seqK++
+      this.prog[FAULT.JAM] = this.seqK / this.seqN
+      this.feedback(true, t)
+      if (this.seqK >= this.seqN) this.fixed(FAULT.JAM, t)
+    } else if (!lenient) {
+      this.seqK = 0
+      this.prog[FAULT.JAM] = 0
+      this.feedback(false, t)
+    }
+    return true
+  }
+
+  /**
+   * 破洞、冰封、系統當機：成功修了一下（鍵盤：抓時機抓準了；觸控：冰殼連點裂開一塊、補丁焊完一圈、按住重新開機充滿一次）。
+   * 冰封、破洞的進度加一格（NEED_ICE、NEED_PATCH），當機剩下的時間少 POWER_HIT
+   */
+  hit(k: number, t: number): void {
+    if (this.sev[k] === 0 || (k !== FAULT.BREACH && k !== FAULT.FREEZE && k !== FAULT.POWER)) return
+    this.feedback(true, t)
+    if (k !== FAULT.POWER) {
+      const need = k === FAULT.BREACH ? NEED_PATCH : NEED_ICE
+      this.prog[k] += 1 / need[this.sev[k]]
+      if (this.prog[k] >= 1 - 1e-9) this.fixed(k, t)
+    } else {
+      this.powerLeft *= 1 - POWER_HIT
+      this.prog[k] = 1 - this.powerLeft / POWER_T[this.sev[k]]
+      if (this.powerLeft < 0.6) this.fixed(k, t)
+    }
+    if (this.sev[k] > 0) this.newWindow()
   }
 
   /**

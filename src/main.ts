@@ -1,15 +1,18 @@
 /**
- * 進入點：建立聲納的畫面，每一格（requestAnimationFrame）更新，把鍵盤交給它。
+ * 進入點：建立聲納的畫面，每一格（requestAnimationFrame）更新，把鍵盤交給它（觸控的搖桿、按鈕在 ui/touch-ui.ts）。
  */
 import './style.css'
 import { FrameWatch, drawEvery } from './platform/calibrate'
-import { initInputMode, keyName } from './platform/input'
+import { initImmersive } from './platform/immersive'
+import { initInputMode, inputMode, keyName } from './platform/input'
 import { SonarScene } from './ui/sonar-scene'
 
 const MAX_FPS = 60 // 120 Hz 以上的螢幕也只畫大約 60 格（見 drawEvery()）
 
 const app = document.getElementById('app')!
 initInputMode()
+// 手機、平板：第一次手指放開進全螢幕、鎖成橫的（瀏覽器可以的話）、螢幕不要自己變暗、擋掉長按選單
+initImmersive(() => inputMode() === 'touch')
 const scene = new SonarScene()
 app.append(scene.root)
 
@@ -29,8 +32,9 @@ addEventListener('keyup', (e) => {
 })
 addEventListener('blur', () => scene.releaseAll())
 
-// iOS Safari：擋掉雙指縮放
+// iOS Safari：擋掉雙指縮放（touch-action 擋不到 Safari 自己的縮放手勢）
 document.addEventListener('gesturestart', (e) => e.preventDefault())
+document.addEventListener('gesturechange', (e) => e.preventDefault())
 
 const gaps = new FrameWatch(30)
 let every = 1

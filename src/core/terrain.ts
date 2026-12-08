@@ -76,19 +76,49 @@ export interface Shape {
   prune(x0: number, x1: number): void
 }
 
-export class Chunk {
-  /** 到岩壁的距離（公尺，岩石裡是負的），STRIDE × ROWS */
-  readonly sdf = new Float32Array(STRIDE * ROWS)
-  /** 岩石的種類（TMAT），STRIDE × ROWS（跟 sdf 一樣排，GPU 版一起上傳） */
-  readonly mat = new Uint8Array(STRIDE * ROWS)
-  /** 往外（岩石 → 海水）的法向量 */
-  readonly nx = new Float32Array(STRIDE * ROWS)
-  readonly ny = new Float32Array(STRIDE * ROWS)
-  /** 回波：什麼時候被打到（秒）、多強；CHUNK × ROWS */
-  readonly echoT = new Float32Array(CHUNK * ROWS).fill(-1e9)
-  readonly echoA = new Float32Array(CHUNK * ROWS)
+/** 一塊的資料（別的執行緒算好傳過來的；欄位跟 Chunk 一樣） */
+export interface ChunkData {
+  sdf: Float32Array
+  mat: Uint8Array
+  nx: Float32Array
+  ny: Float32Array
+  echoT: Float32Array
+  echoA: Float32Array
+}
 
-  constructor(readonly k: number) {}
+export class Chunk implements ChunkData {
+  /** 到岩壁的距離（公尺，岩石裡是負的），STRIDE × ROWS */
+  readonly sdf: Float32Array
+  /** 岩石的種類（TMAT），STRIDE × ROWS（跟 sdf 一樣排，GPU 版一起上傳） */
+  readonly mat: Uint8Array
+  /** 往外（岩石 → 海水）的法向量 */
+  readonly nx: Float32Array
+  readonly ny: Float32Array
+  /** 回波：什麼時候被打到（秒）、多強；CHUNK × ROWS */
+  readonly echoT: Float32Array
+  readonly echoA: Float32Array
+
+  /** d：別的執行緒算好的資料（直接拿來用，不用再配置） */
+  constructor(readonly k: number, d?: ChunkData) {
+    this.sdf = d?.sdf ?? new Float32Array(STRIDE * ROWS)
+    this.mat = d?.mat ?? new Uint8Array(STRIDE * ROWS)
+    this.nx = d?.nx ?? new Float32Array(STRIDE * ROWS)
+    this.ny = d?.ny ?? new Float32Array(STRIDE * ROWS)
+    this.echoT = d?.echoT ?? new Float32Array(CHUNK * ROWS).fill(-1e9)
+    this.echoA = d?.echoA ?? new Float32Array(CHUNK * ROWS)
+  }
+}
+
+/**
+ * 幫忙算地形塊的別的執行緒（platform/terrain-farm.ts 用 Web Worker；core 不管怎麼做到的）。
+ * 關卡的一塊要算一兩百毫秒（手機更久），在主執行緒每一格只能分一點點時間慢慢算，潛水艇開快一點就追不上，
+ * 追不上就只好在畫面那一格當場整塊算完（整個畫面卡住）。交給別的執行緒的話主執行緒完全不用花時間
+ */
+export interface ChunkFarm {
+  /** 還能再交幾塊（交太多的話，之後要的近的塊排在後面要等很久） */
+  room(): number
+  /** 第 k 塊交出去算；算好了會呼叫 Terrain.adopt() */
+  send(k: number): void
 }
 
 /**
@@ -131,6 +161,12 @@ export class Terrain {
   private Lbg = new Float32Array((CHUNK + 3) * (ROWS + 2))
   /** 算一塊花了多久（毫秒，除錯用；慢慢算的話是加起來的時間） */
   msBuild = 0
+  /** 要用的時候還沒算好、只好當場整塊算完的次數（除錯用：畫面會卡一下） */
+  syncBuilds = 0
+  /** 幫忙算的別的執行緒（沒有的話 prefetch() 自己分很多格慢慢算） */
+  farm: ChunkFarm | null = null
+  /** 交出去、還沒收到的塊 */
+  private asked = new Set<number>()
   readonly shape: Shape
 
   constructor(readonly seed = 1, shape?: Shape) {
@@ -154,20 +190,44 @@ export class Terrain {
     if (k === this.lastK && this.lastC) return this.lastC
     let ch = this.chunks.get(k)
     if (!ch) {
-      let job: Job
       if (this.bg && this.bg.ch.k === k) {
-        job = this.bg
+        const job = this.bg
         this.bg = null
-      } else job = this.begin(k, this.F, this.M, this.L)
-      while (!this.work(job)) {
-        // 一直算到好
-      }
-      ch = job.ch
+        while (!this.work(job)) {
+          // 一直算到好
+        }
+        ch = job.ch
+      } else ch = this.build(k)
+      this.syncBuilds++
       this.chunks.set(k, ch)
     }
     this.lastK = k
     this.lastC = ch
     return ch
+  }
+
+  /** 馬上整塊算好第 k 塊，不存起來（chunk() 用；別的執行緒算好以後整塊傳走） */
+  build(k: number): Chunk {
+    const job = this.begin(k, this.F, this.M, this.L)
+    while (!this.work(job)) {
+      // 一直算到好
+    }
+    return job.ch
+  }
+
+  /**
+   * 別的執行緒算好的第 k 塊。等不及、自己先算好的話不要換掉：回波的記憶可能已經寫在那一塊上了
+   * （兩邊算出來的地形一模一樣，同一份程式、同一個種子）
+   */
+  adopt(k: number, d: ChunkData): void {
+    this.asked.delete(k)
+    if (!this.chunks.has(k)) this.chunks.set(k, new Chunk(k, d))
+  }
+
+  /** 換回自己算（別的執行緒壞了、換了一個世界）：交出去還沒收到的忘掉，之後照常自己慢慢算 */
+  dropFarm(): void {
+    this.farm = null
+    this.asked.clear()
   }
 
   // 上一次查的塊（畫面一列一列往右查，通常連續好幾百次都是同一塊）
@@ -187,6 +247,21 @@ export class Terrain {
     const k0 = Math.floor(x0 / CHUNK_M)
     const k1 = Math.floor(x1 / CHUNK_M)
     const kc = Math.floor((x0 + x1) / 2 / CHUNK_M)
+    const farm = this.farm
+    if (farm) {
+      // 有別的執行緒幫忙：近的先交出去（一次只交幾塊，潛水艇走了以後新的近的塊才不用排在一堆遠的後面）
+      for (let d = 0; d <= Math.max(kc - k0, k1 - kc); d++) {
+        for (let s = 0; s < 2; s++) {
+          const k = s === 0 ? kc + d : kc - d
+          if (k < k0 || k > k1 || (s === 1 && d === 0)) continue
+          if (this.chunks.has(k) || this.asked.has(k)) continue
+          if (farm.room() <= 0) return
+          this.asked.add(k)
+          farm.send(k)
+        }
+      }
+      return
+    }
     for (;;) {
       if (!this.bg) {
         let next = NaN
@@ -209,6 +284,15 @@ export class Terrain {
       }
       if (now() - t0 > budget) return
     }
+  }
+
+  /** x0～x1 之間的地形塊算好幾成了（0～1；分段載入的進度條） */
+  readyFrac(x0: number, x1: number): number {
+    const k0 = Math.floor(x0 / CHUNK_M)
+    const k1 = Math.floor(x1 / CHUNK_M)
+    let n = 0
+    for (let k = k0; k <= k1; k++) if (this.chunks.has(k)) n++
+    return n / (k1 - k0 + 1)
   }
 
   /** 離 x0～x1 很遠的塊丟掉（回波的記憶也一起丟掉；回來時地形會重算出一樣的） */
@@ -344,6 +428,16 @@ export class Terrain {
     const top = s[i] + (s[i + 1] - s[i]) * tx
     const bot = s[i + STRIDE] + (s[i + STRIDE + 1] - s[i + STRIDE]) * tx
     return top + (bot - top) * ty
+  }
+
+  /**
+   * 跟 sdf() 一樣，但那一塊還沒算好（或已經丟掉了）的話不算，當成海水（DMAX）。
+   * 給不重要的東西用（氣泡）：熱泉、火山的氣泡可能飄在潛水艇後面很遠，為了它當場算一整塊的話畫面會卡住
+   */
+  sdfLoaded(x: number, y: number): number {
+    let k = Math.floor(x / CHUNK_M)
+    if ((x - k * CHUNK_M) / TEX - 0.5 < 0) k-- // 跟 sdf() 查同一塊
+    return k === this.lastK || this.chunks.has(k) ? this.sdf(x, y) : DMAX
   }
 
   /** 最近一格的岩石種類（TMAT；地形塊還沒算好就當一般的岩石） */

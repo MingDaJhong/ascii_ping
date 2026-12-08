@@ -323,7 +323,11 @@ export class World {
   private turnOut = 1
   private turns = 0
 
-  constructor(seed = 1, x = 0, plan?: LevelPlan) {
+  /**
+   * lazy = true：附近的地形先不算（畫面那一層分段載入：每一格叫 warm() 算一點，算好了才開始走、開始畫）；
+   * false：建好的時候附近已經算好（測試、pnpm frame）
+   */
+  constructor(seed = 1, x = 0, plan?: LevelPlan, lazy = false) {
     this.level = plan ? new Level(plan) : null
     this.faults = new Faults(plan ? plan.seed : seed)
     this.hazBubble = new Float64Array(plan ? plan.vents.length + plan.volcanoes.length : 0)
@@ -343,7 +347,18 @@ export class World {
       const y = this.terrain.pathY(x) - BODY_MID
       this.sub = { x, y, vx: 4.5, vy: 0, pitch: 0, prop: 0, propSpeed: 7, throttle: CRUISE, light: true, face: 1, k: 1, kz: 0 }
     }
-    this.terrain.prefetch(x - 180, x + 200, Infinity)
+    this.camera.place(this.sub, this.viewW, this.viewH)
+    if (!lazy) this.terrain.prefetch(x - 180, x + 200, Infinity)
+  }
+
+  /**
+   * 分段載入：潛水艇附近（聲納看得到的範圍，跟 step() 先算的一樣）的地形算一點，最多花大約 budget 毫秒
+   * （一塊算到一半會記著，下一次接著算）。回傳算好幾成了（1 = 全好了，可以開始）
+   */
+  warm(budget: number): number {
+    const x = this.sub.x
+    this.terrain.prefetch(x - RANGE - 40, x + RANGE + 60, budget)
+    return this.terrain.readyFrac(x - RANGE - 40, x + RANGE + 60)
   }
 
   static readonly MANUAL_HOLD = 8
@@ -505,7 +520,7 @@ export class World {
     this.blackout = false
     this.wasBreached = false
     this.leakAcc = 0
-    this.camera.reset()
+    this.camera.place(this.sub, this.viewW, this.viewH)
     this.terrain.prefetch(x - 180, x + 200, Infinity)
   }
 

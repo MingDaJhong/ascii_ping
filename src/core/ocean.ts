@@ -98,12 +98,12 @@ export class Bubbles {
     this.ph[k] = hash1(this.seq++, 5) * 6.28
   }
 
-  /** 往上浮（浮力、水的阻力）、左右晃，碰到岩石或活完就消失 */
+  /** 往上浮（浮力、水的阻力）、左右晃，碰到岩石或活完就消失（還沒算好的地形塊當成海水：不為了氣泡當場算） */
   step(dt: number, terrain: Terrain): void {
     for (let k = 0; k < this.n; k++) {
       this.age[k] += dt
       const a = this.age[k]
-      if (a > this.life[k] || terrain.sdf(this.x[k], this.y[k]) < 0) {
+      if (a > this.life[k] || terrain.sdfLoaded(this.x[k], this.y[k]) < 0) {
         this.n--
         this.x[k] = this.x[this.n]
         this.y[k] = this.y[this.n]
