@@ -393,6 +393,9 @@ class Builder {
   /** 上一段濁水的海流（往右是正的）、在哪裡結束：連著的濁水海流通常同一個方向（不然接起來的地方兩股水流互相抵消） */
   flow = 0
   flowEnd = { x: NaN, y: NaN }
+  /** 上一段濁水（橫的、豎井、超大洞窟都算）的海流強不強、在哪裡結束（murkStrong） */
+  strong = true
+  strongEnd = { x: NaN, y: NaN }
   readonly plan: LevelPlan
 
   /** salt：同一個種子的第幾串亂數（planLevel 不合格的時候換下一串重產；0 跟以前一樣） */
@@ -401,6 +404,18 @@ class Builder {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
       veils: [], snags: [], ores: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
     }
+  }
+
+  /**
+   * 這一段濁水（從 (ax, ay) 到 (bx, by)）的海流強不強：接著上一段濁水的話跟它一樣（一整片濁水一起強、一起弱，
+   * 不會一段很強、下一段突然沒有），不然照雜湊抽（MURK_STRONG；不用亂數：亂數照樣抽，後面的地形不會跑掉）
+   */
+  murkStrong(ax: number, ay: number, bx: number, by: number): boolean {
+    if (!(Math.hypot(ax - this.strongEnd.x, ay - this.strongEnd.y) < 1)) {
+      this.strong = hash1(Math.floor(ax * 7 + ay * 13), this.plan.seed + 6029) < MURK_STRONG
+    }
+    this.strongEnd = { x: bx, y: by }
+    return this.strong
   }
 
   /** 0～1 的亂數（雜湊，不是 Math.random：同一個種子每次都一樣） */
@@ -998,7 +1013,14 @@ function iceRun(b: Builder, B: Pt): void {
   b.zone(all, { style: STYLE.ICE })
 }
 
-// 混濁的水：泥沙揚起來，看不遠（要靠聲納）；海流很強、有時候一大團濁流沖過來；彎彎曲曲的
+/**
+ * 濁水區有強海流的比例（一整片濁水一起決定，Builder.murkStrong）。以前每一片濁水都有很強的海流（96%），
+ * 濁水、海流老是一起出現；沒抽中的只剩緩緩的水流（乘 MURK_CALM：泥沙還是看得到在飄）
+ */
+const MURK_STRONG = 0.3
+const MURK_CALM = 0.15
+
+// 混濁的水：泥沙揚起來，看不遠（要靠聲納）；有的海流很強（MURK_STRONG）、有時候一大團濁流沖過來；彎彎曲曲的
 function murk(b: Builder, B: Pt): void {
   const x0 = b.x
   const y0 = b.y
@@ -1008,7 +1030,7 @@ function murk(b: Builder, B: Pt): void {
   // 海流順著或逆著往前的方向；接著上一段濁水的話通常跟它同一個方向
   const cont = Math.hypot(x0 - b.flowEnd.x, y0 - b.flowEnd.y) < 1 && b.chance(0.8)
   const sign = cont ? Math.sign(b.flow) : b.chance(0.55) ? -b.d : b.d
-  const fx = sign * b.range(2.5, 6) * (0.8 + 0.4 * b.diff)
+  const fx = sign * b.range(2.5, 6) * (0.8 + 0.4 * b.diff) * (b.murkStrong(x0, y0, B.x, B.y) ? 1 : MURK_CALM)
   b.flow = fx
   b.flowEnd = { x: B.x, y: B.y }
   b.zone(segs, {
@@ -1128,7 +1150,8 @@ function vertical(b: Builder, B: Pt, biome: Biome, mode: 'any' | 'straight' | 'h
     b.brine(upper.x + b.range(-8, 8), upper.y + EU + 3.2 + 4, upper.y + EU + 3.2 - b.range(1, 2))
     b.zone(segs, { cold: b.range(0.3, 0.6), fog: 0.05, style: STYLE.ICE })
   } else if (biome === 'murk') {
-    b.zone(segs, { fog: b.range(0.5, 0.9), fy: (b.chance(0.5) ? 1 : -1) * b.range(1.8, 4), gust: 0.6, style: STYLE.SILT })
+    const calm = b.murkStrong(A.x, A.y, B.x, B.y) ? 1 : MURK_CALM
+    b.zone(segs, { fog: b.range(0.5, 0.9), fy: (b.chance(0.5) ? 1 : -1) * b.range(1.8, 4) * calm, gust: 0.6, style: STYLE.SILT })
     floe(b, (xs0 + xs1) / 2, (A.y + B.y) / 2, (A.y + B.y) / 2, 1, b.range(-0.5, 0.5), xs0, xs1)
   }
   return { act, leanA, leanB }
@@ -1139,10 +1162,11 @@ function vertical(b: Builder, B: Pt, biome: Biome, mode: 'any' | 'straight' | 'h
  * 超大的洞窟：佔好幾格（三、四格寬，兩、三層高：三、五百公尺寬，一、兩百公尺高），牆在聲納範圍外面；
  * 從一個角落進來、對角出去。天花板垂下很大的鐘乳石、地板長出石筍、中間浮著岩塊（都離路線遠一點）。
  * 照環境：火山的話地板上一座很大的火山（路線從上面飛過），地熱、洞穴的話一片很高的間歇泉，冰層的話上面是冰、很多浮冰，
- * 濁水的話很濁、海流很強、濁流
+ * 濁水的話很濁、濁流、有的海流很強（MURK_STRONG）
  */
 function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: number }, biome: Biome): void {
   const { x0, x1, y0: yb, y1: yt } = box
+  const A = { x: b.x, y: b.y }
   b.room({ x0, x1, y0: yb, y1: yt, r: 34, rough: 8 })
   b.band = { lo: yb, hi: yt }
   const len = x1 - x0
@@ -1205,8 +1229,10 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
     if (y - rr > yb + 10 && y + rr < yt - 10) b.plan.blobs.push({ x, y, rx, ry: rr, ice: false })
   }
   const fx = b.range(-3, 3)
+  // 濁水的超大洞窟：強的話海流加倍，不然跟緩緩的濁水一樣小
+  const murkK = biome !== 'murk' ? 1 : b.murkStrong(A.x, A.y, B.x, B.y) ? 2 : MURK_CALM * 2
   const z = b.zone([mid, ex], {
-    fog: biome === 'murk' ? b.range(0.45, 0.7) : 0.03, smoke: big ? b.range(0.12, 0.2) : 0, fx: biome === 'murk' ? fx * 2 : fx, fy: b.range(-0.4, 0.4), gust: b.range(0.6, 1.0),
+    fog: biome === 'murk' ? b.range(0.45, 0.7) : 0.03, smoke: big ? b.range(0.12, 0.2) : 0, fx: fx * murkK, fy: b.range(-0.4, 0.4), gust: b.range(0.6, 1.0),
     surge: biome === 'murk' ? b.range(20, 32) : 0, cold: biome === 'ice' ? 0.25 : 0,
   }, 0)
   z.x0 = x0
@@ -1879,12 +1905,18 @@ function inner(b: Builder, z: Zone): void {
  * 危險的組合（整個關卡排好以後最後才加，前面的地形、危險不會因為這裡多用了亂數而改變）：
  * - 濁水 + 漂流網、纏絲水母：看不到，碰到就纏住螺旋槳；濁水本來就有海流，修的時候被沖走
  * - 火山 + 強烈的海流（快一半的火山盆地；豎井、轉角不放）：被沖向噴發柱，或要頂著海流抓噴發的空檔
- * - 冰層 + 濃霧、更冷（一半的冰層段）：看不清楚的時候船殼結冰；有的冰層段漂著纏絲水母
+ * - 冰層 + 濃霧、更冷（大約 15% 的冰層段，ICE_FOG_KEEP）：看不清楚的時候船殼結冰；有的冰層段漂著纏絲水母
  * - 地熱 + 側流（四成的橫的地熱段）：一邊被熱水柱往上推、一邊被海流推向下一根
  * - 窄縫、蛇行裡的熱泉（四成）：很窄的地方還被往上推
  * - 洞穴偶爾也有一兩隻纏絲水母（危險不會只在固定的環境）
  * 都避開起點（safeStart），也不會放進核心的岩石裡（危險是水裡的東西，核心一定是水）
  */
+/**
+ * 冰層 + 濃霧：抽中一半（b.chance(0.5)）以後照雜湊只留這個比例（大約 15% 的冰層段）。
+ * 以前一半的冰層段都又冷又濁，四分之三的冰層區至少有一段，玩起來冰水、濁水老是一起出現；
+ * 用雜湊不用亂數：亂數照樣抽，後面的危險、礦脈、斷崖都不會跑掉
+ */
+const ICE_FOG_KEEP = 0.3
 function combos(b: Builder): void {
   const plan = b.plan
   for (const leg of plan.legs) {
@@ -1902,7 +1934,10 @@ function combos(b: Builder): void {
         inner(b, b.zone(flat, { fx, fy: b.range(-0.8, 0.8), gust: b.range(0.5, 0.9) }, 2))
       }
     } else if (leg.biome === 'ice') {
-      if (b.chance(0.5)) b.zone(segs, { fog: b.range(0.5, 0.85), cold: b.range(0.15, 0.35), style: STYLE.ICE }, 4)
+      if (b.chance(0.5)) {
+        const z = b.zone(segs, { fog: b.range(0.5, 0.85), cold: b.range(0.15, 0.35), style: STYLE.ICE }, 4)
+        if (hash1(Math.floor(leg.ax * 7 + leg.ay * 13), plan.seed + 6011) >= ICE_FOG_KEEP) plan.zones.splice(plan.zones.indexOf(z), 1)
+      }
       if (b.chance(0.35)) for (const s of flat) snags(b, s, 0.35, 1, [40, 70])
     } else if (leg.biome === 'vent') {
       if (leg.kind === 'h' && flat.length > 0 && b.chance(0.4)) {
@@ -1939,11 +1974,14 @@ export const CLIFF_MAX = 2
 export const CLIFF_W0 = 30
 export const CLIFF_W1 = 70
 const CLIFF_SLOPE = 0.3
-/** 濁水區的路段：機率乘這個（不管的話一半多的斷崖在濁水區，這樣大約剩三成） */
-const CLIFF_MURK = 0.7
+/**
+ * 濁水區的路段：機率乘這個（不管的話一半多的斷崖在濁水區，這樣大約剩三成）。以前濁水都有強海流、CLIFF_BUSY 擋掉一大半，
+ * 乘 0.7 就夠；現在大部分的濁水是緩流（MURK_STRONG），要乘小一點
+ */
+const CLIFF_MURK = 0.4
 /**
  * 放的地方霧超過 BUSY_FOG、海流超過 BUSY_FLOW（公尺／秒）：只有這個機率放得下去。
- * 濁水區幾乎都有很強的海流，所以濁水區的斷崖大部分要過這一關（不管的話將近一半，這樣大約兩成）
+ * 濁水區大約三成有很強的海流（MURK_STRONG），那幾片的斷崖要過這一關
  */
 const CLIFF_BUSY = 0.4
 export const BUSY_FOG = 0.5
@@ -2021,8 +2059,12 @@ function cliffs(b: Builder): void {
     if (plan.cliffs.length >= CLIFF_MAX) break
     if (b.chance(CLIFF_P * (c.murk ? CLIFF_MURK : 1))) put(c.ss)
   }
-  // 一關至少一個（挑幾次，都不行就算了；又濁又有強海流的一樣只有 CLIFF_BUSY 的機率）
-  for (let n = 0; n < 16 && plan.cliffs.length === 0 && cand.length > 0; n++) put(cand[Math.floor(b.rnd() * cand.length)].ss)
+  // 一關至少一個（挑幾次，都不行就算了；又濁又有強海流的一樣只有 CLIFF_BUSY 的機率，濁水區的路段也只有 CLIFF_MURK：
+  // 濁水區的路段又長又多，以前靠強海流擋掉大部分，濁水大多是緩流以後挑中的一半在濁水裡）
+  for (let n = 0; n < 16 && plan.cliffs.length === 0 && cand.length > 0; n++) {
+    const c = cand[Math.floor(b.rnd() * cand.length)]
+    if (!c.murk || b.rnd() < CLIFF_MURK) put(c.ss)
+  }
 }
 
 /**

@@ -560,6 +560,44 @@ describe('關卡：危險的組合', () => {
       for (const n of w.level!.plan.snags) expect(w.terrain.sdf(n.x, n.y), `種子 ${seed} 漂流網 ${n.x.toFixed(0)}`).toBeGreaterThan(0)
     }
   }, 60_000)
+
+  it('冰水、濁水不常一起出現：冰層加濃霧大約 15% 的冰層段；濁水大約三成有強海流（一整片一起決定），其他的只剩緩流', () => {
+    let ice = 0
+    let iceFog = 0
+    let murk = 0
+    let strong = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      const p = planLevel(seed)
+      /** 這一段路的中點在哪幾個水域裡 */
+      const zonesAt = (l: { ax: number; ay: number; bx: number; by: number }): Zone[] => {
+        const mx = (l.ax + l.bx) / 2
+        const my = (l.ay + l.by) / 2
+        return p.zones.filter((z) => mx >= z.x0 && mx <= z.x1 && my >= z.y0 && my <= z.y1)
+      }
+      // 一整片濁水（連著的幾段）：有一段海流超過 BUSY_FLOW 就算強
+      let inMurk = false
+      let fast = false
+      for (const l of [...p.legs, null]) {
+        if (l?.biome === 'ice') {
+          ice++
+          if (zonesAt(l).some((z) => z.fog > 0.3 && z.cold > 0)) iceFog++
+        }
+        if (l?.biome === 'murk') {
+          inMurk = true
+          if (zonesAt(l).some((z) => Math.hypot(z.fx, z.fy) > BUSY_FLOW)) fast = true
+        } else if (inMurk) {
+          murk++
+          if (fast) strong++
+          inMurk = fast = false
+        }
+      }
+    }
+    // 以前：冰層段 43% 又冷又濁；濁水區 96% 有強海流
+    expect(iceFog / ice).toBeGreaterThan(0.05)
+    expect(iceFog / ice).toBeLessThan(0.3)
+    expect(strong / murk).toBeGreaterThan(0.15)
+    expect(strong / murk).toBeLessThan(0.5)
+  }, 60_000)
 })
 
 describe('關卡：礦脈區', () => {
@@ -1560,6 +1598,37 @@ describe('關卡：危險怎麼影響開船', () => {
       })
     }
     expect(against.sub.vx).toBeLessThan(still.sub.vx - 2)
+  })
+
+  it('泥沙跟著潛水艇那裡的海流飄：World.drift 照海流累計（往右的海流往右飄，沒有海流不動）；畫面的泥沙整片移 drift 公尺', () => {
+    const right = sea({ fx: 2.5, fog: 0.8 })
+    const left = sea({ fx: -3, fog: 0.8 })
+    const still = sea({ fog: 0.8 })
+    for (const w of [right, left, still]) run(w, 4)
+    expect(right.drift).toBeCloseTo(2.5 * 4, 1)
+    expect(left.drift).toBeCloseTo(-3 * 4, 1)
+    expect(still.drift).toBe(0)
+    // drift = d、潛水艇在 d 的時候在 x + d 看到的，跟 drift = 0、潛水艇在 0 的時候在 x 看到的一樣（泥沙團、紋路一起移）
+    const p = planLevel(1)
+    const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0.8, smoke: 0, ice: 0, top: 0, cold: 0, fx: 2.5, fy: 0, gust: 0, surge: 0, seed: 3 }
+    const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [] }
+    const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
+    const E0 = frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, new EnvFrame(), 0)
+    const d = 7.3
+    const E1 = frameEnv(plan, 5, d, 0, -100 + d, 100 + d, -60, 60, 1, d, 0, new EnvFrame(), d)
+    const E2 = frameEnv(plan, 5, d, 0, -100 + d, 100 + d, -60, 60, 1, d, 0, new EnvFrame(), 0)
+    let diff = 0
+    let spread = 0
+    for (let k = 0; k < 40; k++) {
+      const x = -40 + k * 2.1
+      const y = -12 + (k % 7) * 3.7
+      const a = envCell(E0, x, y, 0.3, c).v
+      diff = Math.max(diff, Math.abs(envCell(E1, x + d, y, 0.3, c).v - a))
+      spread = Math.max(spread, Math.abs(envCell(E2, x + d, y, 0.3, c).v - a))
+    }
+    expect(diff).toBeLessThan(1e-9)
+    // 潛水艇一樣在 d、但泥沙沒有跟著移（drift = 0）的話就不一樣：相等是因為泥沙跟著海流移了
+    expect(spread).toBeGreaterThan(0.01)
   })
 
   it('濁流：一大團泥沙沿著通道沖過來，前緣的水流很急、推不動', () => {

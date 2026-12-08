@@ -596,6 +596,8 @@ export interface Haz {
   ay: number
   ux: number
   uy: number
+  /** 這裡的海流（往右是正的；含忽大忽小，不含濁流的沖力）：World.drift 照這個累計，泥沙的紋路跟著飄 */
+  flow: number
   drag: number
   cold: number
   heat: number
@@ -608,7 +610,7 @@ export interface Haz {
   cliff: number
 }
 
-export const newHaz = (): Haz => ({ hit: 0, tq: 0, ax: 0, ay: 0, ux: 0, uy: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0, cliff: 0 })
+export const newHaz = (): Haz => ({ hit: 0, tq: 0, ax: 0, ay: 0, ux: 0, uy: 0, flow: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0, cliff: 0 })
 
 const vTmp = newVentNow()
 const cTmp = newVolcNow()
@@ -634,7 +636,7 @@ const turbN = (t: number, seed: number): number => vnoise1(t * 3.1, seed)
  * 但不會快到穿牆。衝擊波很短（零點幾秒），一下把潛水艇推開幾公尺
  */
 export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy: number, t: number, o: Haz, volcOnly = false): Haz {
-  o.ax = o.ay = o.ux = o.uy = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = o.tq = o.cliff = 0
+  o.ax = o.ay = o.ux = o.uy = o.flow = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = o.tq = o.cliff = 0
   // 海中斷崖：船身有幾成在輕的水裡就往下掉幾成（每個點照 cliffS，邊界 CLIFF_EDGE 公尺）
   if (!volcOnly) {
     for (let ic = 0; ic < plan.cliffs.length; ic++) {
@@ -830,6 +832,7 @@ export function hazardAt(plan: LevelPlan, x: number, y: number, _vx: number, vy:
       const g = Math.max(0.2, 1 + z.gust * fbm1(t / 6 + z.seed, 2, z.seed + 41))
       o.ux += w * z.fx * g
       o.uy += w * z.fy * g
+      o.flow += w * z.fx * g
     }
     if (z.surge > 0) {
       const s = surgeNow(z, t, sTmp)
@@ -974,10 +977,11 @@ export class EnvFrame {
   on = false
   t = 0
   mps = 1
-  /** 潛水艇（船身中間）在哪裡：混濁的水裡離它越遠越看不到；那裡的水往哪邊流（泥沙的紋路跟著飄） */
+  /** 潛水艇（船身中間）在哪裡：混濁的水裡離它越遠越看不到 */
   ex = 0
   ey = 0
-  flow = 0
+  /** 潛水艇那裡的海流累計把水帶走了多遠（公尺，World.drift）：泥沙一團一團、一條一條的紋路都往這邊飄 */
+  drift = 0
   nVent = 0
   readonly vents: VentNow[] = Array.from({ length: NVENT }, newVentNow)
   nVolc = 0
@@ -1064,17 +1068,17 @@ function nearest(idx: Int32Array, dist: Float64Array, n: number, i: number, d: n
 
 /**
  * 這一格的環境：畫面（x0～x1、yb～yt，鏡頭在 camX、camY）附近的東西現在的狀態；潛水艇（船身中間）在 (ex, ey)。
- * plan 是 null（自由探索）就全部清掉
+ * drift：海流把水帶走了多遠（World.drift）。plan 是 null（自由探索）就全部清掉
  */
 export function frameEnv(
   plan: LevelPlan | null, t: number, camX: number, camY: number, x0: number, x1: number, yb: number, yt: number, mps: number,
-  ex: number, ey: number, E: EnvFrame,
+  ex: number, ey: number, E: EnvFrame, drift = 0,
 ): EnvFrame {
   E.t = t
   E.mps = mps
   E.ex = ex
   E.ey = ey
-  E.flow = 0
+  E.drift = drift
   E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nSnag = E.nCliff = 0
   E.on = plan !== null
   E.beacon = false
@@ -1101,15 +1105,8 @@ export function frameEnv(
     nc = nearest(nearC, nearCD, nc, i, (c.x - ex) * (c.x - ex) + (c.y - ey) * (c.y - ey))
   }
   for (let k = 0; k < nc; k++) volcNow(plan.volcanoes[nearC[k]], t, E.volcs[E.nVolc++])
-  let fw = 0
   for (let iz = 0; iz < plan.zones.length; iz++) {
     const z = plan.zones[iz]
-    // 潛水艇那裡的水往哪邊流（泥沙的紋路照這個飄；沒有在任何水域就是 0）
-    const w = zoneW(z, ex, ey)
-    if (w > 0) {
-      E.flow += w * z.fx
-      fw += w
-    }
     if (E.nZone >= NZONE || z.x1 < x0 - 20 || z.x0 > x1 + 20 || z.y1 < yb - 20 || z.y0 > yt + 20) continue
     if (z.fog <= 0 && z.smoke <= 0 && z.ice <= 0 && z.cold <= 0 && z.surge <= 0) continue
     const o = E.zones[E.nZone++]
@@ -1127,7 +1124,6 @@ export function frameEnv(
     o.sw = s.w
     o.sa = s.a
   }
-  if (fw > 1) E.flow /= fw
   for (let jf = 0; jf < plan.floes.length; jf++) {
     const f = plan.floes[jf]
     if (E.nFloe >= NFLOE) break
@@ -1309,7 +1305,8 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
     }
   }
   if (fog <= 0 && smoke <= 0 && ice <= 0 && cold <= 0 && ma <= 0 && mc <= 0 && veil <= 0 && surge <= 0 && ash <= 0 && ring <= 0) return o
-  const n1 = E.zFog.at(x * FOG_F + E.t * 0.05, y * FOG_F, 61)
+  // 泥沙一團一團的濃淡：跟著潛水艇那裡的海流飄（以前寫死往左飄，海流往右的地方看起來是反的）
+  const n1 = E.zFog.at((x - E.drift) * FOG_F, y * FOG_F, 61)
   // 泥沙、火山的濃煙：越濃、離潛水艇越遠擋得越多
   const dens = MURK * ((fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4)
   const smk = smoke * (0.35 + 0.8 * n1)
@@ -1344,10 +1341,10 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   const m = Math.min(0.985, 1 - (1 - mz) * (1 - Math.min(0.9, mi)) * (1 - Math.min(0.95, ma)))
   o.m = m
   o.mat = mz >= mi && mz >= ma ? (smk > dens ? MAT.ASH : MAT.SILT) : mi >= ma ? (mc > mi * 0.5 ? MAT.BRINE : MAT.ICE_FG) : MAT.ASH
-  // 泥沙的紋路：跟著潛水艇那裡的海流飄
+  // 泥沙的紋路：一樣跟著海流飄（以前用「海流 × 時間」，開進有海流的地方的時候整片紋路一下子捲很快）
   let streak = 0
   if (dens > 0.05) {
-    const n2 = E.zStreak.at((x - E.flow * E.t) * STREAK_F, y * 0.45, 65)
+    const n2 = E.zStreak.at((x - E.drift) * STREAK_F, y * 0.45, 65)
     streak = Math.min(1, dens) * sst(0.58, 0.9, n2) * (0.09 + 0.1 * surge)
   }
   const grain = m * (0.035 + 0.07 * n1) + streak

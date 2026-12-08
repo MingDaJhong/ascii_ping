@@ -1,11 +1,10 @@
 /**
  * 畫面設定：彩色／灰階／單色、光暈、CRT 濾鏡。記在 localStorage（讀不到、寫不進去就用預設值）。
- * 做法跟 ../ascii_baseball 一樣（鍵盤 C、G、V；觸控用下面的按鈕）。
+ * 做法跟 ../ascii_baseball 一樣（鍵盤 C、G、V；CRT 選單裡也有一顆）。
  *
  * 灰階、單色就是終端機的兩種模式（Grid 的 tone）；彩色是灰階再依東西上色。
- * CRT 濾鏡沒有自己選過的話：手機、平板（沒有滑鼠的觸控裝置）、記憶體不到 4 GB 的裝置預設關掉，
- * 開著的時候一直很卡（不到 25 fps）也會自動關掉。CRT 要先把整個畫面畫到一張全螢幕的貼圖、再整張重畫一次，
- * 手機的螢幕像素多（iPhone 是 3 倍），這一來一回很吃 GPU。
+ * CRT 濾鏡預設關掉，想要的人自己打開（選單、鍵盤 V）：它要先把整個畫面畫到一張全螢幕的貼圖、再整張重畫一次，很吃 GPU。
+ * 手機、平板（沒有滑鼠的觸控裝置）一律不開，選單也沒有這顆：螢幕小，掃描線、弧度看不出來，只是多耗電、變卡。
  */
 import { isHandheld } from './immersive'
 
@@ -20,14 +19,12 @@ interface Display {
 }
 
 const KEY = 'ascii-ping.display'
-export const display: Display = { look: 'color', glow: true, crt: true }
-let crtChosen = false // 自己選過 CRT 開或關（沒選過的話，太卡會自動關掉）
+export const display: Display = { look: 'color', glow: true, crt: false }
 const listeners = new Set<() => void>()
 
-function lowEnd(): boolean {
-  if (isHandheld()) return true
-  const mem = (navigator as { deviceMemory?: number }).deviceMemory // 只有 Chrome 有
-  return mem !== undefined && mem < 4
+/** 這台能不能開 CRT：手機、平板不行（見最上面） */
+export function crtAllowed(): boolean {
+  return !isHandheld()
 }
 
 function load(): void {
@@ -39,15 +36,13 @@ function load(): void {
   }
   if (s.look && LOOKS.includes(s.look)) display.look = s.look
   if (typeof s.glow === 'boolean') display.glow = s.glow
-  if (typeof s.crt === 'boolean') {
-    display.crt = s.crt
-    crtChosen = true
-  } else display.crt = !lowEnd()
+  // 以前記下來「開」的、在電腦上還是開；沒記過的照預設（關）
+  display.crt = s.crt === true && crtAllowed()
 }
 
 function save(): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ look: display.look, glow: display.glow, crt: crtChosen ? display.crt : undefined }))
+    localStorage.setItem(KEY, JSON.stringify(display))
   } catch {
     // 寫不進去就算了，只是下次要重選
   }
@@ -75,17 +70,9 @@ export function toggleGlow(): void {
 }
 
 export function toggleCrt(): void {
+  if (!crtAllowed()) return
   display.crt = !display.crt
-  crtChosen = true
   changed()
-}
-
-/** CRT 開著一直很卡：沒自己選過的話就關掉（這次而已，不記下來） */
-export function crtTooSlow(): void {
-  if (crtChosen || !display.crt) return
-  display.crt = false
-  for (const fn of listeners) fn()
-  console.info('CRT 濾鏡：畫面太卡，先關掉了（按鈕可以再打開）')
 }
 
 load()

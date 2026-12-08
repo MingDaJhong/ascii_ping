@@ -928,9 +928,9 @@ export class GpuRenderer {
     p.f4('u_beacon', E.bx - x0, E.by, E.bFloor, E.beacon ? 1 : 0)
     p.f2('u_goal', E.gx - x0, E.gy)
     // 霧、光束的雜訊座標：大的數字先在 CPU 拆成整數、小數（float 才夠準）
-    const nf = x0 * FOG_F + E.t * 0.05
+    const nf = (x0 - E.drift) * FOG_F
     const ns = x0 * SHAFT_F
-    const nt = (x0 - E.flow * E.t) * STREAK_F
+    const nt = (x0 - E.drift) * STREAK_F
     p.f2('u_nbF', Math.floor(nf), nf - Math.floor(nf))
     p.f2('u_nbS', Math.floor(ns), ns - Math.floor(ns))
     p.f2('u_nbT', Math.floor(nt), nt - Math.floor(nt))

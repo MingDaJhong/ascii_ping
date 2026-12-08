@@ -269,9 +269,9 @@ uniform vec4 u_cliff[NCLIFF];  // 海中斷崖：x0、x1（離畫面左邊幾公
 uniform vec4 u_cliff2[NCLIFF]; // 相位 ph
 uniform vec4 u_beacon;        // 燈的 x、y、桿子插在哪裡、1 = 畫面附近有信標
 uniform vec2 u_goal;          // 目的地那一圈的中心
-uniform vec2 u_nbF;           // 霧的雜訊座標（畫面左邊 × FOG_F + 時間 × 0.05）的整數、小數部分
+uniform vec2 u_nbF;           // 霧的雜訊座標（(畫面左邊 - 海流帶走的距離) × FOG_F）的整數、小數部分
 uniform vec2 u_nbS;           // 光束的雜訊座標（畫面左邊 × SHAFT_F）
-uniform vec2 u_nbT;           // 泥沙紋路的雜訊座標（(畫面左邊 - 海流 × 時間) × STREAK_F）
+uniform vec2 u_nbT;           // 泥沙紋路的雜訊座標（(畫面左邊 - 海流帶走的距離) × STREAK_F）
 
 `
 

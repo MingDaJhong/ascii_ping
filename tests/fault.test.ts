@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_PATCH, NEED_TANGLE, POWER_T, QTE_T,
-  NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, TANGLE_WORSEN, WELD_PTS, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
+  NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, TANGLE_WORSEN, WELD_EARLY, WELD_LATE, WELD_PTS, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
 import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/level/plan'
 import { flippedFull, HITBOX, toWorld } from '../src/core/sub'
@@ -126,12 +126,12 @@ describe('故障：修法', () => {
     expect(G.press('space', 0)).toBe(false)
   })
 
-  it('破洞：一道要在游標掃過去的同一趟裡把每個焊點都焊上（比冰封先修：一直在進水）；漏掉一個重來，按錯燒穿', () => {
+  it('破洞：游標經過焊點的時候按空白鍵焊上（一直記著，不用同一趟），每個都焊上焊好一道；按錯只進水、焊上的不掉（比冰封先修：一直在進水）', () => {
     const F = new Faults(8)
     F.start(FAULT.FREEZE, 1, 0)
     F.start(FAULT.BREACH, 3, 0)
     expect(F.qteFor).toBe(FAULT.BREACH)
-    // 游標比冰封快、焊點比冰封的亮格窄、一趟好幾個
+    // 游標比冰封快、焊點比冰封的亮格窄、一道好幾個
     expect(F.qteT).toBeCloseTo(WELD_T[3], 6)
     expect(WELD_T[3]).toBeLessThan(QTE_T)
     expect(F.qteW).toBeCloseTo(WELD_W[3], 6)
@@ -142,37 +142,63 @@ describe('故障：修法', () => {
       expect(F.weldAt[i]).toBeLessThan(0.9)
       if (i > 0) expect(F.weldAt[i] - F.weldAt[i - 1]).toBeGreaterThan(WELD_W[3])
     }
-    // 第一趟（游標往右）：焊上一點還不算一道，同一趟每一點都焊上才算
-    let t = hitQte(F, 0.05)
-    expect(F.weldHit).toBe(1)
+    // 下面的判定把焊點固定在 0.25、0.5、0.75（游標在第偶數趟往右：t = (趟 + 位置) × T）
+    const T = F.qteT
+    const hw = F.qteW / 2
+    const put = (): void => {
+      F.weldAt[0] = 0.25
+      F.weldAt[1] = 0.5
+      F.weldAt[2] = 0.75
+    }
+    put()
+    // 第一趟只焊上第一個：還不算一道；游標折返、再掃回來，焊上的還在
+    F.press('space', 0.25 * T)
+    expect(F.weldHit).toBe(0b1)
+    expect(F.fbOk).toBe(true)
     expect(F.prog[FAULT.BREACH]).toBe(0)
-    for (let k = 1; k < F.weldN; k++) t = hitQte(F, t + 0.05)
-    expect(Math.floor(t / F.qteT)).toBe(0)
+    F.qteIn(1.5 * T)
+    expect(F.weldHit).toBe(0b1)
+    // 晚按：游標已經離開焊點（畫面上不亮了），但 WELD_LATE 秒內按都算（畫面晚一兩格、手指要反應）
+    const late = (2 + 0.5 + hw) * T + WELD_LATE * 0.75
+    expect(F.qteIn(late)).toBe(false)
+    F.press('space', late)
+    expect(F.weldHit).toBe(0b11)
+    // 早一點點按（WELD_EARLY 秒內）也算：最後一個焊上，焊好一道，換下一道的焊點
+    F.press('space', (2 + 0.75 - hw) * T - WELD_EARLY * 0.6)
     expect(F.prog[FAULT.BREACH]).toBeCloseTo(1 / NEED_PATCH[3], 6)
-    expect(F.prog[FAULT.FREEZE]).toBe(0)
-    // 漏掉：焊上一點以後等游標折返（換一趟），焊上的那一點不算了
-    t = hitQte(F, t + 0.05)
-    expect(F.weldHit).not.toBe(0)
-    const next = (Math.floor(t / F.qteT) + 1) * F.qteT + 0.01
-    F.qteIn(next)
     expect(F.weldHit).toBe(0)
-    // 按錯（沒有焊點的地方）：燒穿——焊好的退半道、水一下子衝進來一點、一下子不能再按
-    t = next
-    while (F.weldOn(t) >= 0 || F.weldAt.slice(0, F.weldN).some((a) => Math.abs(F.qtePos(t) - a) < F.qteW)) t += 0.01
+    expect(F.prog[FAULT.FREEZE]).toBe(0)
+    // 按錯（沒有焊點的地方）：燒穿——水一下子衝進來一點、一下子不能再按；焊上的、焊好的都不掉
+    put()
+    F.press('space', (4 + 0.25) * T)
+    expect(F.weldHit).toBe(0b1)
+    let t = (4 + 0.95) * T
     const surge0 = F.surge
     F.press('space', t)
     expect(F.fbOk).toBe(false)
-    expect(F.prog[FAULT.BREACH]).toBeCloseTo(0.5 / NEED_PATCH[3], 6)
+    expect(F.weldHit).toBe(0b1)
+    expect(F.prog[FAULT.BREACH]).toBeCloseTo(1 / NEED_PATCH[3], 6)
     expect(F.surge).toBeCloseTo(surge0 + WELD_SURGE, 6)
-    expect(F.qteIn(t + 0.1)).toBe(false)
-    // 水已經進滿了（斷電、沉到底）：燒穿只是這一趟重來，焊好的不再退（手慢的人才補得好）
+    expect(F.press('space', t + 0.1)).toBe(true)
+    expect(F.weldHit).toBe(0b1)
+    // 按在焊好的那一點上（綠的）：沒事，不算燒穿
+    const lock = F.qteLock
+    F.press('space', (6 + 0.25) * T)
+    expect(F.weldHit).toBe(0b1)
+    expect(F.surge).toBeCloseTo(surge0 + WELD_SURGE, 6)
+    expect(F.qteLock).toBe(lock)
+    // 水已經進滿了（斷電、沉到底）：按錯不再多進水
     F.full = true
-    t += 0.5
-    while (F.weldOn(t) >= 0 || F.weldAt.slice(0, F.weldN).some((a) => Math.abs(F.qtePos(t) - a) < F.qteW)) t += 0.01
+    t = (6 + 0.95) * T
     F.press('space', t)
     expect(F.fbOk).toBe(false)
-    expect(F.prog[FAULT.BREACH]).toBeCloseTo(0.5 / NEED_PATCH[3], 6)
+    expect(F.surge).toBeCloseTo(surge0 + WELD_SURGE, 6)
     F.full = false
+    // 觸控來回刷燒穿（touch-repair.ts）還是退半道，但鍵盤焊上的焊點不掉
+    t += 1
+    F.burn(t)
+    expect(F.prog[FAULT.BREACH]).toBeCloseTo(0.5 / NEED_PATCH[3], 6)
+    expect(F.weldHit).toBe(0b1)
     // 一直抓準按：補得好
     t += 0.5
     for (let k = 0; k < 200 && F.has(FAULT.BREACH); k++) t = hitQte(F, t + 0.05)

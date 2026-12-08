@@ -258,6 +258,12 @@ const propRnd = (k: number, m: number): number => ((Math.sin(k * 12.9898 + m * 7
 
 export class World {
   t = 0
+  /**
+   * 潛水艇那裡的海流累計把水帶走了多遠（公尺，往右是正的；level/env.ts 的 Haz.flow 乘時間加起來）：
+   * 泥沙一團一團、一條一條的紋路照這個飄。累計而不是「現在的海流 × 時間」：開進、開出有海流的地方的時候，
+   * 紋路只是慢慢變快、變慢，不會一下子捲過去一大段；忽大忽小的時候也跟著推船的水一起快、一起慢
+   */
+  drift = 0
   readonly terrain: Terrain
   readonly sub: Sub
   /** 鏡頭（camera.ts）；cam 是畫面中間的世界座標 */
@@ -1029,6 +1035,7 @@ export class World {
     const s = this.sub
     const t = this.t
     const H = hazardAt(this.level!.plan, s.x, s.y, s.vx, s.vy, t, this.haz)
+    this.drift += H.flow * dt
     // 冷的水裡越轉越多冰（停著也會慢慢結），結到跟水一樣冷為止；熱的地方化得快，離開冷水慢慢化
     const grow = ICE_RATE * (0.35 + 0.65 * Math.abs(s.throttle)) * Math.max(0, Math.min(1, H.cold * ICE_COLD) - this.icing)
     const melt = H.heat * MELT + (H.cold < 0.02 ? THAW : 0)

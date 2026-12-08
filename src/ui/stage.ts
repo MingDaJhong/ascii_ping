@@ -9,7 +9,7 @@ import type { HiFrame } from '../core/hifi'
 import type { GpuFrame } from '../platform/gpu/renderer'
 import { HiAtlas, HiGlow } from '../platform/hifi-atlas'
 import { AsciiScreen, type FitOptions, type Look, type ScreenOptions } from '../platform/screen'
-import { crtTooSlow, display } from '../platform/settings'
+import { display } from '../platform/settings'
 import { getWebGL } from '../platform/webgl'
 
 /** 建立元素：h('div', { class: 'x' }, '文字', 子元素…) */
@@ -99,10 +99,9 @@ export class Stage {
     if (gl) {
       if (gl.canvas.parentElement !== this.el) {
         this.el.append(gl.canvas) // 整個網頁共用一個，搬到這個畫面來
-        gl.resetWatch()
+        gl.moved()
       }
       on = gl.draw(screen, grid, look, display.crt)
-      if (on && display.crt && gl.slow) crtTooSlow()
     }
     if (!on) {
       // Canvas 2D：同一格、同樣的設定（畫面靜止時）就不用再畫，canvas 上還是上一次畫的
@@ -128,7 +127,7 @@ export class Stage {
     if (!gl) return false
     if (gl.canvas.parentElement !== this.el) {
       this.el.append(gl.canvas)
-      gl.resetWatch()
+      gl.moved()
     }
     this.hiAtlas ??= new HiAtlas()
     let glow: Uint8ClampedArray | null = null
@@ -145,7 +144,6 @@ export class Stage {
     }
     this.hiLast = { frame, glow }
     const on = gl.drawHi(this.screen, this.hiAtlas, frame, glow, display.crt)
-    if (on && display.crt && gl.slow) crtTooSlow()
     this.drawn2d = null
     if (on !== this.glOn) {
       this.glOn = on
@@ -163,11 +161,10 @@ export class Stage {
     if (!gl) return false
     if (gl.canvas.parentElement !== this.el) {
       this.el.append(gl.canvas)
-      gl.resetWatch()
+      gl.moved()
     }
     this.hiAtlas ??= new HiAtlas()
     const on = gl.drawHiTex(this.screen, this.hiAtlas, f.W, f.H, f.cells, f.rgb, f.glow, display.crt)
-    if (on && display.crt && gl.slow) crtTooSlow()
     this.drawn2d = null
     this.hiLast = null
     if (on !== this.glOn) {

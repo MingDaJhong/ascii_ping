@@ -14,11 +14,11 @@
  * - 系統當機（POWER）：火山的衝擊、火山彈打到，電力系統跳掉：聲納、燈全暗，推進器時有時無。
  *   過幾秒會自己恢復（暫時的）；空白鍵抓時機重新開機可以快一點
  * - 船殼破洞（BREACH）：撞岩壁、被火山打到、翻覆了還頂著岩壁開的損傷累積到滿（World.dent，不會自己消退）就破一個洞，
- *   開始進水：越來越重、往下沉，水滿了整艘斷電、沉到底。修法是全遊戲最難的：焊好幾道（NEED_PATCH），每一道要在游標掃過去的
- *   同一趟裡，把軌道上每個焊點（WELD_PTS 個，很窄）都抓準按到；漏掉一個這一道重來，按在沒有焊點的地方會燒穿：
- *   焊好的退半道、水一下子衝進來一點（WELD_SURGE）。游標也比冰封、當機快。補好以後抽水機把水抽掉，
- *   水位降下來才恢復電力。沉到底、斷電了也修得好（補丁是手動焊的，不用電）：水已經進滿了，燒穿只是這一道重來、
- *   焊好的不會再退（不然手比較慢的人退的比焊的多，永遠補不好）
+ *   開始進水：越來越重、往下沉，水滿了整艘斷電、沉到底。修法是全遊戲最難的：焊好幾道（NEED_PATCH），每一道軌道上有
+ *   幾個焊點（WELD_PTS 個，很窄），游標經過的時候按空白鍵焊上（變綠、一直記著，哪一趟焊的都算），每個都焊上就焊好一道。
+ *   按在沒有焊點的地方會燒穿：水一下子衝進來一點（WELD_SURGE）、一下子不能按，但焊上的不會掉
+ *   （以前漏掉一個、按錯一下就整道重來、焊好的還退半道，覺得有按到卻一直重來，修不好）。游標也比冰封、當機快。
+ *   補好以後抽水機把水抽掉，水位降下來才恢復電力。沉到底、斷電了也修得好（補丁是手動焊的，不用電）
  * - 螺旋槳損壞（PROP）：螺旋槳轉著的時候打到、磨到岩石（倒車撞上去、翻覆了船尾頂著海底還催油門）：葉片打彎，推力剩一點、
  *   轉起來一頓一頓、整艘抖。修法：按住空白鍵試轉（轉速從 0 一直升），轉速到綠色那一段的時候放開（校正一次）；
  *   太早、太晚放開，或按著不放超轉，都算失敗。跟其他的都不一樣：要看著量表按住、抓放開的時機
@@ -43,15 +43,23 @@ export const NEED_FLIP = [0, 6, 9, 13]
 export const NEED_TANGLE = [0, 8, 12, 16]
 /** 冰封：空白鍵抓準幾次 */
 export const NEED_ICE = [0, 2, 3, 4]
-/** 破洞：焊幾道才補得好（洞越大補丁越大片；每一道要在同一趟裡把每個焊點都抓準） */
+/** 破洞：焊幾道才補得好（洞越大補丁越大片；每一道要把軌道上每個焊點都焊上） */
 export const NEED_PATCH = [0, 3, 4, 5]
 /**
- * 破洞：游標掃一趟幾秒（比冰封、當機的 QTE_T 快）、一趟有幾個焊點、每個焊點多寬（0～1 的比例）。
- * 危急的一趟 0.9 秒、3 個焊點、每個 0.1：游標在一個焊點上不到 0.1 秒，兩個焊點之間最少隔 0.14 秒左右，要跟著節奏按
+ * 破洞：游標掃一趟幾秒（比冰封、當機的 QTE_T 快）、一道有幾個焊點、每個焊點多寬（0～1 的比例）。
+ * 危急的一趟 0.9 秒、3 個焊點、每個 0.1：游標在一個焊點上不到 0.1 秒
  */
 export const WELD_T = [0, 1.2, 1.05, 0.9]
 export const WELD_PTS = [0, 2, 2, 3]
 export const WELD_W = [0, 0.14, 0.12, 0.1]
+/**
+ * 破洞：按空白鍵的判定比畫面上的焊點寬一點（秒）。眼睛看到游標在焊點上才按，畫面晚一兩格才顯示、手指還要反應，
+ * 真的按下去的時候游標已經往前走了（危急的游標一秒走過整條軌道 1.1 倍，晚 0.05 秒就是半個焊點），
+ * 照按下去那一刻算的話，明明看到有按到卻算燒穿。所以游標在按下去之前 WELD_LATE 秒到之後 WELD_EARLY 秒之間
+ * 碰過焊點就算（早按一點點也算，但是比較少：大部分的人是晚）
+ */
+export const WELD_LATE = 0.09
+export const WELD_EARLY = 0.03
 /** 破洞：按錯一下（燒穿）水一下子多進多少（0～1，跟 World.flood 一樣） */
 export const WELD_SURGE = 0.05
 /**
@@ -174,11 +182,10 @@ export class Faults {
   /** 抓時機：亮的那一格的中心（0～1）、按錯以後什麼時候才能再按 */
   qteAt = 0.5
   qteLock = -Infinity
-  /** 破洞：這一道的焊點在軌道的哪裡（0～1，由左到右）、幾個、這一趟焊上了哪幾個（位元）、現在是第幾趟（游標每折返一次換一趟） */
+  /** 破洞：這一道的焊點在軌道的哪裡（0～1，由左到右）、幾個、焊上了哪幾個（位元；一直記著，焊好這一道才換新的） */
   readonly weldAt = new Float64Array(4)
   weldN = 0
   weldHit = 0
-  private weldPass = -1
   /** 破洞按錯燒穿了：水要一下子多進多少（World 拿去加在 flood 上，用完歸零） */
   surge = 0
   /** 破洞：船艙的水進滿了（World 每一步設；燒穿不再退焊好的） */
@@ -239,7 +246,6 @@ export class Faults {
     this.powerLeft = 0
     this.strain = 0
     this.weldN = this.weldHit = 0
-    this.weldPass = -1
     this.surge = 0
     this.full = false
     this.spinning = false
@@ -361,22 +367,47 @@ export class Faults {
     return k < 0 ? 0 : k === FAULT.BREACH ? WELD_W[this.sev[k]] : QTE_W[this.sev[k]]
   }
 
-  /** 破洞：游標換一趟（折返）的話，上一趟焊上的焊點不算了（一道要在同一趟裡焊完） */
-  private syncPass(t: number): void {
-    const pass = Math.floor(t / this.qteT)
-    if (pass === this.weldPass) return
-    this.weldPass = pass
-    this.weldHit = 0
-  }
-
-  /** 破洞：游標現在在哪一個這一趟還沒焊的焊點上（-1 = 沒有） */
+  /** 破洞：游標現在在哪一個還沒焊的焊點上（-1 = 沒有；畫面的提示、RouteBot 用，按下去的判定寬一點：weldNear） */
   weldOn(t: number): number {
     if (this.sev[FAULT.BREACH] === 0) return -1
-    this.syncPass(t)
     const p = this.qtePos(t)
     const hw = WELD_W[this.sev[FAULT.BREACH]] / 2
     for (let i = 0; i < this.weldN; i++) if (!(this.weldHit & (1 << i)) && Math.abs(p - this.weldAt[i]) <= hw) return i
     return -1
+  }
+
+  /**
+   * 破洞：在 t 按下空白鍵碰到哪一個焊點（-1 = 都沒碰到）。游標從 WELD_LATE 秒前到 WELD_EARLY 秒後走過的那一段
+   * 跟焊點有重疊就算（見 WELD_LATE）；碰到好幾個的話，還沒焊的優先，再來離游標現在的位置近的
+   */
+  private weldNear(t: number): number {
+    const T = this.qteT
+    const t0 = t - WELD_LATE
+    const t1 = t + WELD_EARLY
+    const a = this.qtePos(t0)
+    const b = this.qtePos(t1)
+    let lo = Math.min(a, b)
+    let hi = Math.max(a, b)
+    // 中間折返了：折返的那一頭也走過（第偶數趟往右走到 1、第奇數趟往左走到 0）
+    const k = Math.floor(t1 / T)
+    if (k > Math.floor(t0 / T)) {
+      if (k % 2 === 1) hi = 1
+      else lo = 0
+    }
+    const hw = WELD_W[this.sev[FAULT.BREACH]] / 2
+    const p = this.qtePos(t)
+    let best = -1
+    let bestKey = Infinity
+    for (let i = 0; i < this.weldN; i++) {
+      const c = this.weldAt[i]
+      if (c + hw < lo || c - hw > hi) continue
+      const key = (this.weldHit & (1 << i) ? 2 : 0) + Math.abs(c - p)
+      if (key < bestKey) {
+        bestKey = key
+        best = i
+      }
+    }
+    return best
   }
 
   /** 螺旋槳試轉：現在的轉速（0～1，超過 1 是超轉；沒在按是 0） */
@@ -404,7 +435,7 @@ export class Faults {
     return -this.lastUD
   }
 
-  /** 游標現在在不在亮的那一格裡（破洞：在不在這一趟還沒焊的焊點上；RouteBot、測試用） */
+  /** 游標現在在不在亮的那一格裡（破洞：在不在還沒焊的焊點上；RouteBot、畫面的提示、測試用） */
   qteIn(t: number): boolean {
     const k = this.qteFor
     if (k < 0 || t < this.qteLock) return false
@@ -466,30 +497,33 @@ export class Faults {
   }
 
   /**
-   * 破洞：按了空白鍵（鍵盤）。游標在這一趟還沒焊的焊點上：焊上這一點，這一趟每一點都焊上了就焊好一道。
-   * 按在沒有焊點的地方（或焊過的那一點上）：燒穿——這一趟焊上的不算、焊好的退半道、水一下子衝進來一點，一下子不能再按
+   * 破洞：按了空白鍵（鍵盤）。碰到還沒焊的焊點（weldNear）：焊上這一點（變綠，一直記著），每一點都焊上了就焊好一道。
+   * 按在焊好的那一點上：沒事（看得到是綠的，不算錯）。按在沒有焊點的地方：燒穿——水一下子衝進來一點、一下子不能再按，
+   * 焊上的、焊好的都不會掉（按錯的懲罰是進水，不是重來）
    */
   private weldPress(t: number): void {
-    const i = this.weldOn(t)
+    const i = this.weldNear(t)
+    if (i >= 0 && this.weldHit & (1 << i)) return
     if (i >= 0) {
       this.weldHit |= 1 << i
       this.feedback(true, t)
       if (this.weldHit === (1 << this.weldN) - 1) this.hit(FAULT.BREACH, t)
       return
     }
-    this.burn(t)
+    this.feedback(false, t)
+    this.qteLock = t + QTE_LOCK
+    if (!this.full) this.surge += WELD_SURGE
   }
 
   /**
-   * 破洞：燒穿了（鍵盤按在沒有焊點的地方、觸控畫圈畫成來回刷）：這一趟焊上的不算、焊好的退半道、
-   * 水一下子衝進來一點，一下子不能再按
+   * 破洞：觸控畫圈畫成來回刷，燒穿了：焊好的退半道、水一下子衝進來一點，一下子不能再按
+   * （鍵盤按錯只進水、不退：weldPress）
    */
   burn(t: number): void {
     const s = this.sev[FAULT.BREACH]
     // 剛燒穿過（還鎖著）不再算：觸控來回刷的時候每折返一次都會叫，不要一下子退光
     if (s === 0 || t < this.qteLock) return
     this.feedback(false, t)
-    this.weldHit = 0
     this.qteLock = t + QTE_LOCK
     if (this.full) return
     this.prog[FAULT.BREACH] = Math.max(0, this.prog[FAULT.BREACH] - 0.5 / NEED_PATCH[s])

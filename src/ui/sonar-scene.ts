@@ -15,7 +15,7 @@
  *
  *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
  *         M 聲音 開／關（預設關，platform/audio.ts）、Tab 海圖、Esc 選單、
- *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT；畫面上沒有按鈕）
+ *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT；只有 CRT 選單裡有按鈕，手機沒有）
  *   觸控  左手搖桿、右手 PING／燈／自動（touch-ui.ts），左上的 ≡ 選單、右上的小地圖
  *
  * 畫質、密度跟 ../ascii_baseball 一樣：
@@ -54,7 +54,7 @@ import { glyphCovers } from '../platform/hifi-atlas'
 import { canFullscreen, isFullscreen, isHandheld, isStandalone, onFullscreen, toggleFullscreen } from '../platform/immersive'
 import { bindTap, inputMode, onInputMode } from '../platform/input'
 import { reloadFresh } from '../platform/update'
-import { cycleLook, display, toggleCrt, toggleGlow } from '../platform/settings'
+import { crtAllowed, cycleLook, display, onDisplay, toggleCrt, toggleGlow } from '../platform/settings'
 import { farmInfo, farmTerrain } from '../platform/terrain-farm'
 import { getWebGL } from '../platform/webgl'
 import { ChartView, type ChartInfo } from './chart-view'
@@ -236,6 +236,8 @@ export class SonarScene {
   private soundBtn = h('button', { class: 'mbtn' })
   /** 密度（格子多密；鍵盤 D）：按了選單不關，後面的畫面馬上換，看得到差多少 */
   private densBtn = h('button', { class: 'mbtn' })
+  /** CRT 濾鏡（鍵盤 V）：一樣按了選單不關，後面的畫面馬上看得到。手機、平板、沒有 WebGL 的沒有這顆（settings.ts） */
+  private crtBtn = h('button', { class: 'mbtn' })
   /** 重新整理（拿最新版本；加到主畫面的網頁 App 沒有瀏覽器的重新整理鈕） */
   private reloadBtn = h('button', { class: 'mbtn' }, '重新整理')
   private fullBtn = h('button', { class: 'mbtn' })
@@ -277,6 +279,7 @@ export class SonarScene {
   private banner = h('div', { class: 'banner' })
   private perf = h('div', { class: 'perf' })
   private offFs: () => void
+  private offDisplay: () => void
   private offInput: () => void
 
   constructor() {
@@ -356,7 +359,7 @@ export class SonarScene {
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
-      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.densBtn, this.fullBtn, this.reloadBtn, this.homeBtn),
+      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.densBtn, this.crtBtn, this.fullBtn, this.reloadBtn, this.homeBtn),
       this.menuKeys, this.guide.el)
     this.menuEl = h('div', { class: 'menu-ov empty', role: 'dialog', 'aria-label': '選單' }, this.mbox)
     this.chartView = new ChartView(this.chart, () => this.toggleChart(false))
@@ -402,6 +405,8 @@ export class SonarScene {
     })
     bindTap(this.soundBtn, () => this.toggleSound())
     bindTap(this.densBtn, () => this.cycleDensity())
+    bindTap(this.crtBtn, () => toggleCrt())
+    if (!crtAllowed() || !getWebGL()) this.crtBtn.classList.add('empty')
     bindTap(this.reloadBtn, () => void reloadFresh())
     // 全螢幕要在瀏覽器認的「使用者操作」裡叫（click 可以）；iPhone 的 Safari 不行，按鈕藏起來
     bindTap(this.fullBtn, () => toggleFullscreen())
@@ -411,6 +416,7 @@ export class SonarScene {
     this.addHome = this.canAddHome()
     if (!this.addHome) this.homeBtn.classList.add('empty')
     this.offFs = onFullscreen(() => this.syncButtons())
+    this.offDisplay = onDisplay(() => this.syncButtons()) // 按鈕、鍵盤 V 都會改到 CRT 按鈕上的字
     this.menuEl.addEventListener('click', (e) => {
       if (e.target === this.menuEl) this.toggleMenu(false)
     })
@@ -583,6 +589,7 @@ export class SonarScene {
     const kb = inputMode() === 'keyboard'
     setText(this.soundBtn, this.sound.on ? '聲音：開' : '聲音：關')
     setText(this.densBtn, `密度 ${DENSITIES[this.density]}×`)
+    setText(this.crtBtn, display.crt ? 'CRT：開' : 'CRT：關')
     setText(this.modeBtn, lv ? '切換到自由探索' : '切換到關卡')
     setText(this.fullBtn, isFullscreen() ? '離開全螢幕' : '全螢幕')
     this.newBtn.classList.toggle('empty', !lv)
@@ -1039,6 +1046,7 @@ export class SonarScene {
     this.chartView.destroy()
     this.sound.disable()
     this.offFs()
+    this.offDisplay()
     this.offInput()
     this.touch.destroy()
   }

@@ -27,7 +27,6 @@
 import { MAT_COUNT, type Grid } from '../core/grid'
 import type { HiFrame } from '../core/hifi'
 import { ATLAS_COLS, type HiAtlas } from './hifi-atlas'
-import { FrameWatch } from './calibrate'
 import type { AsciiScreen, Look } from './screen'
 
 /** 一個蓋住整個畫面的大三角形，不用頂點資料；v_uv 的 y 往下（貼圖的第 0 列是畫面最上面） */
@@ -228,8 +227,6 @@ export class WebGLScreen {
   private maxTex = 0
   private lost = false
   private start = performance.now()
-  private watch = new FrameWatch(120)
-  private last = 0
   private motion = matchMedia('(prefers-reduced-motion: reduce)')
 
   private constructor(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext) {
@@ -560,11 +557,7 @@ export class WebGLScreen {
 
     // 畫面沒變、也沒開 CRT（CRT 會閃爍、捲動，每一格都要畫）：上一格還留在畫面上，什麼都不用畫。
     // 沒有呼叫任何畫圖指令的話，瀏覽器就繼續顯示上一次畫好的畫面（preserveDrawingBuffer 是 false 也一樣）
-    if (same && !crt && this.shownCrt === false && !resized) {
-      this.last = 0
-      this.watch.clear()
-      return true
-    }
+    if (same && !crt && this.shownCrt === false && !resized) return true
     // 開著 CRT、畫面沒變的話，第 1 步上一格畫好的貼圖還在，只要重畫第 2 步（閃爍、捲動）
     const fboReady = crt && same && this.shownCrt === true && sw === this.fboW && sh === this.fboH
     this.shownCrt = crt
@@ -591,7 +584,6 @@ export class WebGLScreen {
     }
 
     // 第 2 步：CRT 濾鏡
-    const now = performance.now()
     if (crt) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, ow, oh)
@@ -604,28 +596,16 @@ export class WebGLScreen {
       gl.uniform2f(c.u.u_out, ow, oh)
       // 每列字幾條掃描線：大約每 3 個輸出像素一條，至少 2 條
       gl.uniform1f(c.u.u_lines, H * Math.max(2, Math.round(oh / H / 3)))
-      gl.uniform1f(c.u.u_time, (now - this.start) / 1000)
+      gl.uniform1f(c.u.u_time, (performance.now() - this.start) / 1000)
       gl.uniform1f(c.u.u_motion, this.motion.matches ? 0 : 1)
       gl.uniform1f(c.u.u_curve, crtCurve(Math.min(sw, sh) / dpr))
       gl.drawArrays(gl.TRIANGLES, 0, 3)
-      if (this.last > 0) this.watch.push(now - this.last)
-      this.last = now
-    } else {
-      this.last = 0 // 只量開著 CRT 的時候
-      this.watch.clear()
     }
     return true
   }
 
-  /** 開著 CRT 的時候，最近幾秒是不是一直很卡（中位數一格超過 40 ms，不到 25 fps） */
-  get slow(): boolean {
-    return this.watch.median() > 40
-  }
-
-  /** 換畫面：之前量的時間不算；畫布搬到新的畫面區，下一格一定要畫 */
-  resetWatch(): void {
-    this.watch.clear()
-    this.last = 0
+  /** 換畫面：畫布搬到新的畫面區，下一格一定要畫 */
+  moved(): void {
     this.shownCrt = null
   }
 }
