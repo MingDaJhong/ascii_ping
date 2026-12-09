@@ -7,34 +7,35 @@
  *   ╰───────╯
  *   纏住：●≈≈ 在一條上面快速來回（來回刷）   冰封：( ● ) 一圈一圈地點（連點）
  *   當機：● 按著，裡面的格子充滿（按住）      破洞：一個點繞著洞 o 轉（畫圈），洞的四周一圈 · 照畫了多少變成 *（焊道）
- *   螺旋槳：轉速表 ·····▒·，按著的時候 █ 從左邊長出來，長到綠色那一段（▒）整張卡片反白（現在放開！）
- *   舵卡死：照順序排的箭頭 ━━▶ ▲ …（滑的方向）：按過的變綠，現在要滑的那一個往那個方向一直滑出去
- *   過載斷電：3 × 3 的點（像手機的解鎖圖形），這一組的開機圖形：起點閃、畫過的實線 ━ ┃ 和 ●、
+ *   螺旋槳：細長的轉速表 ··········▒▒▒····，按著的時候 █ 從左邊長出來，長到綠色那一段（▒）整張卡片反白（現在放開！）
+ *   舵卡死：照順序排的箭頭 ▶ ▲ …（滑的方向）：按過的變綠，現在要滑的那一個往那個方向一直滑出去
+ *   過載斷電：橫 3 直 2 的點（像手機的解鎖圖形），這一組的開機圖形：起點閃、畫過的實線 ━ ┃ 和 ●、
  *             下一筆是往那邊的箭頭 ─▶─ ▲、還沒畫的虛線 ╌ ╎ 和 ○
  *
  *     ●━━━●   ·          （畫過兩筆，下一筆往下 ▼，之後往左 ╌╌╌）
  *             ▼
  *     ·   ○╌╌╌○
  *
- * 每一列最上面一行短短的說明（HOW：壞了什麼、在哪裡做什麼手勢），只有真的要修的時候才出現：卡片演得出動作，
+ * 最上面一行短短的說明（HOW：壞了什麼、在哪裡做什麼手勢），只有真的要修的時候才出現：卡片演得出動作，
  * 但看不出「在潛水艇上」「來回」這種規則，第一次遇到的人不知道要在哪裡做。手勢在潛水艇上做（搖桿的範圍裡也可以：
  * 手指從潛水艇上開始的話算手勢，不會變成搖桿，touch-ui.ts），畫面空的地方也算。
- * 每一列下面一條進度條（冰封、破洞連正在裂、正在焊的那一塊也算進去，停下來會看到退回去）。
- * 觸控板一次修一種（touch-repair.ts 的 PAD_ORDER），排在後面的那一種暗著等；修對一下整組變綠、滑錯變紅晃一下（跟鍵帽一樣）。
+ * 下面一條進度條（冰封、破洞連正在裂、正在焊的那一塊也算進去，停下來會看到退回去；過載斷電、舵卡死看卡片就好）。
+ * 一次只演一種：觸控板一次修一種（touch-repair.ts 的 PAD_ORDER），就只演觸控板正在修的那一種，修好了才換下一種；
+ * 排在後面的也畫出來的話，手機橫拿很矮，整組會蓋到船身上，又亂又讀不出來（還有哪裡壞了看船上的 /!\，marks.ts）。
+ * 翻覆用搖桿修，可以跟觸控板同時修，但搖桿旁邊的 ◀ ▶ 會亮（touch-ui.ts）：觸控板沒有要修的才演翻覆。
+ * 修對一下整組變綠、滑錯變紅晃一下（跟鍵帽一樣）。
  * 卡片的每一格動畫都是先排好的字串，每一格只在換格的時候碰 DOM
  */
-import { BOOT_GRID, BOOT_N, BOOT_ROUNDS, FAULT, type Faults, MAX_ACTIVE, NEED_ICE, NEED_PATCH, SEQ_KEYS } from '../core/fault'
+import { BOOT_H, BOOT_N, BOOT_ROUNDS, BOOT_W, FAULT, type Faults, NEED_ICE, NEED_PATCH, SEQ_KEYS } from '../core/fault'
 import { toWorld } from '../core/sub'
 import type { World } from '../core/world'
-import { anchorAbove, bootBarText } from './keys'
+import { anchorAbove, belowOf } from './keys'
 import { toScreen, type Box } from './marks'
 import { h, setText } from './stage'
 import { type TouchRepair, weldTurns } from './touch-repair'
 
-/** 一列最多幾格（舵卡死的順序最長 Faults.seq 的長度） */
+/** 最多幾格（舵卡死的順序最長 Faults.seq 的長度） */
 const CELLS = 8
-/** 一列一種故障，照這個順序（跟鍵盤的提示一樣：最要緊的在上面） */
-const ORDER = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
 const FB = 0.18
 const BAR_N = 9
 /** 焊道：洞的四周幾個點、離洞多遠（em：跟著字的大小） */
@@ -78,28 +79,30 @@ for (let i = 0; i < RING_AT.length; i++) {
   WELD.push(g.map((r) => `  ${r.join('')}  `).join('\n'))
 }
 /**
- * 螺旋槳：轉速表（卡片裡 7 格）。轉速長到第幾格（0～7）× 綠色那一段蓋到哪幾格（7 個 bit）：
- * 第一次用到才排好字串存起來（之後每一格都是查表，不配置）
+ * 螺旋槳：轉速表，細細長長的一條（卡片裡 SPIN_N 格，字比別的卡片小：style.css 的 .cap.spin）。
+ * 格子多，轉速一格一格長上去看得出快慢，綠色那一段的邊也比較準。
+ * 轉速長到第幾格（0～SPIN_N）× 綠色那一段從第幾格到第幾格：第一次用到才排好字串存起來（之後每一格都是查表，不配置）
  */
+const SPIN_N = 18
 const GAUGE: string[] = []
-function gauge(fill: number, band: number): string {
-  const i = fill * 128 + band
+function gauge(fill: number, b0: number, b1: number): string {
+  const i = (fill * SPIN_N + b0) * SPIN_N + b1
   let s = GAUGE[i]
   if (s === undefined) {
     s = ''
-    for (let c = 0; c < IN_W; c++) s += c < fill ? '█' : band & (1 << c) ? '▒' : '·'
-    s = card(s)
+    for (let c = 0; c < SPIN_N; c++) s += c < fill ? '█' : c >= b0 && c <= b1 ? '▒' : '·'
+    s = `╭${'─'.repeat(SPIN_N)}╮\n│${s}│\n╰${'─'.repeat(SPIN_N)}╯`
     GAUGE[i] = s
   }
   return s
 }
 
 /**
- * 過載斷電的開機圖形（3 × 3 的點；一個點橫的隔 4 格、直的隔一行：5 行 × 9 格）。
+ * 過載斷電的開機圖形（橫 3 直 2 的點；一個點橫的隔 4 格、直的隔一行：3 行 × 9 格）。
  * 每一組、畫到第幾步、起點閃到哪一下變了才重排（一次故障只排幾次，不是每一格）
  */
-const GW = 4 * (BOOT_GRID - 1) + 1
-const GH = 2 * (BOOT_GRID - 1) + 1
+const GW = 4 * (BOOT_W - 1) + 1
+const GH = 2 * (BOOT_H - 1) + 1
 let patKey = -1
 let patText = ''
 /** 往那個方向的下一筆：橫的三格、直的一格（SEQ_KEYS：0 ← 1 → 2 ↑ 3 ↓） */
@@ -108,16 +111,16 @@ const NEXT_V = ['▲', '▼']
 function bootPattern(F: Faults, r: number, k: number, blink: boolean): string {
   // 快取鍵：第幾次斷電、第幾組、畫到第幾步、起點閃不閃，加上這一組的起點和五個方向（換關卡次數歸零也不會拿到舊的圖）
   let key = ((F.seen[FAULT.SHOCK] * BOOT_ROUNDS + r) * (BOOT_N + 1) + k) * 2 + (blink ? 1 : 0)
-  key = key * BOOT_GRID * BOOT_GRID + F.bootAt[r]
+  key = key * BOOT_W * BOOT_H + F.bootAt[r]
   for (let i = 0; i < BOOT_N; i++) key = key * 4 + F.boot[r * BOOT_N + i]
   if (key === patKey) return patText
   const g: string[][] = []
   for (let y = 0; y < GH; y++) g.push([...' '.repeat(GW)])
-  for (let y = 0; y < BOOT_GRID; y++) for (let x = 0; x < BOOT_GRID; x++) g[2 * y][4 * x] = '·'
+  for (let y = 0; y < BOOT_H; y++) for (let x = 0; x < BOOT_W; x++) g[2 * y][4 * x] = '·'
   const dx = [-1, 1, 0, 0]
   const dy = [0, 0, -1, 1]
-  let x = F.bootAt[r] % BOOT_GRID
-  let y = Math.floor(F.bootAt[r] / BOOT_GRID)
+  let x = F.bootAt[r] % BOOT_W
+  let y = Math.floor(F.bootAt[r] / BOOT_W)
   // 先畫還沒畫的（虛線、空心的點），畫過的、下一筆再蓋上去（同一條邊走兩次的話畫過的優先）
   const path: number[] = [x, y]
   for (let i = 0; i < BOOT_N; i++) {
@@ -150,9 +153,22 @@ function bootPattern(F: Faults, r: number, k: number, blink: boolean): string {
   return patText
 }
 
-/** 舵卡死：要滑的方向（圓角框，裡面 3 格） */
+/**
+ * 舵卡死：要滑的方向（圓角框，裡面 3 格，三角形放中間）、現在要滑的那一個的 class（先排好，每一格不組字串）。
+ * 四個方向都只畫三角形：直的沒辦法在一行裡畫箭身，橫的加了 ━━ 的話跟上下長得不一樣（▲▼◀▶ 在 Menlo 裡一樣大）
+ */
 const FLICK: Record<string, string> = {}
-for (const [k, s] of [['left', '◀━━'], ['right', '━━▶'], ['up', ' ▲ '], ['down', ' ▼ ']]) FLICK[k] = `╭───╮\n│${s}│\n╰───╯`
+const FLICK_NEXT: Record<string, string> = {}
+for (const [k, s] of [['left', ' ◀ '], ['right', ' ▶ '], ['up', ' ▲ '], ['down', ' ▼ ']]) {
+  FLICK[k] = `╭───╮\n│${s}│\n╰───╯`
+  FLICK_NEXT[k] = `flk next f-${k}`
+}
+/** 過載斷電的卡片：行高放寬（style.css 的 .cap.boot），上下兩點的間距跟左右一樣，照著描一格的長度才一樣 */
+const BOOT_LOCK = 'boot lock'
+const BOOT_LIVE = 'boot live'
+/** 螺旋槳的轉速表：細長的一條（style.css 的 .cap.spin），轉速在綠色那一段裡的時候反白（現在放開！） */
+const SPIN_LIVE = 'spin live'
+const SPIN_HOT = 'spin hot'
 const BAR_FILL: string[] = []
 const BAR_REST: string[] = []
 for (let k = 0; k <= BAR_N; k++) {
@@ -200,7 +216,7 @@ export class GesturePrompt {
   readonly el: HTMLElement
   /** 洞的四周一圈（焊道）：疊在畫面上，位置跟著洞 */
   readonly ring: HTMLElement
-  private rows: Row[] = []
+  private row: Row
   private dots: HTMLElement[] = []
   private lit = -1
   private litDir = 0
@@ -208,29 +224,32 @@ export class GesturePrompt {
   private py = NaN
   private rx = NaN
   private ry = NaN
-  /** 整組多高（像素；列數變了才重量）：放不下的時候往下移，不要超出畫面的上緣 */
+  /**
+   * 整組多高（像素）：放不下的時候往下移，不要超出畫面的上緣。
+   * 演哪一種、能不能做了（update 的 shape：翻覆還沒翹到底的卡片小）或畫面的大小（卡片照 vmin 縮放）變了才重量
+   */
   private hPx = 0
-  private nShown = -1
+  private shown = -1
+  private shownSize = -1
+  /** 不能蓋到的東西（信標那一行，sonar-scene.ts 設定）、它的下緣（跟 hPx 一起量） */
+  avoid: HTMLElement | null = null
+  private topPx = -Infinity
 
   constructor() {
-    const inner = h('div', { class: 'in' })
-    for (let r = 0; r < MAX_ACTIVE; r++) {
-      const line = h('div', { class: 'line' })
-      const cells: Cell[] = []
-      for (let i = 0; i < CELLS; i++) {
-        const el = h('span', { class: 'cap empty' })
-        line.append(el)
-        cells.push({ el, text: '', cls: '' })
-      }
-      const fill = h('span', { class: 'f' })
-      const rest = h('span', { class: 'r' })
-      const bar = h('span', { class: 'kbar' }, '[', fill, rest, ']')
-      const how = h('div', { class: 'khow' })
-      const el = h('div', { class: 'krow empty' }, how, line, bar)
-      inner.append(el)
-      this.rows.push({ el, how, cells, bar, fill, rest, prog: -1 })
+    const line = h('div', { class: 'line' })
+    const cells: Cell[] = []
+    for (let i = 0; i < CELLS; i++) {
+      const el = h('span', { class: 'cap empty' })
+      line.append(el)
+      cells.push({ el, text: '', cls: '' })
     }
-    this.el = h('div', { class: 'keys gest empty', 'aria-hidden': 'true' }, inner)
+    const fill = h('span', { class: 'f' })
+    const rest = h('span', { class: 'r' })
+    const bar = h('span', { class: 'kbar' }, '[', fill, rest, ']')
+    const how = h('div', { class: 'khow' })
+    const el = h('div', { class: 'krow' }, how, line, bar)
+    this.row = { el, how, cells, bar, fill, rest, prog: -1 }
+    this.el = h('div', { class: 'keys gest empty', 'aria-hidden': 'true' }, h('div', { class: 'in' }, el))
     this.ring = h('div', { class: 'weld empty', 'aria-hidden': 'true' })
     for (let j = 0; j < RING_N; j++) {
       // 從正上面開始順時針（畫面的 y 往下）
@@ -243,58 +262,55 @@ export class GesturePrompt {
   }
 
   /**
-   * 每一格：哪幾種故障要修、現在演哪一格動畫、進度；整組放在潛水艇的正上方，破洞的話洞的四周畫焊道。
-   * 回傳有沒有顯示
+   * 每一格：演哪一種故障（一次一種：觸控板正在修的那一種，沒有的話翻覆）、現在演哪一格動畫、進度；
+   * 整組放在潛水艇的正上方，破洞的話洞的四周畫焊道。回傳有沒有顯示
    */
   update(w: World, box: Box, R: TouchRepair): boolean {
     const F = w.faults
     const lv = w.level
-    let n = 0
     const on = !!lv && !lv.done && box.w > 0
-    if (on) {
-      const t = w.t
-      for (const k of ORDER) {
-        if (F.sev[k] === 0 || n >= this.rows.length) continue
-        const row = this.rows[n]
-        // 翻覆用搖桿（翹到底了才甩得動）；其他的要輪到觸控板修這一種才動，不然暗著等
-        const live = k === FAULT.FLIP ? F.flipE > 0.8 : k === R.pad
-        let used = 0
-        if (k === FAULT.JAM) {
-          for (let i = 0; i < F.seqN && used < CELLS; i++) {
-            const key = SEQ_KEYS[F.seq[i]]
-            this.cell(row.cells[used++], FLICK[key], i < F.seqK ? 'done' : i === F.seqK && live ? `next f-${key}` : 'idle')
-          }
-        } else if (k === FAULT.SHOCK) {
-          // 剛畫完一組：整組畫好的圖留一下再換下一組
-          const prev = F.bootR > 0 && F.bootK === 0 && t - F.bootT < BOOT_SHOW
-          const pat = bootPattern(F, prev ? F.bootR - 1 : F.bootR, prev ? BOOT_N : F.bootK, Math.floor(t / 0.3) % 2 === 1)
-          this.cell(row.cells[used++], pat, !live ? 'wait' : t < F.bootLock ? 'lock' : 'live')
-        } else this.cell(row.cells[used++], this.icon(w, k, R), !live ? 'wait' : k === FAULT.PROP && F.spinIn(t) ? 'hot' : 'live')
-        for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
-        setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)] : HOW_TOUCH[k])
-        // 排在後面等的那一種：說明也暗著
-        row.el.classList.toggle('wait', !live && k !== FAULT.FLIP)
-        if (k === FAULT.SHOCK) this.bootBar(row, F.bootR * BOOT_N + F.bootK)
-        else this.progress(row, k === FAULT.JAM ? -1 : this.progOf(w, k, R))
-        row.el.classList.remove('empty')
-        n++
-      }
-    }
-    for (let r = n; r < this.rows.length; r++) this.rows[r].el.classList.add('empty')
-    this.el.classList.toggle('empty', n === 0)
-    if (n === 0) this.nShown = 0
+    const k = !on ? -1 : R.pad >= 0 ? R.pad : F.sev[FAULT.FLIP] > 0 ? FAULT.FLIP : -1
+    this.el.classList.toggle('empty', k < 0)
     this.weldRing(w, box, R, on && R.pad === FAULT.BREACH)
-    if (n === 0) return false
+    if (k < 0) {
+      this.shown = 0
+      return false
+    }
+    const t = w.t
+    const row = this.row
+    // 翻覆用搖桿，翹到底了才甩得動（還沒的話卡片暗著、小小的）；觸控板正在修的那一種一定能做
+    const live = k !== FAULT.FLIP || F.flipE > 0.8
+    let used = 0
+    if (k === FAULT.JAM) {
+      for (let i = 0; i < F.seqN && used < CELLS; i++) {
+        const key = SEQ_KEYS[F.seq[i]]
+        this.cell(row.cells[used++], FLICK[key], i < F.seqK ? 'flk done' : i === F.seqK ? FLICK_NEXT[key] : 'flk idle')
+      }
+    } else if (k === FAULT.SHOCK) {
+      // 剛畫完一組：整組畫好的圖留一下再換下一組
+      const prev = F.bootR > 0 && F.bootK === 0 && t - F.bootT < BOOT_SHOW
+      const pat = bootPattern(F, prev ? F.bootR - 1 : F.bootR, prev ? BOOT_N : F.bootK, Math.floor(t / 0.3) % 2 === 1)
+      this.cell(row.cells[used++], pat, t < F.bootLock ? BOOT_LOCK : BOOT_LIVE)
+    } else if (k === FAULT.PROP) this.cell(row.cells[used++], this.spinCard(w), F.spinIn(t) ? SPIN_HOT : SPIN_LIVE)
+    else this.cell(row.cells[used++], this.icon(w, k, R), live ? 'live' : 'wait')
+    for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
+    setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)] : HOW_TOUCH[k])
+    // 過載斷電、舵卡死不畫進度條：卡片上看得到畫到哪裡、按到哪一個（過載斷電的說明寫第幾組），矮的手機上省一行
+    this.progress(row, k === FAULT.JAM || k === FAULT.SHOCK ? -1 : this.progOf(w, k, R))
+    const shape = k * 2 + (live ? 1 : 0) + 1
     const fb = w.t - F.fbT < FB
     this.el.classList.toggle('good', fb && F.fbOk)
     this.el.classList.toggle('bad', fb && !F.fbOk)
-    if (n !== this.nShown) {
-      this.nShown = n
+    const size = box.w * 100000 + box.h
+    if (shape !== this.shown || size !== this.shownSize) {
+      this.shown = shape
+      this.shownSize = size
       this.hPx = (this.el.firstElementChild as HTMLElement).offsetHeight
+      this.topPx = belowOf(this.avoid, this.el)
     }
     anchorAbove(w, box, scr)
-    // 矮的畫面、船翹起來的時候船上面放不下：貼著畫面的上緣（不要跑出去）
-    scr.y = Math.max(scr.y, box.y + this.hPx + 4)
+    // 矮的畫面、船翹起來的時候船上面放不下：往下移，貼著畫面的上緣、信標那一行的下面（不要跑出去、不要疊在一起）
+    scr.y = Math.max(scr.y, Math.max(box.y, this.topPx) + this.hPx + 4)
     if (scr.x !== this.px || scr.y !== this.py) {
       this.px = scr.x
       this.py = scr.y
@@ -308,7 +324,6 @@ export class GesturePrompt {
     const t = w.t
     const f = (frames: string[], dt: number): string => frames[Math.floor(t / dt) % frames.length]
     switch (k) {
-      case FAULT.PROP: return this.spinCard(w)
       case FAULT.FLIP: return f(SHAKE, 0.06)
       case FAULT.TANGLE: return f(SCRUB, 0.05)
       case FAULT.FREEZE: return f(TAP, 0.1)
@@ -322,11 +337,16 @@ export class GesturePrompt {
   private spinCard(w: World): string {
     const F = w.faults
     const g = F.spinOf(w.t)
-    const fill = Math.max(0, Math.min(IN_W, Math.floor(g * IN_W + 0.5)))
-    let band = 0
-    for (let c = 0; c < IN_W; c++) if (Math.abs((c + 0.5) / IN_W - F.spinAt) <= F.spinW / 2) band |= 1 << c
-    if (band === 0) band = 1 << Math.min(IN_W - 1, Math.floor(F.spinAt * IN_W))
-    return gauge(fill, band)
+    const fill = Math.max(0, Math.min(SPIN_N, Math.floor(g * SPIN_N + 0.5)))
+    let b0 = SPIN_N
+    let b1 = -1
+    for (let c = 0; c < SPIN_N; c++) {
+      if (Math.abs((c + 0.5) / SPIN_N - F.spinAt) > F.spinW / 2) continue
+      if (c < b0) b0 = c
+      b1 = c
+    }
+    if (b1 < 0) b0 = b1 = Math.max(0, Math.min(SPIN_N - 1, Math.floor(F.spinAt * SPIN_N)))
+    return gauge(fill, b0, b1)
   }
 
   /** 進度：冰封、破洞連正在裂、正在焊的那一塊也算進去（停下來會看到它退回去） */
@@ -357,16 +377,6 @@ export class GesturePrompt {
     row.prog = q
     setText(row.fill, BAR_FILL[q])
     setText(row.rest, BAR_REST[q])
-  }
-
-  /** 過載斷電的進度條（兩組中間一條 │；跟鍵盤的一樣） */
-  private bootBar(row: Row, q: number): void {
-    row.bar.classList.remove('empty')
-    if (row.prog === 1000 + q) return
-    row.prog = 1000 + q
-    const [a, b] = bootBarText(q)
-    setText(row.fill, a)
-    setText(row.rest, b)
   }
 
   /** 破洞的四周一圈焊道：畫了多少圈就亮多少（從正上面開始，往畫的方向亮過去） */

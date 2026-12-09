@@ -180,6 +180,14 @@ export const RESTART = 0.7
  */
 export const GRACE = 4
 export const GRACE_MAX = 0.9
+/**
+ * 引擎餘熱：過熱停機重新啟動以後 AFTER_T 秒，馬達還很燙，推進會讓船殼一直熱上去（每秒 AFTER_BURN × 油門²）：
+ * 全速一直開大約 5 秒又過熱停機（緊急冷卻 GRACE 秒內最熱 GRACE_MAX，量表停在九成快閃，之後一下子就滿），
+ * 半速只熱四分之一，散熱比較快，會慢慢冷下來。玩家自己決定慢慢開讓它冷，還是冒險全速衝出危險區。
+ * 為什麼照油門的平方：輕輕開幾乎不熱，越用力熱得越快（只照油門的話半速也剛好停在七成，看不出在冷）
+ */
+export const AFTER_T = 15
+export const AFTER_BURN = 0.43
 /** 全速前後切換一次震掉多少冰、隔幾秒才能再震 */
 export const SHAKE_ICE = 0.2
 export const SHAKE_EVERY = 3
@@ -335,8 +343,9 @@ export class World {
   off = false
   offT = 0
   shutdowns = 0
-  /** 重新啟動以後還有幾秒緊急冷卻 */
+  /** 重新啟動以後還有幾秒緊急冷卻、引擎餘熱還有幾秒（AFTER_T） */
   grace = 0
+  afterHeat = 0
   /** 故障（fault.ts；只有關卡會發生）、船殼的冰（0～1）、被猛烈撞擊的晃動（加在畫面晃動上，慢慢停） */
   readonly faults: Faults
   hullIce = 0
@@ -761,6 +770,7 @@ export class World {
     this.off = false
     this.offT = 0
     this.grace = 0
+    this.afterHeat = 0
     this.faults.clear()
     this.tiltJ = this.tiltW = this.tiltA = this.tiltRaw = 0
     this.nContact = 0
@@ -804,7 +814,7 @@ export class World {
 
   /**
    * 除錯（?fault=flip、pnpm frame 的 FAULT=）：直接讓它故障，翻覆直接翹到底（看樣子、比 GPU 和 CPU 用）。
-   * names：flip tangle freeze jam power breach，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、flood=0.5 進水；
+   * names：flip tangle freeze jam power breach prop shock，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、flood=0.5 進水、heat 過熱停機；
    * 用逗號分開，例如 "flip,tangle"；sev 嚴重程度
    */
   debugFault(names: string, sev = 2): void {
@@ -825,6 +835,16 @@ export class World {
       }
       if (n === 'flood') {
         this.flood = Math.min(1, Number(v ?? 0.5) || 0.5)
+        continue
+      }
+      // 船溫：heat 直接過熱停機（停完重新啟動以後是引擎餘熱）；heat=0.6 熱到六成看量表
+      if (n === 'heat') {
+        this.heat = Math.min(1, Number(v ?? 1) || 1)
+        if (this.heat >= 1) {
+          this.off = true
+          this.offT = SHUT_T
+          this.shutdowns++
+        }
         continue
       }
       const k = ['flip', 'tangle', 'freeze', 'jam', 'power', 'breach', 'prop', 'shock'].indexOf(n)
@@ -1178,19 +1198,24 @@ export class World {
     }
     if (H.shock > 0.25) this.stall = Math.max(this.stall, 1.2 + 2 * H.shock)
     this.stall = Math.max(0, this.stall - dt)
-    // 船殼溫度：熱到 1 過熱停機，冷下來（而且停夠久）才重新啟動
-    this.heat = Math.max(0, Math.min(this.grace > 0 ? GRACE_MAX : 1, this.heat + (H.burn - COOL * this.heat) * dt))
+    // 船殼溫度：熱到 1 過熱停機，冷下來（而且停夠久）才重新啟動。重新啟動以後的引擎餘熱：推進也會熱（沒電的時候馬達沒在轉，不熱）
+    const th = this.afterHeat > 0 && !this.powerless ? this.sub.throttle : 0
+    const burn = H.burn + AFTER_BURN * th * th
+    this.heat = Math.max(0, Math.min(this.grace > 0 ? GRACE_MAX : 1, this.heat + (burn - COOL * this.heat) * dt))
     this.grace = Math.max(0, this.grace - dt)
+    this.afterHeat = Math.max(0, this.afterHeat - dt)
     if (!this.off && this.heat >= 1) {
       this.off = true
       this.offT = SHUT_T
       this.shutdowns++
+      this.afterHeat = 0
     }
     if (this.off) {
       this.offT -= dt
       if (this.offT <= 0 && this.heat < RESTART) {
         this.off = false
         this.grace = GRACE
+        this.afterHeat = AFTER_T
       }
     }
     this.faultsStep(dt, H)

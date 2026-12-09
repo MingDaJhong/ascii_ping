@@ -1,6 +1,6 @@
 /**
  * 潛水艇聲納的畫面：整個畫面都給 ASCII 畫面，上面疊三小塊儀表：
- *   左上  選單鈕（≡）、船況（深度；關卡多船殼、船溫）
+ *   左上  選單鈕（≡）、船況（深度；關卡多船殼。船溫、電壓標在船的兩邊：heat-mark.ts、volt-mark.ts）
  *   中間  信標（關卡）：方向、照路線還有多遠，底下一條細細的進度
  *   右上  小地圖（小聲納螢幕 scope.ts）：點了（鍵盤 Tab）打開全螢幕的海圖（chart-view.ts）
  * 以前下面有一整排控制列、上面三大塊儀表（航速、駕駛、聲納的模式、第幾個 ping、波前到多遠…），太雜：眼睛一直被字拉走，
@@ -33,7 +33,7 @@
  * ?seed=3 地形、?x=500 從哪裡出發、?t=12 先跑幾秒、?pause 暫停、?noping 不自動發聲納、?dark 關探照燈、?debug 顯示每格花多久、
  * ?gpu=0 精緻模式也用 CPU 算（比對、找問題用）。?debug 的時候按 K 把這一格 GPU、CPU 挑的字比一次（結果在畫面左下、console）。
  * 關卡：?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
- * ?fault=flip,tangle,ice=0.6（&sev=3）直接讓它故障。?lite=1 簡化的地形（手機預設開；?lite=0 關）
+ * ?fault=flip,tangle,ice=0.6（&sev=3）直接讓它故障（heat：過熱停機，看重新啟動以後的引擎餘熱）。?lite=1 簡化的地形（手機預設開；?lite=0 關）
  */
 import { Classic } from '../core/classic'
 import { EDGE_GLYPHS } from '../core/edge'
@@ -64,6 +64,7 @@ import { browserOf, HomeGuide } from './home-guide'
 import { FlowMark } from './flow-mark'
 import { SinkMark } from './sink-mark'
 import { VoltMark } from './volt-mark'
+import { HeatMark } from './heat-mark'
 import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
@@ -121,7 +122,7 @@ for (let k = -MOTOR_N; k <= MOTOR_N; k++) {
   const f = Math.max(0, k)
   MOTOR.push('·'.repeat(MOTOR_N - r) + '█'.repeat(r) + '│' + '█'.repeat(f) + '·'.repeat(MOTOR_N - f))
 }
-/** 量表：████····（船殼、船溫） */
+/** 量表：████····（船殼） */
 const meter = (p: number, n = DENT_N): string => {
   const k = Math.max(0, Math.min(n, Math.round(p * n)))
   return '█'.repeat(k) + '·'.repeat(n - k)
@@ -199,13 +200,11 @@ export class SonarScene {
   private prevNow: number | null = null
   /** 儀表的文字上一次更新的時間（performance.now()；見 HUD_MS） */
   private hudAt = -Infinity
-  // 左上的船況：深度；關卡多船殼、船溫；自由探索的自動駕駛
+  // 左上的船況：深度；關卡多船殼；自由探索的自動駕駛
   private depth = h('span', { class: 'v' })
   private helm = h('span', { class: 'v' }, '自動')
   private helmRow!: HTMLElement
   /** 船殼溫度（關卡：火山會讓船過熱停機）；自由探索的時候整行藏起來 */
-  private temp = h('span', { class: 'v' })
-  private tempRow!: HTMLElement
   private hull = h('span', { class: 'v' })
   private hullRow!: HTMLElement
   /** 馬達（推進器現在出多少力，倒車在左、往前在右；不是航速：有海流的時候船速跟馬達不一樣，海流看船下面的圖標） */
@@ -270,6 +269,8 @@ export class SonarScene {
   private sink = new SinkMark()
   /** 電壓的圖標（船的左邊）：碰到帶電的礦石累積的電壓，滿了過載斷電 */
   private volt = new VoltMark()
+  /** 船溫：船的右邊一個熱氣加一條量表（heat-mark.ts；以前是左上船況的一行，太遠了） */
+  private heat = new HeatMark()
   /** 分段載入（startLoading()）：做到哪一段（0 字型、1 GPU、2 字的表、3 地形）、那一段做了幾成；null = 好了 */
   private loading: { first: boolean; stage: number; frac: number } | null = null
   private loadTitle = h('div', { class: 'ltitle' })
@@ -355,10 +356,12 @@ export class SonarScene {
     const top = h('div', { class: 'topbar' },
       h('div', { class: 'tl' }, this.menuBtn,
         h('div', { class: 'vitals' }, row('深度', this.depth), motorRow, (this.helmRow = row('駕駛', this.helm)),
-          (this.hullRow = row('船殼', this.hull)), (this.tempRow = row('船溫', this.temp)))),
+          (this.hullRow = row('船殼', this.hull)))),
       this.goalEl, this.mapBtn)
+    // 搶修的提示放不下船上面的時候往下移，不要疊在信標那一行上（手機橫拿很矮，電擊的卡片很高）
+    this.keys.avoid = this.gest.avoid = this.goalEl
     const hud = h('div', { class: 'hud' },
-      this.flow.el, this.sink.el, this.volt.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
+      this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
@@ -956,6 +959,7 @@ export class SonarScene {
     this.flow.update(w, this.stage.box)
     this.sink.update(w, this.stage.box)
     this.volt.update(w, this.stage.box)
+    this.heat.update(w, this.stage.box)
     // 鍵盤：要按的鍵、規則（keys.ts）；觸控：要做的手勢、在哪裡做（gesture-prompt.ts）。另一種的 CSS 藏起來
     if (inputMode() === 'keyboard') this.keys.update(w, this.stage.box, false)
     else this.gest.update(w, this.stage.box, this.touch.repair)
@@ -975,13 +979,6 @@ export class SonarScene {
     setText(this.motor, MOTOR[Math.max(-MOTOR_N, Math.min(MOTOR_N, mk)) + MOTOR_N])
     // 自由探索放著不管會自動駕駛：那時候多一行，告訴你船不是自己亂跑
     this.helmRow.classList.toggle('hidden', !!w.level || !w.autopilot)
-    // 船殼溫度：過熱（一半以上）變紅、停機的時候閃
-    const pct = Math.round(w.heat * 100)
-    setText(this.temp, w.off ? `停機 ${pct}%` : `${meter(w.heat)} ${pct}%`)
-    // 沒事的時候不顯示（一直掛著 0% 很吵）：熱起來、撞到了才出現
-    this.tempRow.classList.toggle('hidden', !w.level || (w.heat < 0.15 && !w.off))
-    this.tempRow.classList.toggle('hot', w.heat > 0.5 || w.off)
-    this.tempRow.classList.toggle('off', w.off)
     // 船殼的損傷（撞岩壁、被火山打到累積，不會消退）：七成以上變紅；滿了（破洞、等著破洞）閃；剛撞出損傷的那一下閃白
     const breach = w.faults.has(FAULT.BREACH)
     setText(this.hull, breach ? `破洞 進水 ${Math.round(w.flood * 100)}%` : `${meter(w.dent)} ${Math.round(w.dent * 100)}%`)

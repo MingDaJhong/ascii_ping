@@ -398,5 +398,7 @@ export class RouteBot {
     const e = t - this.shakeAt
     if (e < 0.35) w.input.x = 1
     else if (e < 0.8) w.input.x = -1
+    // 過熱重新啟動以後的引擎餘熱（world.ts 的 AFTER_BURN）：船溫高的時候收一半油門，全速一直開會再過熱停機
+    if (w.afterHeat > 0 && w.heat > 0.75) w.input.x = Math.max(-0.5, Math.min(0.5, w.input.x)) || 1e-4
   }
 }

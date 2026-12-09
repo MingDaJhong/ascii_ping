@@ -25,7 +25,7 @@
  * - 過載斷電（SHOCK）：碰到帶電的礦石，船殼的電壓（World.volt）累積滿了，整艘跳電：推進、升降、燈、聲納全沒了，
  *   被水帶著走。修法：像重新開機一樣輸入兩組開機碼（BOOT_ROUNDS 組，每組 BOOT_N 個方向鍵，照順序按）：
  *   按錯這一組從頭來（同一組，看著再按一次），兩組都對才開機。斷電的時候方向鍵只拿來輸入開機碼
- *   （沒有電，壓艙水、螺旋槳都動不了：翻覆、纏住要等開機以後再修）。觸控是一筆畫出開機圖形（3 × 3 的點，像手機的解鎖圖形）。
+ *   （沒有電，壓艙水、螺旋槳都動不了：翻覆、纏住要等開機以後再修）。觸控是一筆畫出開機圖形（橫 3 直 2 的點，像手機的解鎖圖形）。
  *   沒有分輕重：每次都是兩組、每組五個（太簡單的話不像重新開機，太長的話斷電漂太久）
  *
  * 公平：同時最多 MAX_ACTIVE 種；修好以後同一種至少隔 REARM 秒才會再來；每一種都修得好（不會卡死在故障裡）。
@@ -84,11 +84,13 @@ export const HOLE_R = [0, 0.55, 0.8, 1.05]
 export const SEQ_N = [0, 3, 4, 5]
 /**
  * 過載斷電：開機碼幾組、每組幾個方向鍵（使用者指定：兩組、每組五個）。
- * 每一組是 3 × 3 的點上走 5 步的路（BOOT_GRID：不會走出格子、不會馬上走回頭），鍵盤照方向按，觸控照著一筆畫（像手機的解鎖圖形）
+ * 每一組是橫 3 直 2 的點上走 5 步的路（BOOT_W × BOOT_H：不會走出格子、不會馬上走回頭），鍵盤照方向按，觸控照著一筆畫（像手機的解鎖圖形）。
+ * 只有兩排：手機橫拿，圖形矮矮寬寬的，觸控的提示卡片才擠得進船的上面（3 × 3 的話卡片高快一倍，會蓋到船）
  */
 export const BOOT_ROUNDS = 2
 export const BOOT_N = 5
-export const BOOT_GRID = 3
+export const BOOT_W = 3
+export const BOOT_H = 2
 /** 過載斷電：按錯以後幾秒不能再按（看清楚再按） */
 export const BOOT_LOCK = 0.35
 /** 系統當機：自己恢復要幾秒（空白鍵每抓準一次少 POWER_HIT 的比例） */
@@ -214,7 +216,7 @@ export class Faults {
   /** 系統當機還要幾秒自己恢復 */
   powerLeft = 0
   /**
-   * 過載斷電：開機碼（SEQ_KEYS 的第幾個，BOOT_ROUNDS 組 × BOOT_N 個）、每一組從 3 × 3 的哪一點開始畫（觸控的圖形用；x + 3y）、
+   * 過載斷電：開機碼（SEQ_KEYS 的第幾個，BOOT_ROUNDS 組 × BOOT_N 個）、每一組從哪一點開始畫（觸控的圖形用；x + BOOT_W × y）、
    * 現在第幾組、這一組按到第幾個、上一組什麼時候按完（畫面亮一下）、按錯以後什麼時候才能再按
    */
   readonly boot = new Uint8Array(BOOT_ROUNDS * BOOT_N)
@@ -375,7 +377,7 @@ export class Faults {
   }
 
   /**
-   * 過載斷電：兩組開機碼。每一組是 3 × 3 的點上一筆畫 BOOT_N 步：從隨便一點開始，每一步往上下左右走一格，
+   * 過載斷電：兩組開機碼。每一組是橫 3 直 2 的點上一筆畫 BOOT_N 步（每一點都至少有兩個鄰居，不走回頭也不會卡住）：從隨便一點開始，每一步往上下左右走一格，
    * 不走出格子、不馬上走回頭（觸控一筆畫的時候往回畫分不出是不是在修正；鍵盤看起來也比較像一組密碼）
    */
   private newBoot(): void {
@@ -384,9 +386,9 @@ export class Faults {
     const dx = [-1, 1, 0, 0]
     const dy = [0, 0, -1, 1] // SEQ_KEYS：0 ←、1 →、2 ↑（畫面往上：y 變小）、3 ↓
     for (let r = 0; r < BOOT_ROUNDS; r++) {
-      let x = Math.floor(this.rnd() * BOOT_GRID)
-      let y = Math.floor(this.rnd() * BOOT_GRID)
-      this.bootAt[r] = x + BOOT_GRID * y
+      let x = Math.floor(this.rnd() * BOOT_W)
+      let y = Math.floor(this.rnd() * BOOT_H)
+      this.bootAt[r] = x + BOOT_W * y
       let last = -1
       for (let i = 0; i < BOOT_N; i++) {
         // 能走的方向（不出格子、不走回頭：d ^ 1 是反方向）裡挑一個
@@ -394,7 +396,7 @@ export class Faults {
         for (let d = 0; d < 4; d++) {
           const nx = x + dx[d]
           const ny = y + dy[d]
-          if (nx >= 0 && ny >= 0 && nx < BOOT_GRID && ny < BOOT_GRID && (d ^ 1) !== last) can |= 1 << d
+          if (nx >= 0 && ny >= 0 && nx < BOOT_W && ny < BOOT_H && (d ^ 1) !== last) can |= 1 << d
         }
         let pick = Math.floor(this.rnd() * popcount(can))
         let d = 0

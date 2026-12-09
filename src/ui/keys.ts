@@ -89,10 +89,6 @@ for (let q = 0; q <= BOOT_ALL; q++) {
   BOOT_FILL.push(a)
   BOOT_REST.push(b)
 }
-/** 過載斷電的進度條按對了 q 個的時候：填滿的、還沒的兩段（觸控的手勢提示也用） */
-export function bootBarText(q: number): [string, string] {
-  return [BOOT_FILL[q], BOOT_REST[q]]
-}
 /** 過載斷電：剛按完一組，鍵帽留著整組變綠多久（秒）才換下一組（看得出這一組對了） */
 const BOOT_SHOW = 0.3
 
@@ -150,6 +146,16 @@ export function anchorAbove(w: World, box: Box, out: { x: number; y: number }): 
   toScreen(w, box, tmp.x, ay, out)
 }
 
+/**
+ * 提示不能蓋到的東西（上面中間的信標那一行）的下緣，換成提示的座標（提示的 offsetParent 左上角是 0，跟 box 一樣）。
+ * 沒有、藏起來的話是 -Infinity。會強制排版：只在提示的大小、畫面的大小變了的時候量
+ */
+export function belowOf(el: HTMLElement | null, prompt: HTMLElement): number {
+  if (!el || el.offsetParent === null) return -Infinity
+  const host = prompt.offsetParent
+  return el.getBoundingClientRect().bottom - (host ? host.getBoundingClientRect().top : 0)
+}
+
 export class KeyPrompt {
   readonly el: HTMLElement
   private rows: Row[] = []
@@ -158,6 +164,9 @@ export class KeyPrompt {
   /** 整組多高（像素；列數變了才重量）：放不下的時候往下移，不要超出畫面的上緣 */
   private hPx = 0
   private nShown = -1
+  /** 不能蓋到的東西（信標那一行，sonar-scene.ts 設定）、它的下緣（跟 hPx 一起量） */
+  avoid: HTMLElement | null = null
+  private topPx = -Infinity
 
   constructor() {
     const inner = h('div', { class: 'in' })
@@ -269,6 +278,7 @@ export class KeyPrompt {
     if (n !== this.nShown) {
       this.nShown = n
       this.hPx = (this.el.firstElementChild as HTMLElement).offsetHeight
+      this.topPx = belowOf(this.avoid, this.el)
     }
     this.place(w, box)
     return true
@@ -369,8 +379,8 @@ export class KeyPrompt {
    */
   private place(w: World, box: Box): void {
     anchorAbove(w, box, scr)
-    // 矮的畫面、船翹起來的時候船上面放不下：貼著畫面的上緣（不要跑出去）
-    scr.y = Math.max(scr.y, box.y + this.hPx + 4)
+    // 矮的畫面、船翹起來的時候船上面放不下：往下移，貼著畫面的上緣、信標那一行的下面（不要跑出去、不要疊在一起）
+    scr.y = Math.max(scr.y, Math.max(box.y, this.topPx) + this.hPx + 4)
     if (scr.x === this.px && scr.y === this.py) return
     this.px = scr.x
     this.py = scr.y

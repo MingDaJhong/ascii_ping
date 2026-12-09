@@ -420,11 +420,6 @@ html[data-input="touch"] .menu-btn {
   text-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
 }
 
-/* 排在後面等的那一種（觸控板一次修一種）：說明也暗著 */
-.keys .krow.wait .khow {
-  opacity: 0.45;
-}
-
 .keys .line {
   display: flex;
   align-items: center;
@@ -633,7 +628,8 @@ html[data-input="touch"] .menu-btn {
     font-size: 0.85em;
   }
 
-  .volt {
+  .volt,
+  .heat {
     font-size: 0.85em;
   }
 }
@@ -859,6 +855,101 @@ html[data-input="touch"] .menu-btn {
   background: rgba(150, 175, 255, 0.45);
   text-shadow: 0 0 10px #fff;
   animation: none;
+}
+
+/*
+ * 船溫的圖標（ui/heat-mark.ts）：船的右邊一個熱氣 ≋（轉直的，像往上冒的熱氣）加一條細的量表，跟電壓的圖標同一個樣子、
+ * 放在另一邊。熱的橘色；五成以上慢慢閃、八成以上快閃、過熱停機紅色一直閃。
+ * 位置是一點（程式寫 transform），整塊往右、上下置中：左邊貼著那一點
+ */
+.heat {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font-family: Menlo, 'DejaVu Sans Mono', Consolas, 'Liberation Mono', monospace;
+  font-size: 1em;
+  white-space: pre;
+}
+
+.heat.off {
+  display: none;
+}
+
+.heat > b {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  /* 底下多留一點：引擎餘熱的倒數線畫在這裡 */
+  padding: 0.05em 0.4ch 0.2em 0.25ch;
+  border-radius: 0.6em;
+  color: #d9925a;
+  background: rgba(20, 8, 2, 0.45);
+  text-shadow: 0 0 6px rgba(255, 150, 70, 0.75);
+  font-weight: normal;
+  line-height: 1;
+}
+
+.heat i {
+  font-style: normal;
+}
+
+/* 熱氣大一點、粗一點：量表是細線，熱氣是主角 */
+.heat i:first-child {
+  display: inline-block;
+  font-size: 1.35em;
+  font-weight: bold;
+  margin-right: 0.2ch;
+  transform: rotate(90deg);
+}
+
+/* 離停機還差多少：暗的細線（看得出量表多長） */
+.heat i:last-of-type {
+  opacity: 0.3;
+  text-shadow: none;
+}
+
+/* 引擎餘熱的倒數線：量表底下一條細線，從滿慢慢縮短（程式寫 scaleX），縮完就沒事了。平常藏著 */
+.heat u {
+  display: none;
+  position: absolute;
+  left: 1.7ch;
+  right: 0.4ch;
+  bottom: 0.04em;
+  height: 2px;
+  background: #ff8a4a;
+  box-shadow: 0 0 4px rgba(255, 138, 74, 0.8);
+  transform-origin: left center;
+}
+
+.heat.after u {
+  display: block;
+}
+
+/* 引擎餘熱：熱氣一直慢慢閃（油門別催到底） */
+.heat.after i:first-child {
+  animation: mark-blink 0.9s steps(2, jump-none) infinite;
+}
+
+.heat.l2 > b {
+  color: #ffb070;
+  animation: mark-blink 1.1s steps(2, jump-none) infinite;
+}
+
+.heat.l3 > b {
+  color: #ffd2a8;
+  text-shadow: 0 0 8px rgba(255, 170, 90, 0.95);
+  animation: mark-blink 0.4s steps(2, jump-none) infinite;
+}
+
+.heat.over > b {
+  color: #ff6a5a;
+  background: rgba(24, 2, 2, 0.55);
+  text-shadow: 0 0 8px rgba(255, 106, 90, 0.9);
+  animation: mark-blink 0.5s steps(2, jump-none) infinite;
 }
 
 .banner {
@@ -1189,7 +1280,7 @@ html[data-input="touch"] .scene {
   animation-duration: 0.9s;
 }
 
-/* 觸控的手勢提示（ui/gesture-prompt.ts）：跟鍵帽同一套樣子；正在演的卡片亮著，排在後面的暗著等 */
+/* 觸控的手勢提示（ui/gesture-prompt.ts）：跟鍵帽同一套樣子，一次只演一種；能做的卡片亮著，翻覆還沒翹到底的暗著等 */
 .keys .cap.live {
   color: var(--k-hi);
   text-shadow: 0 0 6px var(--k-glow);
@@ -1197,6 +1288,45 @@ html[data-input="touch"] .scene {
 
 .keys.gest .cap.wait {
   opacity: 0.4;
+}
+
+/*
+ * 手機上的卡片原本只有十幾像素（看不清楚要畫什麼，電擊的圖形更是小到沒辦法照著描）：放大到兩倍左右
+ * （更大的話太搶眼、蓋住太多畫面；只有電擊的圖形要照著描，另外調）。
+ * 照畫面的短邊（vmin）縮放，跟手勢要滑多遠（touch-repair.ts 也照畫面的短邊算）一起變。
+ * 卡片大了，矮的手機上船上面放不下，整組會往下蓋到船：底色深一點，蓋在船、岩石上面字也讀得出來
+ */
+.keys.gest {
+  --k-bg: rgba(0, 8, 10, 0.86);
+}
+
+.keys.gest .cap {
+  font-size: clamp(15px, 4.8vmin, 30px);
+}
+
+/* 舵卡死一排最多 5 個箭頭：再小一點，一排不要太寬 */
+.keys.gest .cap.flk {
+  font-size: clamp(13px, 3.9vmin, 24px);
+}
+
+/* 螺旋槳的轉速表（gesture-prompt.ts 的 SPIN_N 格）：字小一點、格子多，細細長長的一條 */
+.keys.gest .cap.spin {
+  font-size: clamp(13px, 4.2vmin, 26px);
+}
+
+/*
+ * 過載斷電的開機圖形（5 行，最高的一張）：比別的卡片小一點，手機橫拿的時候才擠得進船的上面。
+ * 行高放寬，上下兩點的間距（2 行 × 1.2）跟左右（4 格 × 0.6）一樣，大約 14.4vmin，
+ * 比 touch-repair.ts 畫一格要滑的長度（TRACE_K：13vmin）長一點：手指照著卡片描，描一段剛好算一格
+ */
+.keys.gest .cap.boot {
+  font-size: clamp(18px, 6vmin, 40px);
+  line-height: 1.2;
+}
+
+/* 還沒翹到底的翻覆：原本的大小 */
+.keys.gest .cap.wait {
+  font-size: 1em;
 }
 
 /* 舵卡死：現在要滑的那一個往那個方向一直滑出去 */

@@ -26,7 +26,7 @@ import { chgNear, CHG_HULL, CHG_HULL_R, CHG_NEAR, Renderer } from '../src/core/r
 import { ORE_ECHO, RANGE, SPEED } from '../src/core/sonar'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TMAT } from '../src/core/terrain'
 import { BOB_MAX, HITBOX, PITCH_MAX, SubSprite, type SubPose } from '../src/core/sub'
-import { GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../src/core/world'
+import { AFTER_T, GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../src/core/world'
 
 /** 潛水艇原點在 (x, y)、俯仰 pitch、朝 k（1 右、-1 左，轉身的時候在中間）的時候，碰撞框離岩石最近多遠（負的 = 陷進岩石） */
 function clearance(w: World, x: number, y: number, pitch: number, k = 1): number {
@@ -1450,6 +1450,63 @@ describe('關卡：危險怎麼影響開船', () => {
     })
     expect(w.off).toBe(false)
     expect(hot).toBeLessThanOrEqual(GRACE_MAX + 1e-9)
+  })
+
+  it('引擎餘熱：重新啟動以後 AFTER_T 秒推進會讓船溫往上爬，全速一直開幾秒又過熱停機、半速慢慢冷下來，過了就沒事', () => {
+    const { w, c } = volcWorld()
+    // 離火山很遠（環境不會熱），剛冷到可以重新啟動
+    const restart = (): void => {
+      w.teleport(c.x + 200, c.y + 8)
+      w.off = true
+      w.offT = 1e-3
+      w.heat = RESTART - 0.01
+      w.afterHeat = 0
+      run(w, 1 / 30, () => (w.input.x = w.input.y = 1e-4))
+      expect(w.off).toBe(false)
+      expect(w.afterHeat).toBeGreaterThan(AFTER_T - 0.1)
+    }
+    const hold = (): void => {
+      w.sub.x = c.x + 200
+      w.sub.y = c.y + 8
+      w.sub.vx = w.sub.vy = 0
+    }
+    // 全速一直開：緊急冷卻（GRACE）一過很快就又停機，在餘熱結束以前
+    restart()
+    const n0 = w.shutdowns
+    let offAt = NaN
+    const t0 = w.t
+    run(w, AFTER_T, () => {
+      w.input.x = 1
+      w.input.y = 1e-4
+      hold()
+      if (w.off && Number.isNaN(offAt)) offAt = w.t - t0
+    })
+    expect(w.shutdowns).toBe(n0 + 1)
+    expect(offAt).toBeGreaterThan(GRACE)
+    expect(offAt).toBeLessThan(GRACE + 3)
+    // 半速：不會停機，船溫一路往下
+    restart()
+    const h0 = w.heat
+    let hot = 0
+    run(w, AFTER_T - 0.5, () => {
+      w.input.x = 0.5
+      w.input.y = 1e-4
+      hold()
+      hot = Math.max(hot, w.heat)
+    })
+    expect(w.off).toBe(false)
+    expect(hot).toBeLessThanOrEqual(h0 + 1e-9)
+    expect(w.heat).toBeLessThan(h0 - 0.3)
+    // 餘熱過了：全速開也不會熱
+    run(w, 1, () => hold())
+    expect(w.afterHeat).toBe(0)
+    const h1 = w.heat
+    run(w, 5, () => {
+      w.input.x = 1
+      w.input.y = 1e-4
+      hold()
+    })
+    expect(w.heat).toBeLessThan(h1)
   })
 
   it('地熱再怎麼噴都不會過熱停機（船殼最熱一半以下）：火山的危險等級比地熱高很多', () => {

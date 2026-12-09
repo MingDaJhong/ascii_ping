@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  BOOT_GRID, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_PATCH, NEED_TANGLE, POWER_T, QTE_T,
+  BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_PATCH, NEED_TANGLE, POWER_T, QTE_T,
   NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, TANGLE_WORSEN, WELD_EARLY, WELD_LATE, WELD_PTS, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
 import { RouteBot } from '../src/core/level/level'
@@ -97,22 +97,22 @@ describe('故障：修法', () => {
     expect(F.jamY).toBe(0)
   })
 
-  it('過載斷電：兩組開機碼，每組是 3 × 3 的點上一筆畫五步（不出格子、不走回頭）；按錯這一組重來、一下子不能按；兩組都對才開機', () => {
+  it('過載斷電：兩組開機碼，每組是橫 3 直 2 的點上一筆畫五步（不出格子、不走回頭）；按錯這一組重來、一下子不能按；兩組都對才開機', () => {
     const dx = [-1, 1, 0, 0]
     const dy = [0, 0, -1, 1]
     for (let seed = 1; seed <= 30; seed++) {
       const F = new Faults(seed)
       F.start(FAULT.SHOCK, 2, 0)
       for (let r = 0; r < BOOT_ROUNDS; r++) {
-        let x = F.bootAt[r] % BOOT_GRID
-        let y = Math.floor(F.bootAt[r] / BOOT_GRID)
+        let x = F.bootAt[r] % BOOT_W
+        let y = Math.floor(F.bootAt[r] / BOOT_W)
         let last = -1
         for (let i = 0; i < BOOT_N; i++) {
           const d = F.boot[r * BOOT_N + i]
           expect(d ^ 1).not.toBe(last)
           x += dx[d]
           y += dy[d]
-          expect(x >= 0 && y >= 0 && x < BOOT_GRID && y < BOOT_GRID).toBe(true)
+          expect(x >= 0 && y >= 0 && x < BOOT_W && y < BOOT_H).toBe(true)
           last = d
         }
       }
