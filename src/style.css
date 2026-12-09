@@ -629,7 +629,8 @@ html[data-input="touch"] .menu-btn {
   }
 
   .volt,
-  .heat {
+  .heat,
+  .hull {
     font-size: 0.85em;
   }
 }
@@ -950,6 +951,107 @@ html[data-input="touch"] .menu-btn {
   background: rgba(24, 2, 2, 0.55);
   text-shadow: 0 0 8px rgba(255, 106, 90, 0.9);
   animation: mark-blink 0.5s steps(2, jump-none) infinite;
+}
+
+/*
+ * 船殼的圖標（ui/hull-mark.ts）：船的左邊（跟電壓同一個地方，電壓也在的話往下排一行：low），撞到的時候一條血條
+ * （▤ 加量表：剩的亮、剛扣掉的白、空的暗），進水、抽水的時候變成水位表（≈ 加量表，│ 是斷電的那條線）。
+ * 位置是一點（程式寫 transform），整塊往左移、上下置中：右邊貼著那一點
+ */
+.hull {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font-family: Menlo, 'DejaVu Sans Mono', Consolas, 'Liberation Mono', monospace;
+  font-size: 1em;
+  white-space: pre;
+}
+
+.hull.off {
+  display: none;
+}
+
+.hull > b {
+  position: absolute;
+  right: 0;
+  top: 0;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  padding: 0.05em 0.4ch 0.05em 0.25ch;
+  border-radius: 0.6em;
+  color: #b8d4c6;
+  background: rgba(2, 10, 8, 0.45);
+  text-shadow: 0 0 6px rgba(150, 210, 180, 0.6);
+  font-weight: normal;
+  line-height: 1;
+}
+
+/* 電壓的圖標也在：排在它的下面一行 */
+.hull.low > b {
+  translate: 0 1.75em;
+}
+
+.hull i {
+  font-style: normal;
+}
+
+.hull i:first-child {
+  font-size: 1.3em;
+  font-weight: bold;
+  margin-right: 0.2ch;
+}
+
+/* 空的那一段：暗的細線（看得出量表多長） */
+.hull i:last-child {
+  opacity: 0.3;
+  text-shadow: none;
+}
+
+/* 剛扣掉的那一段：白的，亮一下才變暗 */
+.hull i:nth-child(3) {
+  color: #fff;
+  text-shadow: 0 0 8px #fff;
+}
+
+.hull.dent.low-hp > b {
+  color: #ff7a66;
+  text-shadow: 0 0 6px rgba(255, 106, 90, 0.8);
+}
+
+/* 剛撞到的那一下：圖標閃白 */
+.hull.dent.hit i:first-child {
+  color: #fff;
+  text-shadow: 0 0 10px #fff;
+}
+
+/* 進水：藍色；一半以上慢慢閃、快到斷電的線快閃、斷電了紅色一直閃；抽水的時候淡淡的、不閃 */
+.hull.water > b {
+  color: #6fb4ff;
+  background: rgba(2, 8, 22, 0.5);
+  text-shadow: 0 0 6px rgba(90, 160, 255, 0.85);
+}
+
+.hull.water.l2 > b {
+  animation: mark-blink 1.1s steps(2, jump-none) infinite;
+}
+
+.hull.water.l3 > b {
+  color: #a8d2ff;
+  animation: mark-blink 0.4s steps(2, jump-none) infinite;
+}
+
+.hull.water.dark > b {
+  color: #ff6a5a;
+  background: rgba(24, 2, 2, 0.55);
+  text-shadow: 0 0 8px rgba(255, 106, 90, 0.9);
+  animation: mark-blink 0.5s steps(2, jump-none) infinite;
+}
+
+.hull.water.drain > b {
+  color: #8cc4ff;
+  opacity: 0.8;
 }
 
 .banner {

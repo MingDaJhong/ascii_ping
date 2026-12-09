@@ -15,10 +15,10 @@
  * - 火山灰、濁流裡多出來的阻力（推不動、開不快）
  * - 冷的水裡螺旋槳慢慢結冰，越冷結得越厚（冷泉的鹵水結滿），冰越多推力越小；熱泉、噴發柱附近化得快，離開冷水慢慢化，
  *   全速前進突然換成全速倒車可以把冰震掉一些
- * - 撞岩壁會累積損傷（dent，不會自己消退），滿了破洞進水（fault.ts 的 BREACH），不補的話沉到底、斷電
+ * - 撞岩壁會累積損傷（dent，不會自己消退），滿了破洞進水（fault.ts 的 BREACH），水到七成斷電、沉到底
  */
 import { Camera } from './camera'
-import { breachSev, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, propSev, type FaultKey } from './fault'
+import { breachSev, CRACK_HL, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, propSev, SPOT_LEAK, SPOTS, type FaultKey } from './fault'
 import { hash1 } from './noise'
 import { hazardAt, newHaz, newVentNow, newVolcNow, snagOn, snagPos, snagTouch, SNAG_LEAVE, ventNow, volcNow, type Haz } from './level/env'
 import { Level } from './level/level'
@@ -251,15 +251,21 @@ const PROP_GRIND_V = 6
 /** 碰撞框裡哪幾個圓是螺旋槳（船尾最後面那幾個：螺旋槳、轂、舵的下緣） */
 const IS_PROP = HITBOX.map((h) => h[0] <= -16.5)
 /**
- * 進水（flood 0～1）：破洞的時候每秒進 1 / FLOOD_T[嚴重程度]（fault.ts）。水越多越重：往下沉 FLOOD_SINK × flood（m/s²），
- * 升降、推力也越小（最多少 FLOOD_LIFT、FLOOD_THRUST）。進滿了斷電（blackout：推進、升降、燈、聲納全沒了），沉到底。
- * 補好以後抽水機每秒抽掉 DRAIN，水位降到 POWER_BACK 以下才恢復電力
+ * 進水（flood 0～1）：破洞的時候每秒進 Faults.leak / FLOOD_T[嚴重程度]（fault.ts：還沒補的那幾處加起來，補好一處慢一點）。
+ * 水到 FLOOD_OFF（七成）斷電（blackout：推進、升降、燈、聲納全沒了），水繼續進到滿、沉到底；斷電了才補好的話要點火（fault.ts）。
+ * 都補好、有電了抽水機才抽：每秒 DRAIN（全滿 25 秒抽完）。船裡有水的時候照常開，但照水量（抽掉多少就恢復多少）：
+ * 變重往下沉 FLOOD_SINK × flood（m/s²；滿水的時候按住 ↑ 升降還有 LIFT × (1 - FLOOD_LIFT) = 7，上得去）、
+ * 升降、推力變小（最多少 FLOOD_LIFT、FLOOD_THRUST）、水積在船尾：船尾往下垂（畫面上的俯仰，滿水 TRIM_A；碰撞照平的）
  */
 export const FLOOD_SINK = 5
 const FLOOD_LIFT = 0.5
 const FLOOD_THRUST = 0.4
-export const DRAIN = 0.12
-export const POWER_BACK = 0.6
+export const FLOOD_OFF = 0.7
+export const DRAIN = 0.04
+const TRIM_A = 0.14
+/** 抽水的時候排水口在哪裡（局部座標 u：指揮塔後面的甲板）、每秒噴幾顆氣泡（水少的時候少一點） */
+const DRAIN_U = -6
+const DRAIN_N = 14
 /**
  * 帶電的礦石（關卡的帶電礦石區，terrain.ts 的 TMAT.CHARGE）：船殼的電壓 volt（0～1）。
  * 碰到的那一下跳 VOLT_HIT（一半：撞兩下就滿），一直貼著的話每秒再充 VOLT_RATE（沿著岩壁磨過去也會滿）；
@@ -372,6 +378,9 @@ export class World {
   private breachN = 0
   private wasBreached = false
   private leakAcc = 0
+  private drainAcc = 0
+  /** 最近一次破洞多嚴重（補好以後補丁、焊道留在船上：畫面照這個畫多大；0 = 沒破過） */
+  private patchSev = 0
   private hullGrace = 0
   private hitT = -Infinity
   private hitN = 0
@@ -420,7 +429,7 @@ export class World {
   private readonly contactProp = new Uint8Array(HITBOX.length)
   private readonly poseOut: SubPose = {
     x: 0, y: 0, pitch: 0, k: 1, kz: 0, prop: 0, propSpeed: 0, t: 0, light: true, power: true, pingAge: Infinity, flip: 0, ice: 0, snag: 0,
-    hole: 0, holeU: 0, holeV: 0, zap: 0,
+    hole: 0, holeU: 0, holeV: 0, holeFix: 0, crack: new Float32Array(8), zap: 0,
   }
   private readonly hitOut: SubPose = { ...this.poseOut }
   private readonly fitOut: SubPose = { ...this.poseOut }
@@ -499,6 +508,14 @@ export class World {
     return this.poseInto(this.hitOut, 0)
   }
 
+  /**
+   * 鐘擺平衡在幾度：翻覆的時候壓艙水衝到一頭（flipA）；船裡有水的時候水積在船尾，船尾往下垂（TRIM_A × 水量；
+   * 照 k：朝右的時候船尾在左邊，往下垂是逆時針，轉身轉到一半的時候是 0）
+   */
+  private tiltEq(): number {
+    return this.faults.flipA * this.flipE() + TRIM_A * this.flood * this.sub.k
+  }
+
   /** 現在該斜多少（還沒被岩壁擋）：鐘擺的角度 */
   private tiltNow(): number {
     this.syncFlip()
@@ -519,7 +536,7 @@ export class World {
     const F = this.faults
     if (!F.flipEdited) return
     F.flipSeen()
-    this.tiltJ = F.flipA * this.flipE()
+    this.tiltJ = this.tiltEq()
     this.tiltW = 0
     this.tiltRaw = NaN
   }
@@ -623,7 +640,7 @@ export class World {
       F.kick = 0
     }
     const e = this.flipE()
-    const eq = F.flipA * e
+    const eq = this.tiltEq()
     const K = TILT_K * (1 + FLIP_STIFF * e)
     const D = 2 * TILT_Z * Math.sqrt(K)
     const n = Math.max(1, Math.ceil(dt / TILT_DT - 1e-9))
@@ -744,10 +761,23 @@ export class World {
     p.pingAge = t - this.lastPing
     p.ice = this.hullIce
     p.snag = this.faults.sev[FAULT.TANGLE] / 3
-    p.hole = HOLE_R[this.faults.sev[FAULT.BREACH]]
-    p.holeU = this.faults.holeU
-    p.holeV = this.faults.holeV
+    // 破洞：還在補的話照補到第幾處（補好的變成補丁、焊道）；補好了補丁、焊道一直留著（下一次破洞換掉）
+    const F = this.faults
+    const bs = F.sev[FAULT.BREACH]
+    const ps = bs || this.patchSev
+    p.hole = HOLE_R[ps]
+    p.holeU = F.spotU[0]
+    p.holeV = F.spotV[0]
+    p.holeFix = bs > 0 && F.spotK < 1 ? 0 : 1
+    const c = p.crack!
+    for (let i = 0; i < 2; i++) {
+      c[4 * i] = F.spotU[i + 1]
+      c[4 * i + 1] = F.spotV[i + 1]
+      c[4 * i + 2] = CRACK_HL[ps]
+      c[4 * i + 3] = bs > 0 && F.spotK < i + 2 ? 0 : 1
+    }
     p.zap = this.zap
+    p.wear = this.level ? this.dent : 0
     p.sonar = this.sonarReady
     return p
   }
@@ -784,7 +814,8 @@ export class World {
     this.propV = 0
     this.blackout = false
     this.wasBreached = false
-    this.leakAcc = 0
+    this.leakAcc = this.drainAcc = 0
+    this.patchSev = 0
     this.volt = 0
     this.zapT = this.shockT = this.chgT = -Infinity
     this.chgTouch = this.chgWas = this.wasShock = false
@@ -1317,17 +1348,23 @@ export class World {
     }
     this.propTouch = false
     this.propV = 0
-    // 進水：破洞的時候越進越多，滿了斷電；補好以後抽水，水位降下來才恢復電力。焊的時候燒穿了水一下子衝進來一點
+    // 進水：還沒補的那幾處一直進水（補好一處慢一點），到 FLOOD_OFF 斷電；都補好（斷電了的話點著火）、有電了抽水機才抽。
+    // 焊的時候燒穿了水一下子衝進來一點
     const bs = F.sev[FAULT.BREACH]
-    this.flood = bs > 0 ? Math.min(1, this.flood + dt / FLOOD_T[bs] + F.surge) : Math.max(0, this.flood - DRAIN * dt)
+    const leak = bs > 0 ? F.leak / FLOOD_T[bs] : 0
+    if (leak > 0 || F.surge > 0) this.flood = Math.min(1, this.flood + leak * dt + F.surge)
+    else if (bs === 0 && !this.blackout) this.flood = Math.max(0, this.flood - DRAIN * dt)
     if (F.surge > 0) this.burst(6, 3)
     F.surge = 0
-    if (this.flood >= 1 && !this.blackout) {
+    if (this.flood >= FLOOD_OFF && !this.blackout && bs > 0 && !F.igniting) {
       this.blackout = true
       this.blackouts++
     }
-    if (this.blackout && bs === 0 && this.flood < POWER_BACK) this.blackout = false
+    // 修好了（斷電了才補好的話是點著火了）：有電了
+    if (this.blackout && bs === 0) this.blackout = false
     F.full = this.flood >= 1
+    F.dark = this.blackout
+    if (bs > 0) this.patchSev = bs
     // 補好了：量表剩一點（補丁沒有原本的船殼硬）
     if (this.wasBreached && bs === 0) this.dent = PATCH_LEFT
     this.wasBreached = bs > 0
@@ -1403,23 +1440,39 @@ export class World {
   private leakBubbles(dt: number): void {
     const F = this.faults
     const bs = F.sev[FAULT.BREACH]
-    if (bs === 0) {
-      this.leakAcc = 0
-      return
-    }
-    this.leakAcc += (5 + 5 * bs) * (1 - 0.75 * this.flood) * dt
-    if (this.leakAcc < 1) return
+    const leak = F.leak
+    const draining = bs === 0 && !this.blackout && this.flood > 0
+    if (leak <= 0) this.leakAcc = 0
+    else this.leakAcc += (5 + 5 * bs) * leak * (1 - 0.75 * this.flood) * dt
+    // 抽水：船殼上面的排水口一直往外噴（水越多噴越多），抽完就停：看得到船裡還有水、正在抽
+    if (!draining) this.drainAcc = 0
+    else this.drainAcc += DRAIN_N * Math.min(1, 0.3 + this.flood) * dt
+    if (this.leakAcc < 1 && this.drainAcc < 1) return
     const pose = this.pose()
     const flipped = Math.abs(pose.flip) > Math.PI / 2
     const seed = this.level!.plan.seed + 3329
+    const top = (u: number): number =>
+      flipped ? -(hullHalf(u) + 0.4) : u > SAIL_U0 && u < SAIL_U1 ? SAIL_TOP + 0.3 : hullHalf(u) + DECK_H + 0.4
     while (this.leakAcc >= 1) {
       this.leakAcc--
       const n = this.bubbleSeq++ * 7
-      const u = F.holeU + (hash1(n + 1, seed) - 0.5) * 1.6 * HOLE_R[bs]
-      const top = flipped ? -(hullHalf(u) + 0.4) : u > SAIL_U0 && u < SAIL_U1 ? SAIL_TOP + 0.3 : hullHalf(u) + DECK_H + 0.4
-      toWorld(pose, u, top, this.tmp)
+      // 從還沒補的哪一處冒（照每一處進水的比例）：洞口附近、裂縫的全長
+      let r = hash1(n + 2, seed) * leak
+      let i = F.spotK
+      while (i < SPOTS - 1 && r > SPOT_LEAK[i]) r -= SPOT_LEAK[i++]
+      const half = i === 0 ? 0.8 * HOLE_R[bs] : CRACK_HL[bs]
+      const u = F.spotU[i] + (hash1(n + 1, seed) - 0.5) * 2 * half
+      toWorld(pose, u, top(u), this.tmp)
       this.bubbles.spawn(this.tmp.x, this.tmp.y, (hash1(n + 3, seed) - 0.5) * 1.5 + this.sub.vx * 0.5, 0.8 + 1.6 * hash1(n + 4, seed),
         0.06 + 0.16 * hash1(n + 5, seed), 1.5 + 2 * hash1(n + 6, seed))
+    }
+    while (this.drainAcc >= 1) {
+      this.drainAcc--
+      const n = this.bubbleSeq++ * 7
+      const u = DRAIN_U + (hash1(n + 1, seed + 5) - 0.5) * 0.5
+      toWorld(pose, u, top(u), this.tmp)
+      this.bubbles.spawn(this.tmp.x, this.tmp.y, (hash1(n + 3, seed + 5) - 0.5) * 0.8 + this.sub.vx * 0.5, 2.5 + 2 * hash1(n + 4, seed + 5),
+        0.05 + 0.1 * hash1(n + 5, seed + 5), 1 + 1.2 * hash1(n + 6, seed + 5))
     }
   }
 

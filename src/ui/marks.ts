@@ -4,7 +4,7 @@
  *   螺旋槳纏住  螺旋槳的後面
  *   螺旋槳損壞  螺旋槳的下面（跟纏住的分開：兩種可以一起來）
  *   舵卡死      船尾的舵上面
- *   船殼破洞    破洞下面（龍骨底下：不蓋住洞口）
+ *   船殼破洞    正在補的那一處下面（龍骨底下：不蓋住洞口、裂縫）；點火的時候在船尾的機艙下面
  *   船殼冰封    船身後段的上面（冰快結滿的時候先暗暗地閃，提醒快要凍住了）
  *   系統當機    船頭（燈、聲納罩）的上面
  * 翻覆不用圖標：船身整個翹起來就看得出來。危急的紅色、閃得快。
@@ -13,7 +13,7 @@
  * 跟按鍵提示（keys.ts）一樣是疊在畫面上的 DOM（操作提示，不屬於世界，畫質、密度不影響）；
  * 每一格都會呼叫 update()：元素先建好，只在值變了的時候才碰 DOM
  */
-import { FAULT } from '../core/fault'
+import { FAULT, SPOTS } from '../core/fault'
 import { BU0, toWorld } from '../core/sub'
 import type { World } from '../core/world'
 import { h } from './stage'
@@ -32,6 +32,8 @@ export function toScreen(w: World, box: Box, x: number, y: number, out: { x: num
   out.y = Math.round(box.y + (0.5 - (y - w.cam.y - w.shake.y) / w.viewH) * box.h)
 }
 
+/** 點火的時候 /!\ 標在哪裡（局部座標 u：船尾的機艙） */
+const IGNITE_U = -11
 /** 冰結到多少就先提醒（還沒凍住） */
 const ICE_WARN = 0.6
 
@@ -88,7 +90,7 @@ export class FaultMarks {
         m.cls = cls
       }
       if (!pose || cls === 'empty') continue
-      toWorld(pose, m.k === FAULT.BREACH ? F.holeU : m.u, m.v, tmp)
+      toWorld(pose, m.k === FAULT.BREACH ? (F.igniting ? IGNITE_U : F.spotU[Math.min(SPOTS - 1, F.spotK)]) : m.u, m.v, tmp)
       toScreen(w, box, tmp.x, tmp.y, scr)
       if (scr.x === m.px && scr.y === m.py) continue
       m.px = scr.x

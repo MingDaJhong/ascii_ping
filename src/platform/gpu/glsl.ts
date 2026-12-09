@@ -30,7 +30,7 @@ import {
   FLAT, HATCH_H, HATCH_R, HATCH_U, HN as HN_, HUB_A, HUB_B, HUB_R0, HUB_R1, HUB_U, HULL_R, HX, HY, HZ0, LAMP_U, LAMP_V, LN, LX, LY, LZ, NAV_U, NAV_V,
   NOTHING, PLANE_T, PLANE_V, POD_BACK, POD_R, POD_U0, POD_U1, PORT_R, PORT_V, PORTS, PROP_R, PROP_U, RIM_R, RUD_BOT, RUD_T, RUD_TE, RUD_TOP,
   SAIL_B, SAIL_ROUND, SAIL_T0, SAIL_T1, SAIL_TOP, SAIL_U0, SAIL_U1, STERN0, STERN_K, STERNP_LE, STERNP_S, STERNP_SW, STERNP_T, STERNP_TE,
-  SNAG_U0, SNAG_U1, SNAG_V, STROBE_U, STROBE_V, TU0, TV0, U_BOW, U_STERN, HOLE_EDGE, CRACK_R,
+  SNAG_U0, SNAG_U1, SNAG_V, STROBE_U, STROBE_V, TU0, TV0, U_BOW, U_STERN, HOLE_EDGE, CRACK_R, PATCH_K, WEAR_SCR, WEAR_DENT, WEAR_TEAR,
 } from '../../core/sub'
 import { CHUNK, CHUNK_M, DMAX, ROWS, SKIN, STRIDE, TEX, Y0, Y1 } from '../../core/terrain'
 import {
@@ -839,8 +839,10 @@ uniform bool u_flipped;  // 打光有沒有轉（SubPose.flip ≠ 0：翹起來�
 uniform bool u_flipFull; // 整個翻過去了（查翻過去的表）
 uniform float u_subIce;  // 船殼的冰（0～1）
 uniform float u_subSnag; // 纏在螺旋槳上的東西（0～1）
-uniform vec3 u_subHole;  // 船殼的破洞：半徑（0 = 沒有）、局部座標 u、v
+uniform vec4 u_subHole;  // 船殼的破洞：半徑（0 = 沒有）、局部座標 u、v、補好了沒（1 = 補丁）
+uniform vec4 u_subCrack[2]; // 破洞的兩條裂縫：u、v、半長（0 = 沒有）、焊好了沒（1 = 焊道）
 uniform float u_subZap;  // 船殼上的電弧（0～1）
+uniform float u_subWear; // 船殼被撞得多爛（0～1，World.dent）
 uniform int u_zapK;      // 電弧換到第幾個形狀（floor(t × ZAP_HZ)，CPU 先算好：float 的 t 剛好在整數邊上的時候兩邊才會一樣）
 uniform sampler2D u_tab; // SubSprite 的表：亮度、材質（朝右、朝左、翻過去朝右、翻過去朝左各 nv 列）
 uniform ivec2 u_tabN;    // 一張表幾格（nu、nv）
@@ -1491,6 +1493,16 @@ void subHole(float u, float v, float mps, inout float val, inout int m) {
   float du = u - u_subHole.y;
   float dv = v - u_subHole.z;
   if (abs(du) > R * ${f(CRACK_R)} || abs(dv) > R * ${f(CRACK_R)}) return;
+  if (u_subHole.w > 0.5) {
+    // 補好了：一塊方的補丁，四邊一圈焊道
+    float P = R * ${f(PATCH_K)};
+    float mm = max(abs(du), abs(dv));
+    if (mm > P) return;
+    float lt = min(1.1, val);
+    val = mm > P - 0.18 - 0.4 * mps ? 0.3 + 0.9 * lt : 0.06 + 0.8 * lt;
+    m = M_HULL;
+    return;
+  }
   float d = sqrt(du * du + dv * dv);
   if (d > R * ${f(CRACK_R)}) return;
   float id = 1.0 / (d + 1e-6);
@@ -1514,6 +1526,63 @@ void subHole(float u, float v, float mps, inout float val, inout int m) {
   if (abs(c - 0.5) < (0.05 + 0.5 * mps) * id * (1.0 - d / len)) val = 0.25 * lit;
 }
 
+/** 越撞越破（sub.ts 的 wear）：刮痕、凹痕（上緣亮邊）、凹痕裡撕開的黑洞 */
+void subWear(float u, float v, float w, float mps, inout float val, inout int m) {
+  float lit = min(1.1, val);
+  if (w > ${f(WEAR_DENT)}) {
+    float thr = (w - ${f(WEAR_DENT)}) * 0.55;
+    float n = vnoise2(u * 0.6, v * 1.1, 65);
+    if (n < thr) {
+      val = w > ${f(WEAR_TEAR)} && vnoise2(u * 1.3, v * 2.1, 67) < (w - ${f(WEAR_TEAR)}) * 0.6 ? 0.04 : 0.02 + 0.5 * lit;
+      return;
+    }
+    if (n < thr + 0.035 + 0.12 * mps && vnoise2(u * 0.6, (v + 0.35) * 1.1, 65) >= thr) {
+      val = 0.12 + 1.15 * lit;
+      m = M_HULL;
+      return;
+    }
+  }
+  if (vnoise2(u * 0.22, v * 0.45, 63) >= (w - ${f(WEAR_SCR)}) * 1.4) return;
+  float n2 = vnoise2(u * 0.45, v * 3.0, 61);
+  if (abs(n2 - 0.5) < 0.02 + 0.25 * mps) {
+    val = 0.15 + 1.15 * lit;
+    m = M_HULL;
+  }
+}
+
+/** 破洞的第 i 條裂縫（sub.ts 的 crack）：裂開的時候中間黑的、上緣亮的；焊好了一條焊道 */
+void subCrack(int i, float u, float v, float mps, inout float val, inout int m) {
+  vec4 c = u_subCrack[i];
+  float hl = c.z;
+  if (hl <= 0.0) return;
+  float du = u - c.x;
+  if (du >= hl || du <= -hl) return;
+  float dv0 = v - c.y;
+  if (dv0 > 1.0 || dv0 < -1.0) return;
+  float e = du / hl;
+  float taper = 1.0 - e * e;
+  float fi = float(i) * 7.1;
+  float dv = dv0 - 0.5 * (vnoise2(du * 1.4, fi, 57) - 0.5) - 0.14 * (vnoise2(du * 4.1, fi, 59) - 0.5);
+  float a = abs(dv);
+  float lit = min(1.1, val);
+  if (c.w < 0.5) {
+    float w = (0.05 + 0.12 * taper) + 0.4 * mps * taper;
+    if (a < w) {
+      val = 0.03;
+      m = M_HULL;
+    } else if (dv > 0.0 && a < w + 0.1 + 0.35 * mps) {
+      val = 0.2 + 1.05 * lit;
+      m = M_HULL;
+    }
+    return;
+  }
+  float w = (0.08 + 0.1 * taper) + 0.4 * mps * taper;
+  if (a < w) {
+    val = (0.35 + 0.6 * lit) * (0.85 + 0.15 * cos(du * 9.0));
+    m = M_HULL;
+  }
+}
+
 /** 冰殼、纏住的東西、破洞疊在船身上（sub.ts 的 overlay） */
 bool subOverlay(bool hit, float u, float v, float mps, inout float val, inout int m) {
   if (u_subSnag > 0.0 && u > ${f(SNAG_U0)} && u < ${f(SNAG_U1)} && v > ${f(-SNAG_V)} && v < ${f(SNAG_V)}) {
@@ -1529,6 +1598,7 @@ bool subOverlay(bool hit, float u, float v, float mps, inout float val, inout in
     }
   }
   if (!hit) return false;
+  if (u_subWear > ${f(WEAR_SCR)} && (m == M_HULL || m == M_HULL_RUST)) subWear(u, v, u_subWear, mps, val, m);
   if (u_subIce > 0.0) {
     float n = vnoise2(u * 0.45, v * 0.8, 31) * 0.75 + vnoise2(u * 1.7, v * 2.2, 33) * 0.25;
     if (n < u_subIce * 1.2 - 0.1) {
@@ -1537,6 +1607,8 @@ bool subOverlay(bool hit, float u, float v, float mps, inout float val, inout in
       m = M_ICE;
     }
   }
+  subCrack(0, u, v, mps, val, m);
+  subCrack(1, u, v, mps, val, m);
   if (u_subHole.x > 0.0) subHole(u, v, mps, val, m);
   if (u_subZap > 0.0) {
     // 電弧（sub.ts 的 zap）
@@ -1553,7 +1625,7 @@ bool subOverlay(bool hit, float u, float v, float mps, inout float val, inout in
 /** 畫面座標 (X, V) 是潛水艇的話回傳 true（SubSprite.shade）：船身 + 冰殼、纏住的東西 */
 bool subShade(float X, float V, float mps, out float val, out int m) {
   bool hit = subBody(X, V, mps, val, m);
-  if (u_subIce <= 0.0 && u_subSnag <= 0.0 && u_subHole.x <= 0.0 && u_subZap <= 0.0) return hit;
+  if (u_subIce <= 0.0 && u_subSnag <= 0.0 && u_subHole.x <= 0.0 && u_subZap <= 0.0 && u_subCrack[0].z <= 0.0 && u_subCrack[1].z <= 0.0 && u_subWear <= ${f(WEAR_SCR)}) return hit;
   float u = hit && abs(u_subK.y) > 1e-6 ? HU : X * u_subK.x;
   return subOverlay(hit, u, V, mps, val, m);
 }

@@ -70,12 +70,20 @@ export interface SubPose {
   /** 船殼的冰（0～1：冰殼蓋住多少船身）、纏在螺旋槳上的東西（0～1：纏得多嚴重） */
   ice: number
   snag: number
-  /** 船殼的破洞：多大（半徑，公尺；0 = 沒有）、在船身的哪裡（局部座標 u、v） */
+  /** 船殼的破洞：多大（半徑，公尺；0 = 沒有）、在船身的哪裡（局部座標 u、v）、補好了沒（1 = 焊上一塊補丁；沒寫是 0） */
   hole: number
   holeU: number
   holeV: number
+  holeFix?: number
+  /**
+   * 破洞的兩條橫向裂縫（每條 4 個數：u、v、半長（0 = 沒有）、焊好了沒（1 = 一條焊道）；沒寫是沒有）。
+   * GPU 照這個排成兩個 vec4（u_subCrack）
+   */
+  crack?: Float32Array
   /** 船殼上的電弧（0～1：碰到帶電的礦石閃一下、過載斷電的時候一直亂竄；World.zap；沒寫是 0） */
   zap?: number
+  /** 船殼被撞得多爛（0～1，World.dent：撞岩壁、被火山打到累積，不會消退；沒寫是 0）：刮痕、凹痕、破得很慘的撕裂 */
+  wear?: number
   /**
    * 聲納能不能發（World.sonarReady；沒寫是 1）：1 可以；0 發不出去（沒電、當機、電壓干擾），船頭的聲納罩暗掉；
    * 中間是過載斷電開機以後重新啟動到哪裡（聲納罩慢慢亮回來，好了的那一下跳回原本的亮度）
@@ -396,7 +404,7 @@ export class SubSprite {
   /** 跟 shadeSub() 一樣（畫面座標 X、V）：是潛水艇的話回傳 true，亮度、材質在 HIT */
   shade(X: number, V: number, p: SubPose, mps: number): boolean {
     const hit = this.shadeBody(X, V, p, mps)
-    if (p.ice <= 0 && p.snag <= 0 && p.hole <= 0 && !(p.zap! > 0)) return hit
+    if (p.ice <= 0 && p.snag <= 0 && p.hole <= 0 && !(p.zap! > 0) && !hasCrack(p) && !(p.wear! > WEAR_SCR)) return hit
     // 冰殼、纏住的東西、破洞、電弧疊在上面（照局部座標：轉身、翻到一半的時候用命中點的 u；正側面看的時候 u 就是 X × k）
     const u = hit && (p.kz > 1e-6 || p.kz < -1e-6) ? HU : X * p.k
     return overlay(hit, u, V, p, mps)
@@ -429,9 +437,23 @@ export class SubSprite {
 export const SNAG_U0 = BU0 + 0.05
 export const SNAG_U1 = -11
 export const SNAG_V = 4.6
-/** 破洞：撕開翻起來的那一圈鐵皮多寬（公尺）、裂縫最長到洞的幾倍 */
+/** 破洞：撕開翻起來的那一圈鐵皮多寬（公尺）、裂縫最長到洞的幾倍、補好以後的補丁多大（方的，一半的邊長是洞的幾倍） */
 export const HOLE_EDGE = 0.32
 export const CRACK_R = 2.8
+export const PATCH_K = 1.4
+/**
+ * 船殼被撞得多爛（wear = World.dent）：越撞越破。只往裡面壞（變暗、刮花、凹下去），不往外長：
+ * 畫面上的船身跟碰撞框差不多大（tests/level.test.ts 查），往外長的話看起來會陷進岩壁。
+ *   WEAR_SCR 以上   刮痕：沿著船身的細線（刮過岩壁、漆刮掉露出亮的鋼板），越破範圍越大
+ *   WEAR_DENT 以上  凹痕：一塊一塊暗的（凹下去照不到光），上緣一條亮邊（彎起來的鋼板邊），越破越多越大
+ *   WEAR_TEAR 以上  凹痕裡破了幾個黑的小洞（撕開了，還沒漏：漏的是破洞那三處）
+ * 位置照雜訊（局部座標 u、v），越撞範圍越大、一樣的地方一直在（不會每次撞都換）；補好破洞降到 PATCH_LEFT（四成）只剩刮痕、小凹痕。
+ * 刮痕至少半個取樣點寬（密度低也看得到），密度低的時候主要靠凹痕的大塊明暗
+ */
+export const WEAR_SCR = 0.12
+export const WEAR_DENT = 0.35
+export const WEAR_TEAR = 0.75
+
 /**
  * 船殼上的電弧（zap 0～1）：每秒換 ZAP_HZ 次形狀（雜湊的種子跟著換：一下在這裡、一下在那裡，像電在船殼上亂竄）；
  * 雜訊的等高線（細的線，越強越粗），再用一層粗的雜訊遮掉一部分（弱的時候只有零星幾條）
@@ -444,7 +466,9 @@ export const ZAP_HZ = 14
  * - 纏在螺旋槳上的漂流網、絲（snag 0～1）：船尾到螺旋槳後面一團亂絲（MAT.DEBRIS），纏得越嚴重越密，螺旋槳外面也看得到
  * - 船殼的破洞（hole：半徑）：洞口照方向起伏（撕開的形狀），洞裡是黑的（灌滿了水）；外面一圈翻起來的鐵皮（撕開的地方露出
  *   亮的鋼板，比船殼亮：下半部是鏽色的舊漆，用鏽色的話看不出來），再外面幾條放射狀的裂縫（照方向的雜訊：同一個方向一整條，
- *   越外面越細）。冰殼上也看得到（冰被撞破了）
+ *   越外面越細）。冰殼上也看得到（冰被撞破了）。補好了（holeFix）是一塊方的補丁（比船殼暗一點的平鋼板），四邊一圈亮的焊道
+ * - 破洞的兩條橫向裂縫（crack）：彎彎曲曲的一條（照 u 的雜訊上下偏），中間粗、兩頭細；裂開的時候中間黑的、上緣一條亮的
+ *   撕開的邊，焊好了變成一條比船殼亮的焊道（一節一節的紋路）
  * 回傳這個取樣點是不是潛水艇（GLSL 的 subOverlay 照抄）
  */
 export function overlay(hit: boolean, u: number, v: number, p: SubPose, mps: number): boolean {
@@ -462,6 +486,7 @@ export function overlay(hit: boolean, u: number, v: number, p: SubPose, mps: num
     }
   }
   if (!hit) return false
+  if (p.wear! > WEAR_SCR && (HIT.m === MAT.HULL || HIT.m === MAT.HULL_RUST)) wear(u, v, p.wear!, mps)
   if (p.ice > 0) {
     const n = vnoise2(u * 0.45, v * 0.8, 31) * 0.75 + vnoise2(u * 1.7, v * 2.2, 33) * 0.25
     if (n < p.ice * 1.2 - 0.1) {
@@ -471,9 +496,77 @@ export function overlay(hit: boolean, u: number, v: number, p: SubPose, mps: num
       HIT.m = MAT.ICE
     }
   }
+  if (p.crack) {
+    crack(u, v, p.crack, 0, mps)
+    crack(u, v, p.crack, 1, mps)
+  }
   if (p.hole > 0) hole(u, v, p, mps)
   if (p.zap! > 0) zap(u, v, p, mps)
   return true
+}
+
+/** 越撞越破（overlay 的一部分；只畫在船殼上：窗、燈、螺旋槳不畫）。大部分的取樣點只算一兩次雜訊 */
+function wear(u: number, v: number, w: number, mps: number): void {
+  const lit = Math.min(1.1, HIT.v)
+  if (w > WEAR_DENT) {
+    const thr = (w - WEAR_DENT) * 0.55
+    const n = vnoise2(u * 0.6, v * 1.1, 65)
+    if (n < thr) {
+      // 凹下去：暗；破得很慘的話凹痕裡有撕開的黑洞
+      HIT.v = w > WEAR_TEAR && vnoise2(u * 1.3, v * 2.1, 67) < (w - WEAR_TEAR) * 0.6 ? 0.04 : 0.02 + 0.5 * lit
+      return
+    }
+    // 凹痕的邊：上緣亮（彎起來的鋼板邊對著光），下緣不畫（看起來像影子）
+    if (n < thr + 0.035 + 0.12 * mps && vnoise2(u * 0.6, (v + 0.35) * 1.1, 65) >= thr) {
+      HIT.v = 0.12 + 1.15 * lit
+      HIT.m = MAT.HULL
+      return
+    }
+  }
+  // 刮痕：先看這一塊刮到了沒（粗的雜訊，越破範圍越大），刮到了再畫沿著船身的細線
+  if (vnoise2(u * 0.22, v * 0.45, 63) >= (w - WEAR_SCR) * 1.4) return
+  const n = vnoise2(u * 0.45, v * 3, 61)
+  if (Math.abs(n - 0.5) < 0.02 + 0.25 * mps) {
+    HIT.v = 0.15 + 1.15 * lit
+    HIT.m = MAT.HULL
+  }
+}
+
+/** 有沒有破洞的裂縫要畫 */
+function hasCrack(p: SubPose): boolean {
+  return !!p.crack && (p.crack[2] > 0 || p.crack[6] > 0)
+}
+
+/** 第 i 條裂縫（overlay 的一部分；c：SubPose.crack）。先比方框：大部分的取樣點離裂縫很遠 */
+function crack(u: number, v: number, c: Float32Array, i: number, mps: number): void {
+  const hl = c[4 * i + 2]
+  if (hl <= 0) return
+  const du = u - c[4 * i]
+  if (du >= hl || du <= -hl) return
+  const dv0 = v - c[4 * i + 1]
+  if (dv0 > 1 || dv0 < -1) return
+  const e = du / hl
+  const taper = 1 - e * e
+  const dv = dv0 - 0.5 * (vnoise2(du * 1.4, i * 7.1, 57) - 0.5) - 0.14 * (vnoise2(du * 4.1, i * 7.1, 59) - 0.5)
+  const a = dv < 0 ? -dv : dv
+  const lit = Math.min(1.1, HIT.v)
+  // 粗細：中間粗、兩頭細；取樣點粗的時候至少半個取樣點寬（密度低也看得到）
+  if (c[4 * i + 3] < 0.5) {
+    const w = (0.05 + 0.12 * taper) + 0.4 * mps * taper
+    if (a < w) {
+      HIT.v = 0.03
+      HIT.m = MAT.HULL
+    } else if (dv > 0 && a < w + 0.1 + 0.35 * mps) {
+      HIT.v = 0.2 + 1.05 * lit
+      HIT.m = MAT.HULL
+    }
+    return
+  }
+  const w = (0.08 + 0.1 * taper) + 0.4 * mps * taper
+  if (a < w) {
+    HIT.v = (0.35 + 0.6 * lit) * (0.85 + 0.15 * Math.cos(du * 9))
+    HIT.m = MAT.HULL
+  }
 }
 
 /** 電弧（overlay 的一部分；畫在最上面：冰、破洞上都會竄） */
@@ -494,6 +587,16 @@ function hole(u: number, v: number, p: SubPose, mps: number): void {
   const dv = v - p.holeV
   // 先比方框（大部分的取樣點離洞很遠，不用開根號）
   if (du > R * CRACK_R || du < -R * CRACK_R || dv > R * CRACK_R || dv < -R * CRACK_R) return
+  if (p.holeFix! > 0.5) {
+    // 補好了：一塊方的補丁，四邊一圈焊道（至少半個取樣點寬）
+    const P = R * PATCH_K
+    const m = Math.max(du < 0 ? -du : du, dv < 0 ? -dv : dv)
+    if (m > P) return
+    const lit = Math.min(1.1, HIT.v)
+    HIT.v = m > P - 0.18 - 0.4 * mps ? 0.3 + 0.9 * lit : 0.06 + 0.8 * lit
+    HIT.m = MAT.HULL
+    return
+  }
   const d = Math.sqrt(du * du + dv * dv)
   if (d > R * CRACK_R) return
   // 方向（單位向量）：洞口、裂縫都照方向的雜訊，轉身、翻覆的時候形狀不會變

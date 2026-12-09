@@ -38,6 +38,8 @@ import {
 } from './glsl'
 
 const FISH_MAX = 256
+/** 沒有破洞的裂縫（SubPose.crack 沒寫的時候傳這個） */
+const NO_CRACK = new Float32Array(8)
 /** u_data 一列幾個（魚的回波、魚、氣泡排在一起） */
 const DATA_W = 1024
 const DATA_N = Blips.MAX + FISH_MAX + Bubbles.MAX
@@ -705,7 +707,8 @@ export class GpuRenderer {
     pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
     pf.f2('u_subK', pose.k, pose.kz)
     pf.f2('u_flipCS', Math.cos(pose.flip), Math.sin(pose.flip)).i('u_flipped', pose.flip !== 0 ? 1 : 0).i('u_flipFull', flippedFull(pose) ? 1 : 0)
-    pf.f('u_subIce', pose.ice).f('u_subSnag', pose.snag).f3('u_subHole', pose.hole, pose.holeU, pose.holeV).f('u_subZap', pose.zap ?? 0).i('u_zapK', Math.floor(pose.t * ZAP_HZ))
+    pf.f('u_subIce', pose.ice).f('u_subSnag', pose.snag).f4('u_subHole', pose.hole, pose.holeU, pose.holeV, pose.holeFix ?? 0).f('u_subZap', pose.zap ?? 0).i('u_zapK', Math.floor(pose.t * ZAP_HZ))
+    pf.v4('u_subCrack', pose.crack ?? NO_CRACK).f('u_subWear', pose.wear ?? 0)
     this.bind(pf, 'u_tab', 'tab')
     pf.i2('u_tabN', tab.nu, tab.nv).f('u_tabRes', tab.res)
     pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).f('u_sonar', pose.sonar ?? 1).i('u_lightOn', pose.light ? 1 : 0).i('u_power', pose.power ? 1 : 0)

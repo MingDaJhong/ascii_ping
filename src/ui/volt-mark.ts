@@ -75,6 +75,11 @@ export class VoltMark {
     this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
   }
 
+  /** 現在有沒有顯示（船殼的圖標排在它的下面） */
+  get shown(): boolean {
+    return this.cls !== 'volt off'
+  }
+
   private setCls(c: string): void {
     if (c === this.cls) return
     this.cls = c

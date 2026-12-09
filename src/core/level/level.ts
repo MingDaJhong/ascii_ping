@@ -126,7 +126,7 @@ export class Level {
     const t = w.t
     if (w.off) return '過熱停機'
     const F = w.faults
-    if (w.blackout) return F.has(FAULT.BREACH) ? '進水斷電' : '抽水中'
+    if (w.blackout) return F.igniting ? '等待點火' : '進水斷電'
     if (F.has(FAULT.SHOCK)) return '過載斷電'
     // 故障：有按鍵提示（手勢）的時候這一行藏起來，船上的圖標已經標出來了
     if (F.has(FAULT.BREACH)) return '船殼破洞'
@@ -254,8 +254,8 @@ export class RouteBot {
     const t = w.t
     if (F.active === 0) return false
     if (F.qteFor >= 0 && F.qteIn(t)) w.press('space')
-    // 螺旋槳：按住空白鍵試轉，轉速到綠色那一段的時候放開（跟玩家一樣）
-    if (F.spaceFor === FAULT.PROP) {
+    // 螺旋槳、破洞的點火：按住空白鍵試轉，轉速到綠色那一段的時候放開（跟玩家一樣）
+    if (F.spinFor >= 0) {
       if (!F.spinning) w.press('space')
       else if (F.spinIn(t)) w.release('space')
     }

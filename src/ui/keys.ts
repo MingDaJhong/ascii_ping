@@ -25,7 +25,7 @@
  * 這是疊在畫面上的 DOM（跟儀表一樣），不是畫進 Field 的東西：它是操作提示，不屬於世界，畫質、密度不用影響它。
  * 每一格都會呼叫 update()：元素、字串先建好重複用（鍵帽的字照框線、鍵先排好），只在值變了的時候才碰 DOM
  */
-import { BOOT_N, BOOT_ROUNDS, FAULT, MAX_ACTIVE, SEQ_KEYS } from '../core/fault'
+import { BOOT_N, BOOT_ROUNDS, FAULT, MAX_ACTIVE, SEQ_KEYS, SPOTS } from '../core/fault'
 import { BODY_MID } from '../core/level/plan'
 import { BU0, BU1, BV1, toWorld } from '../core/sub'
 import type { World } from '../core/world'
@@ -101,7 +101,7 @@ interface Cap {
 
 /** 每一種故障的修法（鍵盤）：一行，規則講清楚（交替、照順序、抓時機） */
 export const HOW_KEYS: Record<number, string> = {
-  [FAULT.BREACH]: '破洞：游標經過焊點 ▒ 時按空白鍵，全部焊上就補好一道；按在別的地方會燒穿進水',
+  [FAULT.BREACH]: '破洞：游標經過焊點 ▒ 時按空白鍵，全部焊上就補好這一處；按在別的地方會燒穿進水',
   [FAULT.PROP]: '螺旋槳損壞：按住空白鍵試轉，轉速到亮的那一段時放開',
   [FAULT.FREEZE]: '冰封：游標掃進亮的那一段時按空白鍵，震裂冰殼',
   [FAULT.POWER]: '當機：游標掃進亮的那一段時按空白鍵重新開機',
@@ -109,6 +109,12 @@ export const HOW_KEYS: Record<number, string> = {
   [FAULT.TANGLE]: '纏住：↑ ↓ 交替連按，甩掉纏住的東西',
   [FAULT.JAM]: '舵卡死：照順序按方向鍵（按錯從頭來）',
 }
+/** 破洞的說明：補第幾處（洞、裂縫一樣抓焊點）、斷電了才補好的話最後點火 */
+const SPOT_HOW: string[] = []
+for (let i = 0; i < SPOTS; i++) {
+  SPOT_HOW.push(`${i === 0 ? '破洞' : '裂縫'} ${i + 1}／${SPOTS}：游標經過焊點 ▒ 時按空白鍵，全部焊上就補好這一處；按在別的地方會燒穿進水`)
+}
+const IGNITE_HOW = '點火：按住空白鍵發動，轉速到亮的那一段時放開'
 /** 過載斷電的說明：寫現在輸入第幾組（重新開機的感覺：一組一組輸入開機碼） */
 const BOOT_HOW: string[] = []
 for (let r = 0; r < BOOT_ROUNDS; r++) BOOT_HOW.push(`過載斷電：照順序按方向鍵輸入開機碼 ${r + 1}／${BOOT_ROUNDS}（按錯這一組重來）`)
@@ -219,7 +225,7 @@ export class KeyPrompt {
           if (F.spaceFor !== k) continue
           const label = touch ? 'PING' : 'SPACE'
           row.track.classList.remove('empty')
-          if (k === FAULT.PROP) {
+          if (k === F.spinFor) {
             const hot = F.spinIn(t)
             this.cap(row.caps[used++], label, t < F.qteLock ? 'lock' : hot ? 'hot' : F.spinning ? 'held' : 'next')
             this.spinTrack(row, F.spinOf(t), F.spinAt, F.spinW, hot)
@@ -258,7 +264,8 @@ export class KeyPrompt {
           }
         }
         for (let i = used; i < CAPS; i++) this.cap(row.caps[i], '', '')
-        setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)] : HOW_KEYS[k])
+        setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)]
+          : k === FAULT.BREACH ? (F.igniting ? IGNITE_HOW : SPOT_HOW[Math.min(SPOTS - 1, F.spotK)]) : HOW_KEYS[k])
         // 舵卡死按過的鍵帽變綠，就是進度：不用另外一條；過載斷電是兩組中間隔開的進度條
         if (k === FAULT.SHOCK) this.bootBar(row, F.bootR * BOOT_N + F.bootK)
         else this.progress(row, k === FAULT.JAM ? -1 : F.prog[k])

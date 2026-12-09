@@ -26,19 +26,19 @@
  * 修對一下整組變綠、滑錯變紅晃一下（跟鍵帽一樣）。
  * 卡片的每一格動畫都是先排好的字串，每一格只在換格的時候碰 DOM
  */
-import { BOOT_H, BOOT_N, BOOT_ROUNDS, BOOT_W, FAULT, type Faults, NEED_ICE, NEED_PATCH, SEQ_KEYS } from '../core/fault'
+import { BOOT_H, BOOT_N, BOOT_ROUNDS, BOOT_W, CRACK_HL, FAULT, type Faults, NEED_ICE, SEQ_KEYS, SPOTS } from '../core/fault'
 import { toWorld } from '../core/sub'
 import type { World } from '../core/world'
 import { anchorAbove, belowOf } from './keys'
 import { toScreen, type Box } from './marks'
 import { h, setText } from './stage'
-import { type TouchRepair, weldTurns } from './touch-repair'
+import { crackRubs, holeTurns, type TouchRepair } from './touch-repair'
 
 /** 最多幾格（舵卡死的順序最長 Faults.seq 的長度） */
 const CELLS = 8
 const FB = 0.18
 const BAR_N = 9
-/** 焊道：洞的四周幾個點、離洞多遠（em：跟著字的大小） */
+/** 焊道：洞的四周幾個點、離洞多遠（em：跟著字的大小）；裂縫的時候同樣這幾個點排成一條橫線，跟裂縫一樣長 */
 const RING_N = 16
 const RING_R = 2.1
 
@@ -78,6 +78,14 @@ for (let i = 0; i < RING_AT.length; i++) {
   g[cy][cx] = '●'
   WELD.push(g.map((r) => `  ${r.join('')}  `).join('\n'))
 }
+/** 破洞的裂縫：手指在一條焊道 ═ 上小範圍左右來回 */
+const RUB: string[] = []
+for (const p of [2, 3, 4, 5, 4, 3]) {
+  let s = ''
+  for (let i = 0; i < IN_W; i++) s += i === p ? '●' : i >= 1 && i <= 5 ? '═' : ' '
+  RUB.push(card(s))
+}
+
 /**
  * 螺旋槳：轉速表，細細長長的一條（卡片裡 SPIN_N 格，字比別的卡片小：style.css 的 .cap.spin）。
  * 格子多，轉速一格一格長上去看得出快慢，綠色那一段的邊也比較準。
@@ -184,7 +192,7 @@ interface Cell {
 
 /** 每一種故障的修法（觸控）：一行，講在哪裡、做什麼手勢 */
 export const HOW_TOUCH: Record<number, string> = {
-  [FAULT.BREACH]: '破洞：在潛水艇上一直畫圈焊補丁，停下來會冷掉，來回刷會燒穿',
+  [FAULT.BREACH]: '破洞：在畫面上一直畫圈焊補丁，停下來會冷掉，來回刷會燒穿',
   [FAULT.PROP]: '螺旋槳損壞：按住潛水艇試轉，轉速到綠色時放開',
   [FAULT.FREEZE]: '冰封：連點潛水艇，把冰殼敲裂',
   [FAULT.POWER]: '當機：按住潛水艇，重新開機',
@@ -192,6 +200,14 @@ export const HOW_TOUCH: Record<number, string> = {
   [FAULT.TANGLE]: '纏住：在潛水艇上快速來回滑動，扯掉網子',
   [FAULT.JAM]: '舵卡死：照箭頭的方向一個一個快速滑',
 }
+/** 破洞的說明：補第幾處（洞畫圈、裂縫左右來回）、斷電了才補好的話最後點火 */
+const SPOT_HOW: string[] = []
+for (let i = 0; i < SPOTS; i++) {
+  SPOT_HOW.push(i === 0
+    ? `破洞 ${i + 1}／${SPOTS}：在畫面上一直畫圈焊補丁，停下來會冷掉，來回刷會燒穿`
+    : `裂縫 ${i + 1}／${SPOTS}：在畫面上小範圍左右來回，沿著裂縫焊，停下來會冷掉`)
+}
+const IGNITE_HOW = '點火：按住畫面發動，轉速到綠色時放開'
 /** 過載斷電的說明：寫現在畫第幾組 */
 const BOOT_HOW: string[] = []
 for (let r = 0; r < BOOT_ROUNDS; r++) BOOT_HOW.push(`過載斷電：手指不放、照圖一筆畫出開機圖形 ${r + 1}／${BOOT_ROUNDS}（畫錯、放開這一組重來）`)
@@ -220,6 +236,8 @@ export class GesturePrompt {
   private dots: HTMLElement[] = []
   private lit = -1
   private litDir = 0
+  /** 焊道的點現在排成什麼樣子：-1 還沒排、0 洞的一圈、不然是裂縫的一條（一半多長，像素） */
+  private ringMode = -1
   private px = NaN
   private py = NaN
   private rx = NaN
@@ -252,10 +270,7 @@ export class GesturePrompt {
     this.el = h('div', { class: 'keys gest empty', 'aria-hidden': 'true' }, h('div', { class: 'in' }, el))
     this.ring = h('div', { class: 'weld empty', 'aria-hidden': 'true' })
     for (let j = 0; j < RING_N; j++) {
-      // 從正上面開始順時針（畫面的 y 往下）
-      const a = -Math.PI / 2 + (2 * Math.PI * j) / RING_N
       const d = h('b', {}, '·')
-      d.style.transform = `translate(${(RING_R * Math.cos(a)).toFixed(3)}em, ${(RING_R * Math.sin(a)).toFixed(3)}em)`
       this.ring.append(d)
       this.dots.push(d)
     }
@@ -291,13 +306,15 @@ export class GesturePrompt {
       const prev = F.bootR > 0 && F.bootK === 0 && t - F.bootT < BOOT_SHOW
       const pat = bootPattern(F, prev ? F.bootR - 1 : F.bootR, prev ? BOOT_N : F.bootK, Math.floor(t / 0.3) % 2 === 1)
       this.cell(row.cells[used++], pat, t < F.bootLock ? BOOT_LOCK : BOOT_LIVE)
-    } else if (k === FAULT.PROP) this.cell(row.cells[used++], this.spinCard(w), F.spinIn(t) ? SPIN_HOT : SPIN_LIVE)
+    } else if (k === F.spinFor) this.cell(row.cells[used++], this.spinCard(w), F.spinIn(t) ? SPIN_HOT : SPIN_LIVE)
     else this.cell(row.cells[used++], this.icon(w, k, R), live ? 'live' : 'wait')
     for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
-    setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)] : HOW_TOUCH[k])
+    setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)]
+      : k === FAULT.BREACH ? (F.igniting ? IGNITE_HOW : SPOT_HOW[Math.min(SPOTS - 1, F.spotK)]) : HOW_TOUCH[k])
     // 過載斷電、舵卡死不畫進度條：卡片上看得到畫到哪裡、按到哪一個（過載斷電的說明寫第幾組），矮的手機上省一行
     this.progress(row, k === FAULT.JAM || k === FAULT.SHOCK ? -1 : this.progOf(w, k, R))
-    const shape = k * 2 + (live ? 1 : 0) + 1
+    // 破洞換到點火：卡片從一格變成轉速表，要重量
+    const shape = k * 2 + (live ? 1 : 0) + 1 + (k === FAULT.BREACH && F.igniting ? 100 : 0)
     const fb = w.t - F.fbT < FB
     this.el.classList.toggle('good', fb && F.fbOk)
     this.el.classList.toggle('bad', fb && !F.fbOk)
@@ -327,7 +344,7 @@ export class GesturePrompt {
       case FAULT.FLIP: return f(SHAKE, 0.06)
       case FAULT.TANGLE: return f(SCRUB, 0.05)
       case FAULT.FREEZE: return f(TAP, 0.1)
-      case FAULT.BREACH: return f(WELD, 0.1)
+      case FAULT.BREACH: return w.faults.spotK === 0 ? f(WELD, 0.1) : f(RUB, 0.07)
       case FAULT.POWER: return HOLD[R.pad === FAULT.POWER && R.fingers > 0 ? 1 + Math.min(4, Math.floor(R.charge * 5)) : 0]
     }
     return ''
@@ -354,7 +371,7 @@ export class GesturePrompt {
     const F = w.faults
     let p = F.prog[k]
     if (k === FAULT.FREEZE && R.pad === k) p += R.crack / NEED_ICE[F.sev[k]]
-    if (k === FAULT.BREACH && R.pad === k) p += Math.abs(R.turn) / (2 * Math.PI * weldTurns(w)) / NEED_PATCH[F.sev[k]]
+    if (k === FAULT.BREACH && R.pad === k && !F.igniting) p += weldFrac(w, R) / SPOTS
     return p
   }
 
@@ -379,20 +396,38 @@ export class GesturePrompt {
     setText(row.rest, BAR_REST[q])
   }
 
-  /** 破洞的四周一圈焊道：畫了多少圈就亮多少（從正上面開始，往畫的方向亮過去） */
+  /**
+   * 正在補的那一處的焊道：洞的話四周一圈，畫了多少圈就亮多少（從正上面開始，往畫的方向亮過去）；
+   * 裂縫的話沿著裂縫一條，來回了幾趟就從左邊亮到哪裡。點火的時候沒有
+   */
   private weldRing(w: World, box: Box, R: TouchRepair, on: boolean): void {
+    const F = w.faults
+    on = on && !F.igniting
     this.ring.classList.toggle('empty', !on)
     if (!on) return
-    const F = w.faults
-    toWorld(w.pose(), F.holeU, F.holeV, tmp)
+    const i = Math.min(SPOTS - 1, F.spotK)
+    // 排成一圈還是一條（裂縫多長照畫面的比例：一公尺幾個像素）
+    const mode = i === 0 ? 0 : Math.max(1, Math.round((CRACK_HL[F.sev[FAULT.BREACH]] * box.w) / w.viewW))
+    if (mode !== this.ringMode) {
+      this.ringMode = mode
+      this.lit = -1
+      for (let j = 0; j < RING_N; j++) {
+        // 一圈：從正上面開始順時針（畫面的 y 往下）；一條：從左到右
+        const a = -Math.PI / 2 + (2 * Math.PI * j) / RING_N
+        this.dots[j].style.transform = mode === 0
+          ? `translate(${(RING_R * Math.cos(a)).toFixed(3)}em, ${(RING_R * Math.sin(a)).toFixed(3)}em)`
+          : `translate(${Math.round(mode * ((2 * j) / (RING_N - 1) - 1))}px, 0)`
+      }
+    }
+    toWorld(w.pose(), F.spotU[i], F.spotV[i], tmp)
     toScreen(w, box, tmp.x, tmp.y, scr)
     if (scr.x !== this.rx || scr.y !== this.ry) {
       this.rx = scr.x
       this.ry = scr.y
       this.ring.style.transform = `translate(${scr.x}px, ${scr.y}px)`
     }
-    const lit = Math.min(RING_N, Math.floor((Math.abs(R.turn) / (2 * Math.PI * weldTurns(w))) * RING_N))
-    const dir = R.turn < 0 ? -1 : 1
+    const lit = Math.min(RING_N, Math.floor(weldFrac(w, R) * RING_N))
+    const dir = mode !== 0 || R.turn >= 0 ? 1 : -1
     if (lit === this.lit && dir === this.litDir) return
     this.lit = lit
     this.litDir = dir
@@ -405,4 +440,10 @@ export class GesturePrompt {
       d.className = hot ? 'on' : ''
     }
   }
+}
+
+/** 破洞：正在補的那一處焊了幾成（洞：畫了幾圈；裂縫：來回了幾趟） */
+function weldFrac(w: World, R: TouchRepair): number {
+  if (R.pad !== FAULT.BREACH) return 0
+  return w.faults.spotK === 0 ? Math.abs(R.turn) / (2 * Math.PI * holeTurns(w)) : R.rub / crackRubs(w)
 }

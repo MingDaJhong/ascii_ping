@@ -65,6 +65,7 @@ import { FlowMark } from './flow-mark'
 import { SinkMark } from './sink-mark'
 import { VoltMark } from './volt-mark'
 import { HeatMark } from './heat-mark'
+import { HullMark } from './hull-mark'
 import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
@@ -271,6 +272,8 @@ export class SonarScene {
   private volt = new VoltMark()
   /** 船溫：船的右邊一個熱氣加一條量表（heat-mark.ts；以前是左上船況的一行，太遠了） */
   private heat = new HeatMark()
+  /** 船殼：撞到的時候船的左邊（電壓的下面）一條血條；進水、抽水的時候變成水位表（hull-mark.ts） */
+  private hullMark = new HullMark()
   /** 分段載入（startLoading()）：做到哪一段（0 字型、1 GPU、2 字的表、3 地形）、那一段做了幾成；null = 好了 */
   private loading: { first: boolean; stage: number; frac: number } | null = null
   private loadTitle = h('div', { class: 'ltitle' })
@@ -361,7 +364,7 @@ export class SonarScene {
     // 搶修的提示放不下船上面的時候往下移，不要疊在信標那一行上（手機橫拿很矮，電擊的卡片很高）
     this.keys.avoid = this.gest.avoid = this.goalEl
     const hud = h('div', { class: 'hud' },
-      this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
+      this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.hullMark.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
@@ -960,6 +963,7 @@ export class SonarScene {
     this.sink.update(w, this.stage.box)
     this.volt.update(w, this.stage.box)
     this.heat.update(w, this.stage.box)
+    this.hullMark.update(w, this.stage.box, this.volt.shown)
     // 鍵盤：要按的鍵、規則（keys.ts）；觸控：要做的手勢、在哪裡做（gesture-prompt.ts）。另一種的 CSS 藏起來
     if (inputMode() === 'keyboard') this.keys.update(w, this.stage.box, false)
     else this.gest.update(w, this.stage.box, this.touch.repair)
@@ -979,10 +983,12 @@ export class SonarScene {
     setText(this.motor, MOTOR[Math.max(-MOTOR_N, Math.min(MOTOR_N, mk)) + MOTOR_N])
     // 自由探索放著不管會自動駕駛：那時候多一行，告訴你船不是自己亂跑
     this.helmRow.classList.toggle('hidden', !!w.level || !w.autopilot)
-    // 船殼的損傷（撞岩壁、被火山打到累積，不會消退）：七成以上變紅；滿了（破洞、等著破洞）閃；剛撞出損傷的那一下閃白
+    // 船殼的損傷（撞岩壁、被火山打到累積，不會消退）：七成以上變紅；滿了（破洞、等著破洞）閃；剛撞出損傷的那一下閃白。
+    // 破洞的時候改成進水幾 %（斷電了才補好的話寫點火），補好以後抽水的時候寫排水幾 %
     const breach = w.faults.has(FAULT.BREACH)
-    setText(this.hull, breach ? `破洞 進水 ${Math.round(w.flood * 100)}%` : `${meter(w.dent)} ${Math.round(w.dent * 100)}%`)
-    this.hullRow.classList.toggle('hidden', !w.level || (w.dent < 0.01 && !breach && !w.blackout))
+    const fl = Math.round(w.flood * 100)
+    setText(this.hull, breach ? `${w.faults.igniting ? '點火' : '破洞'} 進水 ${fl}%` : fl > 0 ? `排水 ${fl}%` : `${meter(w.dent)} ${Math.round(w.dent * 100)}%`)
+    this.hullRow.classList.toggle('hidden', !w.level || (w.dent < 0.01 && !breach && !w.blackout && fl === 0))
     this.hullRow.classList.toggle('hot', w.dent >= 0.7 || breach || w.blackout)
     this.hullRow.classList.toggle('off', w.dent >= 1 || w.blackout)
     this.hullRow.classList.toggle('hit', w.t - w.dentT < 0.35 && w.dentHit > 0.01)
