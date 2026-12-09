@@ -20,7 +20,10 @@ import { EDGE_REL, EDGE_T, OBJ, SX, SY } from '../../core/field'
 import { MAT, MAT_COUNT } from '../../core/grid'
 import { TILE } from '../../core/ocean'
 import { BAYER, CONTRAST, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
-import { BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, ECHO_GAIN, HAZE, ICE_DEPTH, ORE_GLINT, ROCK_LIT, SKIN_FADE, VIGNETTE } from '../../core/render'
+import {
+  BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
+  CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, ROCK_LIT, SKIN_FADE, VIGNETTE,
+} from '../../core/render'
 import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, ORE_ECHO, ORE_FADE, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
 import {
   BLADE_C, BLADE_S, BLADES, BLUR_D, BOW0, BOW_P, BU0, BU1, BV0, BV1, DECK_H, DECK_U0, DECK_U1, DECK_W, DOME_U0, FAIR_LE, FAIR_S, FAIR_SWL, FAIR_SWT, FAIR_TE,
@@ -91,6 +94,18 @@ const float ICE_DEPTH = ${f(ICE_DEPTH)};
 const float ORE_ECHO = ${f(ORE_ECHO)};
 const float ORE_FADE = ${f(ORE_FADE)};
 const uint ORE_GLINT = ${ORE_GLINT}u;
+const float CHG_SKIN = ${f(CHG_SKIN)};
+const float CHG_VEIN = ${f(CHG_VEIN)};
+const float CHG_LINE = ${f(CHG_LINE)};
+const float CHG_V = ${f(CHG_V)};
+const float CHG_BASE = ${f(CHG_BASE)};
+const float CHG_PULSE = ${f(CHG_PULSE)};
+const float CHG_NEAR = ${f(CHG_NEAR)};
+const float CHG_NEAR_K = ${f(CHG_NEAR_K)};
+const float CHG_HZ = ${f(CHG_HZ)};
+const float CHG_SPARK = ${f(CHG_SPARK)};
+const float CHG_HULL = ${f(CHG_HULL)};
+const float CHG_HULL_R = ${f(CHG_HULL_R)};
 const float VIGNETTE = ${f(VIGNETTE)};
 const float ECHO_GAIN = ${f(ECHO_GAIN)};
 const int NVENT = ${NVENT};
@@ -724,7 +739,7 @@ void main() {
   // 岩壁表面（SKIN 以內）才記回波
   if (T.r > 0.35 || T.r < -SKIN) return;
   // 礦石：回波只有一半、消散得非常快（照 ORE_FADE 倍的時間褪：誰比較亮、輸出的「過了幾秒」都照這個算）
-  bool ore = T.a > 1.5;
+  bool ore = T.a > 1.5 && T.a < 2.5;
   float fade = ore ? ORE_FADE : 1.0;
   float xr = (float(g) + 0.5) * TEX - u_xoff;
   float y = Y0 + (float(b) + 0.5) * TEX;
@@ -825,11 +840,14 @@ uniform bool u_flipFull; // 整個翻過去了（查翻過去的表）
 uniform float u_subIce;  // 船殼的冰（0～1）
 uniform float u_subSnag; // 纏在螺旋槳上的東西（0～1）
 uniform vec3 u_subHole;  // 船殼的破洞：半徑（0 = 沒有）、局部座標 u、v
+uniform float u_subZap;  // 船殼上的電弧（0～1）
+uniform int u_zapK;      // 電弧換到第幾個形狀（floor(t × ZAP_HZ)，CPU 先算好：float 的 t 剛好在整數邊上的時候兩邊才會一樣）
 uniform sampler2D u_tab; // SubSprite 的表：亮度、材質（朝右、朝左、翻過去朝右、翻過去朝左各 nv 列）
 uniform ivec2 u_tabN;    // 一張表幾格（nu、nv）
 uniform float u_tabRes;
 uniform float u_subT;    // 世界的時間（燈閃爍）
 uniform float u_pingAge; // 最近一次 ping 過了多久
+uniform float u_sonar;   // 聲納能不能發（SubPose.sonar：1 可以、0 發不出去，聲納罩暗掉）
 uniform bool u_lightOn;
 uniform bool u_power;    // 有沒有電（過熱停機的時候沒有：艙裡的燈、航行燈、閃光燈全暗，天線頂的紅燈快閃求救）
 uniform float u_prop;    // 螺旋槳轉到哪裡（已經除掉整圈）
@@ -1283,6 +1301,7 @@ void paintHull(float mps, float lineW, out float val, out int m) {
   if (u > ${f(DOME_U0)}) {
     m = M_DOME;
     if (u < ${f(DOME_U0)} + lineW) val *= 0.55;
+    if (u_sonar < 1.0) val *= 0.06 + 0.3 * u_sonar;
     float fl = exp(-u_pingAge / 0.3);
     if (fl > 0.01) val += 1.1 * fl;
     return;
@@ -1457,7 +1476,7 @@ bool subBody(float X, float V, float mps, out float val, out int m) {
       m = int(e.y + 0.5);
       if (m == ${NOTHING}) return false;
       bool live = m == M_PORT || m == M_LAMP || m == M_NAV_R || m == M_NAV_G || m == M_STROBE || m == M_GLASS;
-      if (!live && !(m == M_DOME && u_pingAge < 1.6)) {
+      if (!live && !(m == M_DOME && (u_pingAge < 1.6 || u_sonar < 1.0))) {
         val = e.x;
         return true;
       }
@@ -1519,13 +1538,22 @@ bool subOverlay(bool hit, float u, float v, float mps, inout float val, inout in
     }
   }
   if (u_subHole.x > 0.0) subHole(u, v, mps, val, m);
+  if (u_subZap > 0.0) {
+    // 電弧（sub.ts 的 zap）
+    int sd = 601 + (u_zapK & 63);
+    float n = vnoise2(u * 0.8, v * 1.9, sd);
+    if (abs(n - 0.5) < 0.018 + 0.03 * u_subZap + 0.12 * mps && vnoise2(u * 0.3, v * 0.6, sd + 64) <= 0.25 + 0.75 * u_subZap) {
+      val = 0.9 + 0.5 * u_subZap;
+      m = M_ZAP;
+    }
+  }
   return true;
 }
 
 /** 畫面座標 (X, V) 是潛水艇的話回傳 true（SubSprite.shade）：船身 + 冰殼、纏住的東西 */
 bool subShade(float X, float V, float mps, out float val, out int m) {
   bool hit = subBody(X, V, mps, val, m);
-  if (u_subIce <= 0.0 && u_subSnag <= 0.0 && u_subHole.x <= 0.0) return hit;
+  if (u_subIce <= 0.0 && u_subSnag <= 0.0 && u_subHole.x <= 0.0 && u_subZap <= 0.0) return hit;
   float u = hit && abs(u_subK.y) > 1e-6 ? HU : X * u_subK.x;
   return subOverlay(hit, u, V, mps, val, m);
 }
@@ -1593,8 +1621,21 @@ uniform int u_gBase;       // 第 kBase 塊第 0 欄是第幾個地形格（雜�
 uniform vec2 u_lampP;      // 燈頭（離畫面左邊幾公尺、y）
 uniform vec2 u_nb11;       // 岩石紋理的雜訊座標（x × 1.1）：畫面左邊的整數、小數部分
 uniform vec2 u_nb35;       // 岩層的雜訊座標（x × 0.035）
+uniform vec2 u_nbChg;      // 帶電礦石的礦脈雜訊座標（x × CHG_VEIN）
+uniform bool u_chg;        // 畫面附近有沒有帶電的礦石（沒有的話表面不用查是哪一種岩石）
+uniform int u_chgK;        // 火花擲到第幾次（floor(t × CHG_HZ)，CPU 先算好）
 uniform float u_wf;        // 波前多厚
 out vec4 o; // 亮度、材質 + 32 × 是什麼東西
+
+/** 帶電的礦石離船身多近（render.ts 的 chgNear） */
+float chgNear(float dx, float dy) {
+  float u = dx * u_subCS.x + dy * u_subCS.y;
+  float v = -dx * u_subCS.y + dy * u_subCS.x;
+  float du = u - clamp(u, -CHG_HULL, CHG_HULL);
+  float d = sqrt(du * du + v * v) - CHG_HULL_R;
+  float n = 1.0 - max(0.0, d) / CHG_NEAR;
+  return n > 0.0 ? n * n : 0.0;
+}
 
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
@@ -1627,6 +1668,7 @@ void main() {
     bool ice = false;
     bool ore = false;
     bool glint = false;
+    bool chg = false;
     vec2 lav = vec2(0.0);
     if (slotOf(kr) >= 0) {
       ivec2 e = ivec2(g - u_e0.x, b - u_e0.y);
@@ -1641,10 +1683,11 @@ void main() {
         }
       }
       bool hot = u_nVolc > 0 && ds > -SKIN_FADE;
-      if (rq > 0.004 || hot) {
+      if (rq > 0.004 || hot || (u_chg && ds > -CHG_SKIN)) {
         vec4 T = terrAt(kr, a, b);
         ice = T.a > 0.5 && T.a < 1.5;
-        ore = T.a > 1.5;
+        ore = T.a > 1.5 && T.a < 2.5;
+        chg = T.a > 2.5 && T.a < 3.5;
         if (ore) glint = (hashU(u_gBase + g, b, 31) >> 24u) < ORE_GLINT;
         if (hot) lav = lavaAt(x, y, ds, T.g, T.b);
         if (rq > 0.004) {
@@ -1678,12 +1721,37 @@ void main() {
           glint = glint && face > 0.4;
           lit *= glint ? 0.9 + 1.4 * face * face : 0.8;
         }
+        else if (chg) {
+          lit *= 0.75;
+          layer = false;
+        }
         else if (layer) lit *= 1.12;
       }
     }
-    v = ev + lit + lav.x + lav.y;
+    // 帶電的礦石自己發的光（render.ts 的 base）
+    float cg = 0.0;
+    bool spark = false;
+    if (chg && ds > -CHG_SKIN) {
+      float z = 1.0 + ds / CHG_SKIN;
+      float tv = u_nbChg.y + x * CHG_VEIN;
+      float fv = floor(tv);
+      float yv = y * CHG_VEIN;
+      float yvf = floor(yv);
+      float vn = vnoiseI(int(u_nbChg.x) + int(fv), tv - fv, int(yvf), yv - yvf, 71);
+      float dv = abs(vn - 0.5);
+      float near = chgNear(x - u_sub.x, y - u_sub.y);
+      float pulse = 0.65 + 0.35 * sin(u_subT * CHG_PULSE + vn * 12.0);
+      float vw = CHG_LINE + 0.25 * mps;
+      cg = ((dv < vw ? CHG_V * (1.0 - dv / vw) : 0.0) + CHG_BASE) * pulse * (1.0 + CHG_NEAR_K * near) * z * z;
+      if (float(hashU(u_gBase + g, b, u_chgK + 7919) >> 22u) < CHG_SPARK * (1.0 + 4.0 * near)) {
+        spark = true;
+        cg = max(cg, 0.95 * z);
+      }
+    }
+    v = ev + lit + lav.x + lav.y + cg;
     if (lav.x > 0.05 && lav.x >= lav.y && lav.x > ev && lav.x > lit) m = M_LAVA;
     else if (lav.y > 0.04 && lav.y > ev && lav.y > lit) m = M_LAVA_LIT;
+    else if (cg > 0.04 && (spark || (cg > ev && cg > lit * 0.6))) m = spark ? M_ZAP : M_CHARGE;
     else m = lit * 2.0 >= ev ? (ice ? M_ICE : ore ? (glint ? M_ORE_GLINT : M_ORE) : layer ? M_ROCK_LAYER : M_ROCK) : age < 0.35 ? M_ECHO_HOT : M_ECHO;
     obj = OBJ_ROCK;
   }
@@ -2080,6 +2148,10 @@ uniform vec3 u_pal[${MAT_COUNT}];
 uniform sampler2D u_env;   // 關卡：每一格的霧（light 算的）
 uniform float u_mps;
 uniform float u_y0;
+uniform float u_emi;       // 過載斷電的電波紋（World.emi；0 = 沒有）
+uniform float u_emiT;      // 世界的時間（電波紋捲動）
+uniform ivec2 u_emiN;      // 取樣點有幾欄、幾列（電波紋照畫面的比例畫）
+uniform int u_emiK;        // 雪花擲到第幾次（floor(t × EMI_HZ)，CPU 先算好：float 的 t 剛好在整數邊上的時候兩邊才會一樣）
 layout(location = 0) out vec4 oCell; // 字的編號（低、高 8 位元）、材質
 layout(location = 1) out vec4 oRgb;
 layout(location = 2) out vec4 oGlow; // 這一格發的光（還沒模糊）
@@ -2093,6 +2165,25 @@ float edgeTone(float v) {
   return v < 0.2 ? e * max(0.0, v) / 0.2 : e;
 }
 int rampIdx(float v) { return min(int(RES), max(0, int(v * (RES / VMAX)))); }
+
+/** 過載斷電的電波紋（render.ts 的 emiLineY、Renderer.emi）：回傳加多少亮度，hit = 線、雪花（換成 M_ZAP） */
+float emiAt(float X, float Y, int i, int jj, float t, int K, float e, float SH, out bool hit) {
+  float h = max(0.006, 0.8 / SH);
+  float a = 0.0;
+  for (int k = 0; k < ${EMI_LINES}; k++) {
+    float fk = float(k);
+    if (k > 0 && e < 0.3 * fk) break;
+    float yk = 0.17 + 0.37 * fk + t * (0.09 + 0.04 * fk);
+    float yl = yk - floor(yk) + (0.012 + 0.025 * fk) * (0.5 + e) * sin(X * (14.0 + 9.0 * fk) + t * (6.0 + 3.0 * fk));
+    float d = abs(Y - yl);
+    if (d < h) a = max(a, (1.0 - d / h) * (0.4 + 0.7 * e));
+  }
+  if (float(hashU(i, jj, K) >> 22u) < 1024.0 * 0.012 * e) a = max(a, 0.35 + 0.4 * e);
+  hit = a > 0.05;
+  float yb = t * 0.23 - floor(t * 0.23);
+  float db = min(abs(Y - yb), 1.0 - abs(Y - yb));
+  return a + (db < 0.06 ? 0.12 * e * (1.0 - db / 0.06) : 0.0);
+}
 
 bool acoustic(int m) { return m == M_RING || m == M_WAKE || m == M_ECHO || m == M_ECHO_HOT || m == M_BLIP || m == M_BEACON || m == M_CLIFF; }
 
@@ -2172,6 +2263,13 @@ void main() {
         }
       }
       v *= vig;
+    }
+    if (u_emi > 0.0) {
+      vec2 SN = vec2(u_emiN);
+      bool zh;
+      float add = emiAt((float(p.x) + 0.5) / SN.x, (float(p.y) + 0.5) / SN.y, p.x, p.y, u_emiT, u_emiK, u_emi, SN.y, zh);
+      if (zh && add > v * 0.8) m = M_ZAP;
+      v += add;
     }
     sv[s] = v;
     sm[s] = m;

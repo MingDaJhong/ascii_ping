@@ -17,12 +17,17 @@
  */
 import { clamp, fbm2, hash1, smoothstep } from '../noise'
 import { DMAX, TMAT, Y0, Y1, type Shape } from '../terrain'
-import { allSegs, ED, EL, ER, EU, type LevelPlan, type Ore, ORE_EDGE, type Seg, STYLE, type Zone, yOn } from './plan'
+import { allSegs, type Charge, CHG_EDGE, ED, EL, ER, EU, type LevelPlan, type Ore, ORE_EDGE, type Seg, STYLE, type Zone, yOn } from './plan'
 
 /** 地形特徵影響多遠（跟 terrain.ts 的 REACH 一樣：距離記到 DMAX 為止） */
 const REACH = DMAX + 2
 /** 岩壁的起伏只在離岩壁多遠以內算 */
 const ROUGH = DMAX + 8
+/**
+ * 帶電的礦石區：雜訊超過多少才是帶電的礦石（0.6 + 雜訊 > CHG_FILL）。0.42 大約七成的岩壁表面是：
+ * 一大片一大片的，中間留一點空隙（整面牆都是的話看起來像一條發光的管子，沒有礦脈的感覺）
+ */
+const CHG_FILL = 0.42
 
 /**
  * 一個方框沿著線段 A → B 掃過去的形狀（凸六邊形，再往外圓 r 公尺）的距離場（外面正、裡面負）。
@@ -148,6 +153,9 @@ export class CaveShape implements Shape {
   /** 這一欄碰得到的礦脈區、在這一欄左右的權重 */
   private nore: Ore[] = []
   private noreW: number[] = []
+  /** 這一欄碰得到的帶電礦石區、在這一欄左右的權重 */
+  private nchg: Charge[] = []
+  private nchgW: number[] = []
   /** 魚群用：每一欄有哪幾段路線、支線（隨便挑一段，魚會在每一層出現） */
   private readonly flat: Seg[]
 
@@ -223,6 +231,13 @@ export class CaveShape implements Shape {
       if (x <= o.x0 - ORE_EDGE || x >= o.x1 + ORE_EDGE) continue
       this.nore.push(o)
       this.noreW.push(smoothstep(o.x0 - ORE_EDGE, o.x0 + ORE_EDGE, x) * smoothstep(o.x1 + ORE_EDGE, o.x1 - ORE_EDGE, x))
+    }
+    this.nchg.length = 0
+    this.nchgW.length = 0
+    for (const c of this.plan.charges ?? []) {
+      if (x <= c.x0 - CHG_EDGE || x >= c.x1 + CHG_EDGE) continue
+      this.nchg.push(c)
+      this.nchgW.push(smoothstep(c.x0 - CHG_EDGE, c.x0 + CHG_EDGE, x) * smoothstep(c.x1 + CHG_EDGE, c.x1 - CHG_EDGE, x))
     }
     return false
   }
@@ -371,6 +386,19 @@ export class CaveShape implements Shape {
         const w = this.noreW[q] * smoothstep(o.y0 - ORE_EDGE, o.y0 + ORE_EDGE, y) * smoothstep(o.y1 + ORE_EDGE, o.y1 - ORE_EDGE, y)
         if (w > 0.2 && w * (0.8 + 0.9 * fbm2(x / 16, y / 11, 2, o.seed + 61)) > 0.5) {
           mat = TMAT.ORE
+          break
+        }
+      }
+    }
+    // 帶電的礦石區：一叢一叢的（雜訊，大約 7 公尺一叢），中間有沒帶電的空隙，邊上慢慢變少。
+    // 只換岩石的種類（形狀不變），所以不會在相鄰兩欄之間跳出看不見的牆
+    if (mat === TMAT.ROCK && F < 10) {
+      for (let q = 0; q < this.nchg.length; q++) {
+        const c = this.nchg[q]
+        if (y <= c.y0 - CHG_EDGE || y >= c.y1 + CHG_EDGE) continue
+        const w = this.nchgW[q] * smoothstep(c.y0 - CHG_EDGE, c.y0 + CHG_EDGE, y) * smoothstep(c.y1 + CHG_EDGE, c.y1 - CHG_EDGE, y)
+        if (w > 0.2 && w * (0.6 + fbm2(x / 7, y / 7, 2, c.seed + 71)) > CHG_FILL) {
+          mat = TMAT.CHARGE
           break
         }
       }

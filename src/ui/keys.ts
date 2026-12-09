@@ -15,6 +15,8 @@
  *   冰封、當機  SPACE（觸控是 PING）加一條抓時機的軌道：游標掃進亮的那一段時鍵帽變成雙線框、反白（現在按！）
  *   破洞  一樣，但軌道上有好幾個焊點（▒），每個都要按到：焊上的變成實心的綠色 █（一直記著，不用同一趟）
  *   螺旋槳  SPACE 加一條轉速表：按著的時候 █ 從左邊長出來，長到亮的那一段（▒）時鍵帽反白（現在放開！）
+ *   過載斷電  開機碼：這一組的五個方向鍵照順序排（按過的變綠、現在要按的粗框），說明寫第幾組；
+ *            進度條中間一條 │ 隔開兩組 [█████│██···]，像開機的進度。按錯整組變紅晃一下、鍵帽暗一下（看清楚再按）
  * 每一列下面一條進度條。修對一下整組變綠、按錯變紅晃一下。顏色跟儀表一樣（灰綠、青綠），不用很跳的顏色。
  * 壞了哪裡：船上壞掉的地方有閃爍的 /!\（marks.ts）。
  * 鍵上的字都是一格寬的（SPACE 不寫「空白鍵」：中文字在等寬字型裡不是剛好兩格寬，框線會對不齊）；
@@ -23,7 +25,7 @@
  * 這是疊在畫面上的 DOM（跟儀表一樣），不是畫進 Field 的東西：它是操作提示，不屬於世界，畫質、密度不用影響它。
  * 每一格都會呼叫 update()：元素、字串先建好重複用（鍵帽的字照框線、鍵先排好），只在值變了的時候才碰 DOM
  */
-import { FAULT, MAX_ACTIVE, SEQ_KEYS } from '../core/fault'
+import { BOOT_N, BOOT_ROUNDS, FAULT, MAX_ACTIVE, SEQ_KEYS } from '../core/fault'
 import { BODY_MID } from '../core/level/plan'
 import { BU0, BU1, BV1, toWorld } from '../core/sub'
 import type { World } from '../core/world'
@@ -33,7 +35,7 @@ import { h, setText } from './stage'
 /** 一列最多幾顆鍵（舵卡死的順序最長 Faults.seq 的長度） */
 const CAPS = 8
 /** 一列一種故障，照這個順序（跟搶修面板一樣：最要緊的在上面） */
-const ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+const ORDER = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
 /** 提示的中心對著指揮塔（局部座標 u，大約在指揮塔頂的中間） */
 const SAIL_C = 1.3
 /** 鍵帽的底離天線頂多高（公尺）：剛好在船的上面，不會蓋住指揮塔 */
@@ -69,6 +71,30 @@ for (let k = 0; k <= BAR_N; k++) {
   BAR_FILL.push('█'.repeat(k))
   BAR_REST.push('·'.repeat(BAR_N - k))
 }
+/** 過載斷電的進度條：一格一個方向鍵，兩組中間一條 │（像開機的進度，看得出第一組按完了） */
+const BOOT_ALL = BOOT_ROUNDS * BOOT_N
+const BOOT_FILL: string[] = []
+const BOOT_REST: string[] = []
+for (let q = 0; q <= BOOT_ALL; q++) {
+  let a = ''
+  let b = ''
+  for (let i = 0; i < BOOT_ALL; i++) {
+    if (i > 0 && i % BOOT_N === 0) {
+      if (i <= q) a += '│'
+      else b += '│'
+    }
+    if (i < q) a += '█'
+    else b += '·'
+  }
+  BOOT_FILL.push(a)
+  BOOT_REST.push(b)
+}
+/** 過載斷電的進度條按對了 q 個的時候：填滿的、還沒的兩段（觸控的手勢提示也用） */
+export function bootBarText(q: number): [string, string] {
+  return [BOOT_FILL[q], BOOT_REST[q]]
+}
+/** 過載斷電：剛按完一組，鍵帽留著整組變綠多久（秒）才換下一組（看得出這一組對了） */
+const BOOT_SHOW = 0.3
 
 interface Cap {
   el: HTMLElement
@@ -87,6 +113,9 @@ export const HOW_KEYS: Record<number, string> = {
   [FAULT.TANGLE]: '纏住：↑ ↓ 交替連按，甩掉纏住的東西',
   [FAULT.JAM]: '舵卡死：照順序按方向鍵（按錯從頭來）',
 }
+/** 過載斷電的說明：寫現在輸入第幾組（重新開機的感覺：一組一組輸入開機碼） */
+const BOOT_HOW: string[] = []
+for (let r = 0; r < BOOT_ROUNDS; r++) BOOT_HOW.push(`過載斷電：照順序按方向鍵輸入開機碼 ${r + 1}／${BOOT_ROUNDS}（按錯這一組重來）`)
 
 interface Row {
   el: HTMLElement
@@ -192,26 +221,38 @@ export class KeyPrompt {
           }
         } else {
           row.track.classList.add('empty')
+          // 過載斷電的時候方向鍵只拿來輸入開機碼：翻覆、纏住、舵卡死的鍵帽暗著等
+          const mute = F.has(FAULT.SHOCK)
           if (k === FAULT.FLIP) {
             // 還在翹起來（flipE ≤ 0.8）的時候按了不算：鍵帽先暗著
-            const ready = F.flipE > 0.8
+            const ready = F.flipE > 0.8 && !mute
             const want = F.wantLR
             this.cap(row.caps[used++], LABEL.left, !ready ? 'idle' : want <= 0 ? 'next' : 'idle')
             this.cap(row.caps[used++], LABEL.right, !ready ? 'idle' : want >= 0 ? 'next' : 'idle')
           } else if (k === FAULT.TANGLE) {
             const want = F.wantUD
-            this.cap(row.caps[used++], LABEL.up, want >= 0 ? 'next' : 'idle')
-            this.cap(row.caps[used++], LABEL.down, want <= 0 ? 'next' : 'idle')
+            this.cap(row.caps[used++], LABEL.up, !mute && want >= 0 ? 'next' : 'idle')
+            this.cap(row.caps[used++], LABEL.down, !mute && want <= 0 ? 'next' : 'idle')
           } else if (k === FAULT.JAM) {
             for (let i = 0; i < F.seqN && used < CAPS; i++) {
-              this.cap(row.caps[used++], LABEL[SEQ_KEYS[F.seq[i]]], i < F.seqK ? 'done' : i === F.seqK ? 'next' : 'idle')
+              this.cap(row.caps[used++], LABEL[SEQ_KEYS[F.seq[i]]], i < F.seqK ? 'done' : i === F.seqK && !mute ? 'next' : 'idle')
+            }
+          } else if (k === FAULT.SHOCK) {
+            // 剛按完一組：整組綠的留一下再換下一組（還沒開始按下一組的時候）
+            const prev = F.bootR > 0 && F.bootK === 0 && t - F.bootT < BOOT_SHOW
+            const r = prev ? F.bootR - 1 : F.bootR
+            const lock = t < F.bootLock
+            for (let i = 0; i < BOOT_N; i++) {
+              const st = prev || i < F.bootK ? 'done' : lock ? 'lock' : i === F.bootK ? 'next' : 'idle'
+              this.cap(row.caps[used++], LABEL[SEQ_KEYS[F.boot[r * BOOT_N + i]]], st)
             }
           }
         }
         for (let i = used; i < CAPS; i++) this.cap(row.caps[i], '', '')
-        setText(row.how, HOW_KEYS[k])
-        // 舵卡死按過的鍵帽變綠，就是進度：不用另外一條
-        this.progress(row, k === FAULT.JAM ? -1 : F.prog[k])
+        setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)] : HOW_KEYS[k])
+        // 舵卡死按過的鍵帽變綠，就是進度：不用另外一條；過載斷電是兩組中間隔開的進度條
+        if (k === FAULT.SHOCK) this.bootBar(row, F.bootR * BOOT_N + F.bootK)
+        else this.progress(row, k === FAULT.JAM ? -1 : F.prog[k])
         row.el.classList.remove('empty')
         n++
       }
@@ -311,6 +352,15 @@ export class KeyPrompt {
     row.prog = q
     setText(row.fill, BAR_FILL[q])
     setText(row.rest, BAR_REST[q])
+  }
+
+  /** 過載斷電的進度條：按對了幾個方向鍵（0～BOOT_ALL），兩組中間一條 │。row.prog 加 1000 跟一般的進度條分開記 */
+  private bootBar(row: Row, q: number): void {
+    row.bar.classList.remove('empty')
+    if (row.prog === 1000 + q) return
+    row.prog = 1000 + q
+    setText(row.fill, BOOT_FILL[q])
+    setText(row.rest, BOOT_REST[q])
   }
 
   /**

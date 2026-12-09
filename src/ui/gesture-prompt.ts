@@ -9,6 +9,12 @@
  *   當機：● 按著，裡面的格子充滿（按住）      破洞：一個點繞著洞 o 轉（畫圈），洞的四周一圈 · 照畫了多少變成 *（焊道）
  *   螺旋槳：轉速表 ·····▒·，按著的時候 █ 從左邊長出來，長到綠色那一段（▒）整張卡片反白（現在放開！）
  *   舵卡死：照順序排的箭頭 ━━▶ ▲ …（滑的方向）：按過的變綠，現在要滑的那一個往那個方向一直滑出去
+ *   過載斷電：3 × 3 的點（像手機的解鎖圖形），這一組的開機圖形：起點閃、畫過的實線 ━ ┃ 和 ●、
+ *             下一筆是往那邊的箭頭 ─▶─ ▲、還沒畫的虛線 ╌ ╎ 和 ○
+ *
+ *     ●━━━●   ·          （畫過兩筆，下一筆往下 ▼，之後往左 ╌╌╌）
+ *             ▼
+ *     ·   ○╌╌╌○
  *
  * 每一列最上面一行短短的說明（HOW：壞了什麼、在哪裡做什麼手勢），只有真的要修的時候才出現：卡片演得出動作，
  * 但看不出「在潛水艇上」「來回」這種規則，第一次遇到的人不知道要在哪裡做。手勢在潛水艇上做（搖桿的範圍裡也可以：
@@ -17,10 +23,10 @@
  * 觸控板一次修一種（touch-repair.ts 的 PAD_ORDER），排在後面的那一種暗著等；修對一下整組變綠、滑錯變紅晃一下（跟鍵帽一樣）。
  * 卡片的每一格動畫都是先排好的字串，每一格只在換格的時候碰 DOM
  */
-import { FAULT, MAX_ACTIVE, NEED_ICE, NEED_PATCH, SEQ_KEYS } from '../core/fault'
+import { BOOT_GRID, BOOT_N, BOOT_ROUNDS, FAULT, type Faults, MAX_ACTIVE, NEED_ICE, NEED_PATCH, SEQ_KEYS } from '../core/fault'
 import { toWorld } from '../core/sub'
 import type { World } from '../core/world'
-import { anchorAbove } from './keys'
+import { anchorAbove, bootBarText } from './keys'
 import { toScreen, type Box } from './marks'
 import { h, setText } from './stage'
 import { type TouchRepair, weldTurns } from './touch-repair'
@@ -28,7 +34,7 @@ import { type TouchRepair, weldTurns } from './touch-repair'
 /** 一列最多幾格（舵卡死的順序最長 Faults.seq 的長度） */
 const CELLS = 8
 /** 一列一種故障，照這個順序（跟鍵盤的提示一樣：最要緊的在上面） */
-const ORDER = [FAULT.BREACH, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+const ORDER = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
 const FB = 0.18
 const BAR_N = 9
 /** 焊道：洞的四周幾個點、離洞多遠（em：跟著字的大小） */
@@ -88,6 +94,62 @@ function gauge(fill: number, band: number): string {
   return s
 }
 
+/**
+ * 過載斷電的開機圖形（3 × 3 的點；一個點橫的隔 4 格、直的隔一行：5 行 × 9 格）。
+ * 每一組、畫到第幾步、起點閃到哪一下變了才重排（一次故障只排幾次，不是每一格）
+ */
+const GW = 4 * (BOOT_GRID - 1) + 1
+const GH = 2 * (BOOT_GRID - 1) + 1
+let patKey = -1
+let patText = ''
+/** 往那個方向的下一筆：橫的三格、直的一格（SEQ_KEYS：0 ← 1 → 2 ↑ 3 ↓） */
+const NEXT_H = ['─◀─', '─▶─']
+const NEXT_V = ['▲', '▼']
+function bootPattern(F: Faults, r: number, k: number, blink: boolean): string {
+  // 快取鍵：第幾次斷電、第幾組、畫到第幾步、起點閃不閃，加上這一組的起點和五個方向（換關卡次數歸零也不會拿到舊的圖）
+  let key = ((F.seen[FAULT.SHOCK] * BOOT_ROUNDS + r) * (BOOT_N + 1) + k) * 2 + (blink ? 1 : 0)
+  key = key * BOOT_GRID * BOOT_GRID + F.bootAt[r]
+  for (let i = 0; i < BOOT_N; i++) key = key * 4 + F.boot[r * BOOT_N + i]
+  if (key === patKey) return patText
+  const g: string[][] = []
+  for (let y = 0; y < GH; y++) g.push([...' '.repeat(GW)])
+  for (let y = 0; y < BOOT_GRID; y++) for (let x = 0; x < BOOT_GRID; x++) g[2 * y][4 * x] = '·'
+  const dx = [-1, 1, 0, 0]
+  const dy = [0, 0, -1, 1]
+  let x = F.bootAt[r] % BOOT_GRID
+  let y = Math.floor(F.bootAt[r] / BOOT_GRID)
+  // 先畫還沒畫的（虛線、空心的點），畫過的、下一筆再蓋上去（同一條邊走兩次的話畫過的優先）
+  const path: number[] = [x, y]
+  for (let i = 0; i < BOOT_N; i++) {
+    const d = F.boot[r * BOOT_N + i]
+    x += dx[d]
+    y += dy[d]
+    path.push(x, y)
+  }
+  const edge = (i: number, done: boolean, next: boolean): void => {
+    const x0 = path[2 * i]
+    const y0 = path[2 * i + 1]
+    const x1 = path[2 * i + 2]
+    const y1 = path[2 * i + 3]
+    const d = F.boot[r * BOOT_N + i]
+    if (y0 === y1) {
+      const c = 4 * Math.min(x0, x1) + 1
+      const s = done ? '━━━' : next ? NEXT_H[d] : '╌╌╌'
+      for (let j = 0; j < 3; j++) g[2 * y0][c + j] = s[j]
+    } else g[Math.min(y0, y1) * 2 + 1][4 * x0] = done ? '┃' : next ? NEXT_V[d - 2] : '╎'
+  }
+  for (let i = k; i < BOOT_N; i++) edge(i, false, false)
+  for (let i = 0; i <= BOOT_N; i++) if (i > k) g[2 * path[2 * i + 1]][4 * path[2 * i]] = '○'
+  if (k < BOOT_N) edge(k, false, true)
+  for (let i = 0; i < k; i++) edge(i, true, false)
+  for (let i = 0; i <= k; i++) g[2 * path[2 * i + 1]][4 * path[2 * i]] = '●'
+  // 還沒開始畫：起點閃（從這裡開始）
+  if (k === 0 && blink) g[2 * path[1]][4 * path[0]] = '○'
+  patKey = key
+  patText = g.map((row) => row.join('')).join('\n')
+  return patText
+}
+
 /** 舵卡死：要滑的方向（圓角框，裡面 3 格） */
 const FLICK: Record<string, string> = {}
 for (const [k, s] of [['left', '◀━━'], ['right', '━━▶'], ['up', ' ▲ '], ['down', ' ▼ ']]) FLICK[k] = `╭───╮\n│${s}│\n╰───╯`
@@ -114,6 +176,11 @@ export const HOW_TOUCH: Record<number, string> = {
   [FAULT.TANGLE]: '纏住：在潛水艇上快速來回滑動，扯掉網子',
   [FAULT.JAM]: '舵卡死：照箭頭的方向一個一個快速滑',
 }
+/** 過載斷電的說明：寫現在畫第幾組 */
+const BOOT_HOW: string[] = []
+for (let r = 0; r < BOOT_ROUNDS; r++) BOOT_HOW.push(`過載斷電：手指不放、照圖一筆畫出開機圖形 ${r + 1}／${BOOT_ROUNDS}（畫錯、放開這一組重來）`)
+/** 剛畫完一組：整組畫好的圖留多久（秒）才換下一組 */
+const BOOT_SHOW = 0.3
 
 interface Row {
   el: HTMLElement
@@ -197,12 +264,18 @@ export class GesturePrompt {
             const key = SEQ_KEYS[F.seq[i]]
             this.cell(row.cells[used++], FLICK[key], i < F.seqK ? 'done' : i === F.seqK && live ? `next f-${key}` : 'idle')
           }
+        } else if (k === FAULT.SHOCK) {
+          // 剛畫完一組：整組畫好的圖留一下再換下一組
+          const prev = F.bootR > 0 && F.bootK === 0 && t - F.bootT < BOOT_SHOW
+          const pat = bootPattern(F, prev ? F.bootR - 1 : F.bootR, prev ? BOOT_N : F.bootK, Math.floor(t / 0.3) % 2 === 1)
+          this.cell(row.cells[used++], pat, !live ? 'wait' : t < F.bootLock ? 'lock' : 'live')
         } else this.cell(row.cells[used++], this.icon(w, k, R), !live ? 'wait' : k === FAULT.PROP && F.spinIn(t) ? 'hot' : 'live')
         for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
-        setText(row.how, HOW_TOUCH[k])
+        setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)] : HOW_TOUCH[k])
         // 排在後面等的那一種：說明也暗著
         row.el.classList.toggle('wait', !live && k !== FAULT.FLIP)
-        this.progress(row, k === FAULT.JAM ? -1 : this.progOf(w, k, R))
+        if (k === FAULT.SHOCK) this.bootBar(row, F.bootR * BOOT_N + F.bootK)
+        else this.progress(row, k === FAULT.JAM ? -1 : this.progOf(w, k, R))
         row.el.classList.remove('empty')
         n++
       }
@@ -284,6 +357,16 @@ export class GesturePrompt {
     row.prog = q
     setText(row.fill, BAR_FILL[q])
     setText(row.rest, BAR_REST[q])
+  }
+
+  /** 過載斷電的進度條（兩組中間一條 │；跟鍵盤的一樣） */
+  private bootBar(row: Row, q: number): void {
+    row.bar.classList.remove('empty')
+    if (row.prog === 1000 + q) return
+    row.prog = 1000 + q
+    const [a, b] = bootBarText(q)
+    setText(row.fill, a)
+    setText(row.rest, b)
   }
 
   /** 破洞的四周一圈焊道：畫了多少圈就亮多少（從正上面開始，往畫的方向亮過去） */

@@ -1,16 +1,21 @@
 /**
  * 故障與緊急搶修（core/fault.ts、World）：每一種都修得好、修法要真的照規則按、惡化、公平（同時最多兩種、修好隔一陣子才會再來）、
  * 翻覆（船頭或船尾翹起來，碰撞照平的，狹窄的地方翹不起來）、冰封、撞擊的嚴重程度分佈、漂流網、海流扳舵、
- * 撞岩壁的損傷（不會消退、滿了破洞）、進水往下沉、斷電沉到底以後一樣修得好。
+ * 撞岩壁的損傷（不會消退、滿了破洞）、進水往下沉、斷電沉到底以後一樣修得好、
+ * 帶電的礦石充電壓（滿了過載斷電、輸入開機碼、開機以後聲納重新啟動）。
  */
 import { describe, expect, it } from 'vitest'
 import {
-  breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_PATCH, NEED_TANGLE, POWER_T, QTE_T,
+  BOOT_GRID, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_PATCH, NEED_TANGLE, POWER_T, QTE_T,
   NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, TANGLE_WORSEN, WELD_EARLY, WELD_LATE, WELD_PTS, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
+import { RouteBot } from '../src/core/level/level'
 import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/level/plan'
 import { flippedFull, HITBOX, toWorld } from '../src/core/sub'
-import { DENT_V, HULL_COLD, PATCH_LEFT, POWER_BACK, World } from '../src/core/world'
+import { TMAT } from '../src/core/terrain'
+import {
+  DENT_V, HULL_COLD, PATCH_LEFT, POWER_BACK, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_NOPING, World,
+} from '../src/core/world'
 
 const step = (F: Faults, t0: number, s: number, throttle = 0): number => {
   let t = t0
@@ -90,6 +95,56 @@ describe('故障：修法', () => {
     for (let i = 0; i < F.seqN && F.has(FAULT.JAM); ) F.press(SEQ_KEYS[F.seq[i++]], 20)
     expect(F.has(FAULT.JAM)).toBe(false)
     expect(F.jamY).toBe(0)
+  })
+
+  it('過載斷電：兩組開機碼，每組是 3 × 3 的點上一筆畫五步（不出格子、不走回頭）；按錯這一組重來、一下子不能按；兩組都對才開機', () => {
+    const dx = [-1, 1, 0, 0]
+    const dy = [0, 0, -1, 1]
+    for (let seed = 1; seed <= 30; seed++) {
+      const F = new Faults(seed)
+      F.start(FAULT.SHOCK, 2, 0)
+      for (let r = 0; r < BOOT_ROUNDS; r++) {
+        let x = F.bootAt[r] % BOOT_GRID
+        let y = Math.floor(F.bootAt[r] / BOOT_GRID)
+        let last = -1
+        for (let i = 0; i < BOOT_N; i++) {
+          const d = F.boot[r * BOOT_N + i]
+          expect(d ^ 1).not.toBe(last)
+          x += dx[d]
+          y += dy[d]
+          expect(x >= 0 && y >= 0 && x < BOOT_GRID && y < BOOT_GRID).toBe(true)
+          last = d
+        }
+      }
+    }
+    const F = new Faults(3)
+    F.start(FAULT.SHOCK, 2, 0)
+    const right = (): FaultKey => SEQ_KEYS[F.bootNext]
+    const wrong = (): FaultKey => SEQ_KEYS.find((k) => k !== right())!
+    // 按對兩個再按錯：這一組從頭來，BOOT_LOCK 秒內按什麼都不算；空白鍵不是開機碼
+    let t = 0.1
+    F.press(right(), t)
+    F.press(right(), (t += 0.1))
+    expect(F.bootK).toBe(2)
+    F.press(wrong(), (t += 0.1))
+    expect([F.bootR, F.bootK]).toEqual([0, 0])
+    F.press(right(), t + BOOT_LOCK * 0.5)
+    expect(F.bootK).toBe(0)
+    t += BOOT_LOCK + 0.05
+    expect(F.press('space', t)).toBe(false)
+    // 第一組按完換第二組；第二組按錯只重來第二組
+    for (let i = 0; i < BOOT_N; i++) F.press(right(), (t += 0.1))
+    expect([F.bootR, F.bootK]).toEqual([1, 0])
+    F.press(right(), (t += 0.1))
+    F.press(wrong(), (t += 0.1))
+    expect([F.bootR, F.bootK]).toEqual([1, 0])
+    t += BOOT_LOCK + 0.05
+    for (let i = 0; i < BOOT_N - 1; i++) F.press(right(), (t += 0.1))
+    expect(F.has(FAULT.SHOCK)).toBe(true)
+    expect(F.prog[FAULT.SHOCK]).toBeCloseTo((BOOT_ROUNDS * BOOT_N - 1) / (BOOT_ROUNDS * BOOT_N), 6)
+    F.press(right(), (t += 0.1))
+    expect(F.has(FAULT.SHOCK)).toBe(false)
+    expect(F.bootNext).toBe(-1)
   })
 
   it('冰封：空白鍵抓時機（游標在亮的那一格才算，按錯冰結回去一點、一下子不能按）', () => {
@@ -321,7 +376,8 @@ describe('故障：修法', () => {
 function sea(o: Partial<Zone>, snags: Snag[] = []): World {
   const p = planLevel(1)
   const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: 1, ...o }
-  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags }
+  // 帶電的礦石區也拿掉：測試換掉了地形的形狀，岩石的種類還是照第 1 關（剛好在帶電礦石區裡的話一碰到牆就跳電）
+  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags, charges: [] }
   const w = new World(1, 0, plan)
   w.terrain.sdf = () => 100
   w.autoPing = false
@@ -648,5 +704,132 @@ describe('撞岩壁的損傷、破洞、進水', () => {
     while (w.faults.has(FAULT.JAM)) w.press(SEQ_KEYS[w.faults.seq[w.faults.seqK]])
     run(w, 0.2)
     expect(w.faults.has(FAULT.BREACH)).toBe(true)
+  })
+})
+
+describe('帶電的礦石、電壓、過載斷電（在世界裡）', () => {
+  /** 船頭前面一道帶電的牆（x = 20）：往右開就撞上去 */
+  const charged = (): World => {
+    const w = sea({})
+    w.terrain.sdf = (x: number) => 20 - x
+    w.terrain.normal = (_x: number, _y: number, o: { x: number; y: number }) => {
+      o.x = -1
+      o.y = 0
+    }
+    w.terrain.matAt = () => TMAT.CHARGE
+    w.faults.rearm.fill(0)
+    return w
+  }
+  /** 往牆開，碰到的那一下（zapT 變了）馬上倒退 1.5 秒離開 */
+  const bump = (w: World): void => {
+    const z0 = w.zapT
+    const end = w.t + 8
+    let back = 0
+    while (w.t < end && back < 1.5) {
+      const hit = w.zapT !== z0
+      w.input.x = hit ? -1 : 1
+      if (hit) back += 1 / 30
+      w.step(1 / 30)
+    }
+    expect(w.zapT).not.toBe(z0)
+    w.input.x = 0
+  }
+
+  it('碰到帶電的礦石：一下跳一半；離開 VOLT_HOLD 秒以後才慢慢放掉（每秒 VOLT_DECAY）；VOLT_NOPING 以上發不出 ping', () => {
+    const w = charged()
+    expect(w.ping()).toBe(true)
+    bump(w)
+    expect(w.volt).toBeGreaterThanOrEqual(VOLT_HIT)
+    expect(w.volt).toBeLessThan(VOLT_HIT + 0.1)
+    expect(w.faults.has(FAULT.SHOCK)).toBe(false)
+    expect(w.jammed).toBe(true)
+    expect(w.ping()).toBe(false)
+    expect(w.pose().sonar).toBe(0)
+    // 離開以後先停著不動，VOLT_HOLD 秒才開始放
+    const v1 = w.volt
+    while (w.volt === v1 && w.t - w.zapT < 10) w.step(1 / 30)
+    expect(w.t - w.zapT).toBeGreaterThan(VOLT_HOLD - 0.05)
+    expect(w.t - w.zapT).toBeLessThan(VOLT_HOLD + 0.5)
+    const v2 = w.volt
+    run(w, 4)
+    expect(v2 - w.volt).toBeCloseTo(VOLT_DECAY * 4, 2)
+    // 放到 VOLT_NOPING 以下才發得出 ping
+    while (w.volt >= VOLT_NOPING) {
+      expect(w.ping()).toBe(false)
+      run(w, 0.5)
+    }
+    expect(w.ping()).toBe(true)
+    expect(w.pose().sonar).toBe(1)
+  })
+
+  it('一直貼著磨也會充滿；滿了過載斷電：推進、燈、聲納全沒，畫面的電波紋、船殼的電弧；方向鍵只拿來輸入開機碼', () => {
+    const w = charged()
+    run(w, 12, () => {
+      w.input.x = 1
+    })
+    expect(w.faults.has(FAULT.SHOCK)).toBe(true)
+    expect(w.shocks).toBe(1)
+    expect(w.volt).toBe(1)
+    expect(w.thrustK).toBe(0)
+    expect(w.pose().power).toBe(false)
+    expect(w.ping()).toBe(false)
+    expect(w.emi).toBeGreaterThan(0)
+    expect(w.zap).toBeGreaterThan(0)
+    // 方向鍵：按對的往下一個（不是拿去修別的、也不會動）
+    const F = w.faults
+    expect(w.press(SEQ_KEYS[F.bootNext])).toBe(true)
+    expect(F.bootK).toBe(1)
+  })
+
+  it('開機以後：電壓歸零，VOLT_GRACE 秒內碰到不充；聲納 SONAR_REBOOT 秒才重新啟動（這段時間船殼帶電、聲納罩暗）', () => {
+    const w = charged()
+    w.debugFault('shock', 2)
+    const F = w.faults
+    expect(w.volt).toBe(1)
+    while (F.has(FAULT.SHOCK)) {
+      w.press(SEQ_KEYS[F.bootNext])
+      run(w, 0.15)
+    }
+    expect(w.volt).toBe(0)
+    expect(w.emi).toBeGreaterThan(0) // 開機的那一下閃一次
+    expect(w.sonarWait).toBeGreaterThan(SONAR_REBOOT - 0.3)
+    expect(w.ping()).toBe(false)
+    expect(w.zap).toBeGreaterThan(0)
+    expect(w.pose().sonar).toBeLessThan(0.1)
+    // 一開機就頂著帶電的牆：VOLT_GRACE 秒內不充，之後照樣充
+    const z0 = w.zapT
+    run(w, VOLT_GRACE - 0.5, () => {
+      w.input.x = 1
+    })
+    // 真的頂到牆了（船頭離原點大約 17.5 公尺，牆在 20）
+    expect(w.sub.x).toBeGreaterThan(1.5)
+    expect(w.zapT).toBe(z0)
+    expect(w.volt).toBe(0)
+    // 倒退離開，等聲納重新啟動：慢慢亮回來，好了以後才發得出去、船殼不再帶電
+    run(w, 1.5, () => {
+      w.input.x = -1
+    })
+    w.input.x = 0
+    const mid = w.pose().sonar!
+    expect(mid).toBeGreaterThan(0)
+    expect(mid).toBeLessThan(1)
+    expect(w.ping()).toBe(false)
+    while (w.sonarWait > 0) run(w, 0.25)
+    expect(w.ping()).toBe(true)
+    expect(w.zap).toBe(0)
+    expect(w.pose().sonar).toBe(1)
+    // 過了 VOLT_GRACE 再碰：照樣充
+    bump(w)
+    expect(w.volt).toBeGreaterThanOrEqual(VOLT_HIT)
+  })
+
+  it('自動駕駛（RouteBot）也會輸入開機碼', () => {
+    const w = new World(1, 0, { ...planLevel(1), charges: [] })
+    w.autoPing = false
+    const bot = new RouteBot(w.level!)
+    w.debugFault('shock', 2)
+    expect(w.faults.has(FAULT.SHOCK)).toBe(true)
+    run(w, 3, () => bot.drive(w))
+    expect(w.faults.has(FAULT.SHOCK)).toBe(false)
   })
 })

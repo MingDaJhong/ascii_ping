@@ -6,7 +6,7 @@
  *   LEVEL=7 關卡（種子 7）：照路線開的自動駕駛（RouteBot）開到第幾秒；AT=400 直接放到路線上 400 公尺的地方；HOLD=1 停在原地
  *   FACE=-1 船頭朝左（配 HOLD=1：停在原地看朝左的樣子）
  *   YAW=60 把潛水艇轉到某個偏航角（度：0 朝右、90 船頭正對鏡頭、180 朝左、-90 船尾正對鏡頭），看轉身轉到一半的樣子
- *   FAULT=flip,tangle,ice=0.6 最後讓它故障（關卡；翻覆直接翹到底）、SEV=3 嚴重程度、FLIPE=0.5 翹到一半
+ *   FAULT=flip,tangle,ice=0.6 最後讓它故障（關卡；翻覆直接翹到底；shock 過載斷電、volt=0.9 電壓先設好）、SEV=3 嚴重程度、FLIPE=0.5 翹到一半
  *   NOORE=1 拿掉關卡的礦脈區（同一個畫面跟有礦石的比回波）
  *   LITE=1 簡化的地形（手機用）
  */
@@ -56,7 +56,7 @@ const s2 = performance.now()
 
 if (process.env.SHOW === 'mat' || process.env.SHOW === 'obj') {
   const names = Object.keys(MAT)
-  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObdjo$c'
+  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObdjo$cqZ'
   const lines: string[] = []
   for (let j = 0; j < H; j++) {
     let line = ''

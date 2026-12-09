@@ -8,6 +8,12 @@ import { CaveShape } from './cave'
 import { hazardAt, newHaz, shakeAt, surgeNow, zoneW, type SurgeNow } from './env'
 import { BODY_MID, GOAL_R, LEVEL_1, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
 
+/** 過載斷電開機以後聲納重新啟動的倒數（「聲納重新啟動 12」）：每一秒的字串第一次用到才做，之後重複用 */
+const SONAR_WAIT: string[] = []
+function sonarWait(k: number): string {
+  return (SONAR_WAIT[k] ??= `聲納重新啟動 ${k}`)
+}
+
 export class Level {
   readonly shape: CaveShape
   /** 路線全長、每個點以前走了多遠 */
@@ -121,6 +127,7 @@ export class Level {
     if (w.off) return '過熱停機'
     const F = w.faults
     if (w.blackout) return F.has(FAULT.BREACH) ? '進水斷電' : '抽水中'
+    if (F.has(FAULT.SHOCK)) return '過載斷電'
     // 故障：有按鍵提示（手勢）的時候這一行藏起來，船上的圖標已經標出來了
     if (F.has(FAULT.BREACH)) return '船殼破洞'
     if (F.has(FAULT.FREEZE)) return '冰封'
@@ -130,6 +137,8 @@ export class Level {
     if (F.has(FAULT.TANGLE)) return '螺旋槳纏住'
     if (F.has(FAULT.POWER)) return '系統當機'
     if (w.heat > 0.55) return '船殼過熱'
+    if (w.overVolt) return '電壓干擾聲納'
+    if (w.sonarWait > 0) return sonarWait(Math.ceil(w.sonarWait))
     if (w.stall > 0) return '引擎熄火'
     for (const z of this.plan.zones) {
       if (z.surge <= 0 || zoneW(z, x, yc) <= 0) continue
@@ -249,6 +258,16 @@ export class RouteBot {
     if (F.spaceFor === FAULT.PROP) {
       if (!F.spinning) w.press('space')
       else if (F.spinIn(t)) w.release('space')
+    }
+    // 過載斷電：照順序輸入開機碼（跟玩家一樣每 0.14 秒按一個；斷電了，方向鍵只拿來輸入開機碼，船不會動）
+    if (F.has(FAULT.SHOCK)) {
+      this.repairing += dt
+      if (t - this.pressAt >= 0.14) {
+        this.pressAt = t
+        w.press(SEQ_KEYS[F.bootNext])
+      }
+      w.input.x = w.input.y = 0
+      return true
     }
     const flip = F.has(FAULT.FLIP) && F.flipE > 0.8
     if (!flip && !F.has(FAULT.TANGLE) && !F.has(FAULT.JAM)) return false

@@ -26,7 +26,7 @@ import type { LevelPlan } from './level/plan'
 import { Blips, Bubbles, fishNear, type Fish } from './ocean'
 import { cast, ECHO_KEEP, ECHO_PINGS, LIFE, Ping, RANGE, ringAmp, SPEED, updateEcho } from './sonar'
 import { DECK_H, DOME_U, HITBOX, hullHalf, SAIL_TOP, SAIL_U0, SAIL_U1, toWorld, type SubPose } from './sub'
-import { Terrain } from './terrain'
+import { Terrain, TMAT } from './terrain'
 
 export interface Sub {
   x: number
@@ -252,6 +252,28 @@ const FLOOD_LIFT = 0.5
 const FLOOD_THRUST = 0.4
 export const DRAIN = 0.12
 export const POWER_BACK = 0.6
+/**
+ * 帶電的礦石（關卡的帶電礦石區，terrain.ts 的 TMAT.CHARGE）：船殼的電壓 volt（0～1）。
+ * 碰到的那一下跳 VOLT_HIT（一半：撞兩下就滿），一直貼著的話每秒再充 VOLT_RATE（沿著岩壁磨過去也會滿）；
+ * 同一下彈開又碰到（ZAP_GAP 秒內）不算新的一下。離開 VOLT_HOLD 秒以後才慢慢放掉（每秒 VOLT_DECAY：一半要十七秒左右）。
+ * 滿了過載斷電（fault.ts 的 SHOCK）；開機以後電壓歸零，VOLT_GRACE 秒內碰到不充（斷電的時候漂到礦石上，開機要有時間離開）
+ */
+export const VOLT_HIT = 0.5
+export const VOLT_RATE = 0.35
+export const ZAP_GAP = 0.6
+export const VOLT_HOLD = 3
+export const VOLT_DECAY = 0.03
+export const VOLT_GRACE = 3
+/** 電壓到這麼高，船殼的電干擾聲納：發不出 ping（自動的也不會發），放電放到這以下才恢復（使用者指定 30%） */
+export const VOLT_NOPING = 0.3
+/** 過載斷電修好（開機）以後，聲納還要重新啟動這麼多秒才發得出 ping（使用者指定 15 秒：開機碼按完不能就沒事了） */
+export const SONAR_REBOOT = 15
+/** 碰到那一下船殼閃多久（秒，電弧）；過載的那一下畫面的電波紋多久退到斷電時的強度 */
+const ZAP_FLASH = 0.45
+const EMI_BURST = 1.6
+/** 斷電的時候畫面一直留著一點電波紋（EMI_IDLE），每 EMI_EVERY 秒有六成的機會湧一次 */
+const EMI_IDLE = 0.25
+const EMI_EVERY = 1.7
 
 /** 螺旋槳氣泡的亂數（k：第幾個泡泡，m：第幾個數）。放在外面：在迴圈裡建小函式的話每個泡泡都要配置一次記憶體 */
 const propRnd = (k: number, m: number): number => ((Math.sin(k * 12.9898 + m * 78.233) * 43758.5453) % 1 + 1) % 1
@@ -349,6 +371,22 @@ export class World {
   private snagT = -Infinity
   /** 上一次纏住的是哪一團漂流網（plan.snags 的第幾個）：離開它以前不會再被它纏上（-1 = 沒有） */
   private snagLast = -1
+  /**
+   * 船殼的電壓（0～1，帶電的礦石充的；滿了過載斷電）、上一次碰到帶電礦石跳電壓的那一下是什麼時候（儀表閃一下、船殼的電弧）、
+   * 過載跳電是什麼時候（畫面的電波紋）、跳電過幾次
+   */
+  volt = 0
+  zapT = -Infinity
+  shockT = -Infinity
+  shocks = 0
+  /** 這一步碰到帶電的礦石了嗎（collide 寫，faultsStep 用完歸零）、上一步有沒有碰到、最後一次碰到是什麼時候、開機以後還有幾秒碰到不充 */
+  private chgTouch = false
+  private chgWas = false
+  private chgT = -Infinity
+  private voltGrace = 0
+  /** 過載斷電開機以後，聲納到這個時候才重新啟動好（SONAR_REBOOT） */
+  private sonarT = -Infinity
+  private wasShock = false
   private readonly hazBubble: Float64Array
   private readonly degasBubble: Float64Array
   private boilAcc = 0
@@ -373,7 +411,7 @@ export class World {
   private readonly contactProp = new Uint8Array(HITBOX.length)
   private readonly poseOut: SubPose = {
     x: 0, y: 0, pitch: 0, k: 1, kz: 0, prop: 0, propSpeed: 0, t: 0, light: true, power: true, pingAge: Infinity, flip: 0, ice: 0, snag: 0,
-    hole: 0, holeU: 0, holeV: 0,
+    hole: 0, holeU: 0, holeV: 0, zap: 0,
   }
   private readonly hitOut: SubPose = { ...this.poseOut }
   private readonly fitOut: SubPose = { ...this.poseOut }
@@ -693,13 +731,15 @@ export class World {
     p.propSpeed = s.propSpeed
     p.t = t
     p.light = this.lampOn
-    p.power = !this.off && !this.blackout && !this.faults.has(FAULT.POWER)
+    p.power = !this.powerless && !this.faults.has(FAULT.POWER)
     p.pingAge = t - this.lastPing
     p.ice = this.hullIce
     p.snag = this.faults.sev[FAULT.TANGLE] / 3
     p.hole = HOLE_R[this.faults.sev[FAULT.BREACH]]
     p.holeU = this.faults.holeU
     p.holeV = this.faults.holeV
+    p.zap = this.zap
+    p.sonar = this.sonarReady
     return p
   }
 
@@ -735,6 +775,11 @@ export class World {
     this.blackout = false
     this.wasBreached = false
     this.leakAcc = 0
+    this.volt = 0
+    this.zapT = this.shockT = this.chgT = -Infinity
+    this.chgTouch = this.chgWas = this.wasShock = false
+    this.voltGrace = 0
+    this.sonarT = -Infinity
     this.camera.place(this.sub, this.viewW, this.viewH)
     this.terrain.prefetch(x - 180, x + 200, Infinity)
   }
@@ -774,22 +819,30 @@ export class World {
         this.dent = Math.min(0.99, Number(v ?? 0.8) || 0.8)
         continue
       }
+      if (n === 'volt') {
+        this.volt = Math.min(0.99, Number(v ?? 0.6) || 0.6)
+        continue
+      }
       if (n === 'flood') {
         this.flood = Math.min(1, Number(v ?? 0.5) || 0.5)
         continue
       }
-      const k = ['flip', 'tangle', 'freeze', 'jam', 'power', 'breach', 'prop'].indexOf(n)
+      const k = ['flip', 'tangle', 'freeze', 'jam', 'power', 'breach', 'prop', 'shock'].indexOf(n)
       if (k < 0) continue
       this.faults.start(k, sev, this.t)
       if (k === FAULT.FLIP) this.faults.flipE = 1
       if (k === FAULT.FREEZE) this.hullIce = 1
       if (k === FAULT.BREACH) this.dent = 1
+      if (k === FAULT.SHOCK && this.faults.has(FAULT.SHOCK)) {
+        this.volt = 1
+        this.shockT = this.t
+      }
     }
   }
 
   /** 發一個 ping（太密的話不發、系統當機、進水斷電的時候發不出去，回傳 false） */
   ping(): boolean {
-    if (this.t - this.lastPing < 0.45 || this.faults.has(FAULT.POWER) || this.blackout) return false
+    if (this.t - this.lastPing < 0.45 || this.faults.has(FAULT.POWER) || this.powerless || this.jammed) return false
     toWorld(this.pose(), DOME_U, 0, this.tmp)
     const p = new Ping(++this.pingCount, this.tmp.x, this.tmp.y, this.t)
     cast(p, this.terrain)
@@ -801,7 +854,7 @@ export class World {
 
   /** 探照燈的燈頭現在亮不亮：引擎熄火的時候電壓不穩，一閃一閃（船頭轉向鏡頭的時候燈面整個亮在眼前） */
   get lampOn(): boolean {
-    if (!this.sub.light || this.off || this.blackout || this.faults.has(FAULT.POWER)) return false
+    if (!this.sub.light || this.powerless || this.faults.has(FAULT.POWER)) return false
     return this.stall <= 0 || hash1(Math.floor(this.t * 11), 977) > 0.45
   }
 
@@ -814,7 +867,7 @@ export class World {
    * 推力剩幾成（結冰、熄火、故障、進水；過熱停機、進水斷電是 0）。系統當機的時候推進器時有時無（一陣一陣：雜湊決定每 0.3 秒有沒有電）
    */
   get thrustK(): number {
-    if (this.off || this.blackout) return 0
+    if (this.powerless) return 0
     const pw = this.faults.has(FAULT.POWER) && hash1(Math.floor(this.t / 0.3), 4421) < 0.55 ? 0.2 : 1
     return (1 - ICE_LOSS * this.icing) * (1 - HULL_LOSS * this.hullIce) * (this.stall > 0 ? STALL_K : 1) * this.faults.thrustK * pw *
       (1 - FLOOD_THRUST * this.flood)
@@ -823,6 +876,73 @@ export class World {
   /** 升降剩幾成（船殼的冰、熄火、進水） */
   get liftK(): number {
     return (1 - HULL_LOSS * this.hullIce) * (this.stall > 0 ? 0.6 : 1) * (1 - FLOOD_LIFT * this.flood)
+  }
+
+  /** 船殼的電壓太高（VOLT_NOPING 以上）干擾聲納、過載斷電開機以後聲納還在重新啟動（SONAR_REBOOT）：發不出 ping */
+  get jammed(): boolean {
+    return this.volt >= VOLT_NOPING || this.t < this.sonarT
+  }
+
+  /**
+   * 聲納能不能發（SubPose.sonar，船頭的聲納罩照這個暗）：1 可以；0 沒電、當機、電壓干擾；
+   * 過載斷電開機以後重新啟動的時候從 0 慢慢升到 1
+   */
+  get sonarReady(): number {
+    if (this.powerless || this.faults.has(FAULT.POWER) || this.overVolt) return 0
+    const s = this.sonarWait
+    return s > 0 ? 1 - s / SONAR_REBOOT : 1
+  }
+
+  /** 電壓高到干擾聲納（VOLT_NOPING 以上） */
+  get overVolt(): boolean {
+    return this.volt >= VOLT_NOPING
+  }
+
+  /** 過載斷電開機以後，聲納還要幾秒才重新啟動好（0 = 好了） */
+  get sonarWait(): number {
+    return Math.max(0, this.sonarT - this.t)
+  }
+
+  /** 整艘沒電（過熱停機、進水斷電、過載斷電）：推進、升降、燈、聲納全沒了，只能被水帶著走 */
+  get powerless(): boolean {
+    return this.off || this.blackout || this.faults.has(FAULT.SHOCK)
+  }
+
+  /**
+   * 船殼上的電弧多強（0～1，SubPose.zap；sub.ts 的 overlay 畫）：碰到帶電礦石的那一下整艘閃一下；
+   * 過載斷電的時候一直在船殼上亂竄（一陣強一陣弱）；電壓很高還沒滿的時候偶爾劈啪一下（快過載了）；
+   * 開機以後聲納重新啟動的那 SONAR_REBOOT 秒一直帶著電（越接近好了越弱）
+   */
+  get zap(): number {
+    if (!this.level) return 0
+    const t = this.t
+    let z = Math.max(0, 1 - (t - this.zapT) / ZAP_FLASH)
+    if (this.faults.has(FAULT.SHOCK)) {
+      z = Math.max(z, hash1(Math.floor(t / 0.11), 4507) < 0.55 ? 0.55 : 0.25, 1 - (t - this.shockT) / 1.2)
+    } else if (this.volt > 0.6 && hash1(Math.floor(t / 0.09), 4517) < (this.volt - 0.6) * 0.6) z = Math.max(z, 0.35)
+    // 開機以後聲納還在重新啟動：船殼一直帶著電（一陣強一陣弱，越接近好了越弱），一看就知道還沒恢復
+    const s = this.sonarWait
+    if (s > 0) {
+      const k = s / SONAR_REBOOT
+      z = Math.max(z, hash1(Math.floor(t / 0.13), 4529) < 0.5 ? 0.22 + 0.3 * k : 0.12 + 0.15 * k)
+    }
+    return Math.min(1, z)
+  }
+
+  /**
+   * 畫面上的電波紋多強（0～1；render.ts 的 emi、glsl.ts 的 emiAt 畫）：過載跳電的那一下最強，EMI_BURST 秒退到 EMI_IDLE，
+   * 斷電的時候一直留著一點、一陣一陣地湧；按對一組開機碼閃一下（電容充上來），開機的那一下最後再閃一次
+   */
+  get emi(): number {
+    if (!this.level) return 0
+    const t = this.t
+    const F = this.faults
+    const boot = Math.max(0, 1 - (t - F.bootT) / 0.5)
+    if (!F.has(FAULT.SHOCK)) return 0.8 * boot
+    let e = EMI_IDLE + (1 - EMI_IDLE) * Math.max(0, 1 - (t - this.shockT) / EMI_BURST)
+    const k = Math.floor(t / EMI_EVERY)
+    if (hash1(k, 4523) < 0.6) e = Math.max(e, 0.65 * Math.max(0, 1 - (t - k * EMI_EVERY) / 0.5))
+    return Math.max(e, 0.75 * boot)
   }
 
   /** 是不是自動駕駛中 */
@@ -859,7 +979,7 @@ export class World {
       brakeY = 0
     }
     // 過熱停機、進水斷電：推進器、壓艙水都沒電（也不會反推煞車），只能被水帶著走
-    if (this.off || this.blackout || F.has(FAULT.FREEZE)) {
+    if (this.powerless || F.has(FAULT.FREEZE)) {
       throttle = 0
       lift = 0
       brakeX = brakeY = 0
@@ -899,7 +1019,7 @@ export class World {
     const ps = F.sev[FAULT.PROP]
     const stutter = ps > 0 ? (hash1(Math.floor(t / 0.12), 4483) < 0.25 + 0.15 * ps ? 0.15 : 0.6) : 1
     if (ps > 0 && Math.abs(s.throttle) > 0.3) this.jolt = Math.max(this.jolt, 0.12 * ps * Math.abs(s.throttle))
-    const spin = this.off || this.blackout || F.has(FAULT.FREEZE) ? 0
+    const spin = this.powerless || F.has(FAULT.FREEZE) ? 0
       : (1.2 + 11 * s.throttle * s.face) * (1 - 0.7 * this.icing) * (this.stall > 0 ? 0.35 : 1) * (1 - 0.25 * F.sev[FAULT.TANGLE]) * stutter
     s.propSpeed += (spin - s.propSpeed) * Math.min(1, dt * 3)
     s.prop += s.propSpeed * dt
@@ -1186,6 +1306,45 @@ export class World {
     // 補好了：量表剩一點（補丁沒有原本的船殼硬）
     if (this.wasBreached && bs === 0) this.dent = PATCH_LEFT
     this.wasBreached = bs > 0
+    this.voltStep(dt)
+  }
+
+  /**
+   * 帶電的礦石（見 VOLT_HIT）：碰到的那一下電壓跳一半，一直貼著繼續充，離開一陣子慢慢放掉；滿了過載斷電。
+   * 同時已經有兩種故障的話停在滿的（不會放掉），一有空檔就跳電（跟破洞一樣）。斷電的時候電壓停在滿的；開機以後歸零
+   */
+  private voltStep(dt: number): void {
+    const F = this.faults
+    const t = this.t
+    const touch = this.chgTouch
+    this.chgTouch = false
+    if (this.wasShock && !F.has(FAULT.SHOCK)) {
+      // 開機了：電都放掉了，幾秒內碰到不充
+      this.volt = 0
+      this.voltGrace = VOLT_GRACE
+      this.sonarT = t + SONAR_REBOOT
+    }
+    this.wasShock = F.has(FAULT.SHOCK)
+    if (this.wasShock) this.volt = 1
+    else if (this.voltGrace > 0) this.voltGrace = Math.max(0, this.voltGrace - dt)
+    else {
+      if (touch) {
+        if (!this.chgWas && t - this.zapT > ZAP_GAP) {
+          this.volt += VOLT_HIT
+          this.zapT = t
+          this.jolt = Math.max(this.jolt, 0.5)
+        } else this.volt += VOLT_RATE * dt
+        this.chgT = t
+      } else if (t - this.chgT > VOLT_HOLD && this.volt < 1) this.volt = Math.max(0, this.volt - VOLT_DECAY * dt)
+      this.volt = Math.min(1, this.volt)
+      if (this.volt >= 1 && F.start(FAULT.SHOCK, 2, t)) {
+        this.shockT = t
+        this.shocks++
+        this.jolt = 1.2
+        this.wasShock = true
+      }
+    }
+    this.chgWas = touch
   }
 
   /** 撞進岩壁（速度 v m/s，只算往牆裡的那一部分）：累積損傷（關卡才有） */
@@ -1299,6 +1458,11 @@ export class World {
       cp[n] = pen
       this.contactProp[n] = IS_PROP[i] ? 1 : 0
       if (IS_PROP[i]) this.propTouch = true
+      // 碰到的是不是帶電的礦石：往岩石裡一點點（表面那一格）看是哪一種岩石
+      if (this.level && !this.chgTouch) {
+        const dd = this.terrain.sdf(this.tmp.x, this.tmp.y) + 0.15
+        if (this.terrain.matAt(this.tmp.x - this.nrm.x * dd, this.tmp.y - this.nrm.y * dd) === TMAT.CHARGE) this.chgTouch = true
+      }
       n++
       deep = Math.max(deep, pen)
     }

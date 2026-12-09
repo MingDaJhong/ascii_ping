@@ -63,6 +63,7 @@ import { GesturePrompt } from './gesture-prompt'
 import { browserOf, HomeGuide } from './home-guide'
 import { FlowMark } from './flow-mark'
 import { SinkMark } from './sink-mark'
+import { VoltMark } from './volt-mark'
 import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
@@ -267,6 +268,8 @@ export class SonarScene {
   private marks = new FaultMarks()
   private flow = new FlowMark()
   private sink = new SinkMark()
+  /** 電壓的圖標（船的左邊）：碰到帶電的礦石累積的電壓，滿了過載斷電 */
+  private volt = new VoltMark()
   /** 分段載入（startLoading()）：做到哪一段（0 字型、1 GPU、2 字的表、3 地形）、那一段做了幾成；null = 好了 */
   private loading: { first: boolean; stage: number; frac: number } | null = null
   private loadTitle = h('div', { class: 'ltitle' })
@@ -355,7 +358,7 @@ export class SonarScene {
           (this.hullRow = row('船殼', this.hull)), (this.tempRow = row('船溫', this.temp)))),
       this.goalEl, this.mapBtn)
     const hud = h('div', { class: 'hud' },
-      this.flow.el, this.sink.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
+      this.flow.el, this.sink.el, this.volt.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
@@ -952,6 +955,7 @@ export class SonarScene {
     // 海流的圖標（船的正下方，往水流的方向跑的箭頭）
     this.flow.update(w, this.stage.box)
     this.sink.update(w, this.stage.box)
+    this.volt.update(w, this.stage.box)
     // 鍵盤：要按的鍵、規則（keys.ts）；觸控：要做的手勢、在哪裡做（gesture-prompt.ts）。另一種的 CSS 藏起來
     if (inputMode() === 'keyboard') this.keys.update(w, this.stage.box, false)
     else this.gest.update(w, this.stage.box, this.touch.repair)
@@ -985,8 +989,8 @@ export class SonarScene {
     this.hullRow.classList.toggle('hot', w.dent >= 0.7 || breach || w.blackout)
     this.hullRow.classList.toggle('off', w.dent >= 1 || w.blackout)
     this.hullRow.classList.toggle('hit', w.t - w.dentT < 0.35 && w.dentHit > 0.01)
-    // 當機、斷電：聲納發不出去，小地圖整個暗掉
-    this.mapBtn.classList.toggle('dead', w.faults.has(FAULT.POWER) || w.blackout)
+    // 當機、斷電、電壓干擾：聲納發不出去，小地圖整個暗掉
+    this.mapBtn.classList.toggle('dead', w.faults.has(FAULT.POWER) || w.blackout || w.faults.has(FAULT.SHOCK) || w.jammed)
     // 自由探索、鍵盤：一開始的幾秒左下角提示按鍵（關卡的開場說明裡有）
     setText(this.hint, inputMode() === 'keyboard' && !w.level && w.t < HINT_T ? HINT : null)
     this.levelHud()

@@ -283,6 +283,25 @@ export interface Ore {
 export const ORE_EDGE = 12
 
 /**
+ * 帶電的礦石區（一塊長方形，邊上 CHG_EDGE 公尺慢慢變少）：岩壁表面一叢一叢的帶電礦石（TMAT.CHARGE，cave.ts 決定哪幾格是；
+ * 中間有沒帶電的空隙，不是整面牆都是）。礦脈自己發著藍紫色的光、偶爾閃火花：不用探照燈也看得到，船靠近的時候更亮（快碰到了）。
+ * 碰到一下船殼的電壓就跳一半（world.ts 的 VOLT_HIT），滿了過載斷電（fault.ts 的 SHOCK，兩輪開機碼才開得了機）。
+ * 橫的通道、豎井都有；超大洞窟不放（一整片躲不掉），窄縫、很窄的豎井也不放（擠過去一定會碰到）
+ */
+export interface Charge {
+  x0: number
+  x1: number
+  y0: number
+  y1: number
+  seed: number
+  /** 放在哪一種路線（橫的、豎井；除錯、測試用） */
+  kind: 'h' | 'v'
+}
+
+/** 帶電的礦石區的邊上多寬慢慢變少（公尺） */
+export const CHG_EDGE = 8
+
+/**
  * 海中斷崖（掉深）：一大團比較輕的水（比較淡、比較溫），左右兩邊是幾乎垂直的「斷崖面」（水平方向的密度鋒面），
  * 下緣是密度躍層（上下起伏的內波）。潛水艇開進去浮力突然變小，整艘往下掉，掉到下緣碰到比較重的水才停
  * （真的潛艇遇過，海軍叫「掉深」）；下緣在通道底下的話一路掉到海底。按著 ↑ 撐得住（env.ts 的 CLIFF_ACC 比升降小一點）。
@@ -340,6 +359,8 @@ export interface LevelPlan {
   snags: Snag[]
   /** 礦脈區（聲納的回波只有一半） */
   ores: Ore[]
+  /** 帶電的礦石區（碰到會累積電壓，滿了過載斷電） */
+  charges: Charge[]
   /** 海中斷崖（一團比較輕的水，開進去整艘往下掉） */
   cliffs: Cliff[]
   /** 信標：燈在 (x, y)，桿子插在 floor */
@@ -402,7 +423,7 @@ class Builder {
   constructor(readonly seed: number, name: string, readonly salt = 0) {
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
-      veils: [], snags: [], ores: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
+      veils: [], snags: [], ores: [], charges: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
     }
   }
 
@@ -1958,6 +1979,113 @@ function combos(b: Builder): void {
   }
   ores(b)
   cliffs(b)
+  charges(b)
+}
+
+/**
+ * 帶電的礦石區：每一格路線（不放第一格、超大洞窟）照它是橫的還是豎井擲一次；橫的、豎井一關至少各一塊（有地方放的話），
+ * 各最多 CHG_MAX_EACH 塊。礦脈區（吸收聲波的礦石）那幾格不放：兩種礦石疊在一起分不出來。
+ * 有 CHG_WHOLE 的機會整條隧道（橫的那一整串、整根豎井）都是；不然橫的佔一段（CHG_W0～CHG_W1 公尺），豎井佔一段高度。
+ * 整條都是也躲得掉：窄縫、很窄的豎井（隱藏通道）不放（只比船寬一點點，擠過去一定碰到），其他的通道小心開不會碰到岩壁。
+ * 最後才用亂數，前面的地形、危險、礦脈、斷崖都不會變
+ */
+const CHG_P = { h: 0.3, v: 0.4 } as const
+export const CHG_MAX_EACH = 3
+const CHG_WHOLE = 0.35
+export const CHG_W0 = 60
+export const CHG_W1 = 150
+/** 豎井的寬（padX）小於這個不放 */
+const CHG_NARROW = 2.2
+function charges(b: Builder): void {
+  const plan = b.plan
+  const hit = (x0: number, x1: number, y0: number, y1: number): boolean =>
+    plan.ores.some((o) => o.x0 < x1 && o.x1 > x0 && o.y0 < y1 && o.y1 > y0)
+  // 每一格能放的路段：橫的接起來的一串（不含窄縫、豎井）；豎井整格（不含很窄的）
+  const hs: Seg[][] = []
+  const vs: Seg[][] = []
+  plan.legs.forEach((leg, k) => {
+    if (k === 0 || leg.kind === 'vast') return
+    const segs = plan.segs.slice(leg.seg0, leg.seg1)
+    if (segs.length === 0) return
+    if (leg.kind === 'v') {
+      if (segs.some((s) => s.kind === 'squeeze' || (s.kind === 'shaft' && s.padX < CHG_NARROW))) return
+      vs.push(segs)
+      return
+    }
+    let ss: Seg[] = []
+    for (const s of segs) {
+      if (s.kind !== 'shaft' && s.kind !== 'squeeze') ss.push(s)
+      else if (ss.length > 0) {
+        hs.push(ss)
+        ss = []
+      }
+    }
+    if (ss.length > 0) hs.push(ss)
+  })
+  const box = (ss: Seg[]): [number, number, number, number] => {
+    let x0 = Infinity
+    let x1 = -Infinity
+    let y0 = Infinity
+    let y1 = -Infinity
+    for (const s of ss) {
+      x0 = Math.min(x0, Math.min(s.ax, s.bx) - EL - s.padX)
+      x1 = Math.max(x1, Math.max(s.ax, s.bx) + ER + s.padX)
+      y0 = Math.min(y0, Math.min(s.ay, s.by) - ED - s.padY)
+      y1 = Math.max(y1, Math.max(s.ay, s.by) + EU + s.padY)
+    }
+    return [x0, x1, y0, y1]
+  }
+  // 往外多一圈：岩壁的起伏、旁邊的鐘乳石也算進去
+  const pad = 10
+  const put = (ss: Seg[], kind: 'h' | 'v'): boolean => {
+    let [x0, x1, y0, y1] = box(ss)
+    const seed = Math.floor(b.rnd() * 1000)
+    const len = b.range(CHG_W0, CHG_W1)
+    const at = b.rnd()
+    const whole = b.chance(CHG_WHOLE)
+    if (kind === 'h') {
+      // 橫的：路段夠長才放（至少 CHG_W0），佔其中一段
+      let xa = Infinity
+      let xb = -Infinity
+      for (const s of ss) {
+        xa = Math.min(xa, s.ax, s.bx)
+        xb = Math.max(xb, s.ax, s.bx)
+      }
+      if (xb - xa < CHG_W0) return false
+      const w = whole ? xb - xa : Math.min(len, xb - xa)
+      x0 = xa + (xb - xa - w) * at
+      x1 = x0 + w
+      // 這一段裡路線的高低
+      let ylo = Infinity
+      let yhi = -Infinity
+      let padY = 0
+      for (const s of ss) {
+        const sa = Math.max(x0, Math.min(s.ax, s.bx))
+        const sb = Math.min(x1, Math.max(s.ax, s.bx))
+        if (sa > sb) continue
+        ylo = Math.min(ylo, yOn(s, sa), yOn(s, sb))
+        yhi = Math.max(yhi, yOn(s, sa), yOn(s, sb))
+        padY = Math.max(padY, s.padY)
+      }
+      if (!(ylo <= yhi)) return false
+      y0 = ylo - ED - padY
+      y1 = yhi + EU + padY
+    } else if (!whole && y1 - y0 > CHG_W1 + 20) {
+      // 很長的豎井（不是整根都是的話）只佔一段高度
+      const hgt = Math.min(len, y1 - y0)
+      y0 = y0 + (y1 - y0 - hgt) * at
+      y1 = y0 + hgt
+    }
+    if (hit(x0 - pad, x1 + pad, y0 - pad, y1 + pad)) return false
+    plan.charges.push({ x0: x0 - pad, x1: x1 + pad, y0: y0 - pad, y1: y1 + pad, seed, kind })
+    return true
+  }
+  for (const [list, kind] of [[hs, 'h'], [vs, 'v']] as const) {
+    let n = 0
+    for (const ss of list) if (n < CHG_MAX_EACH && b.chance(CHG_P[kind]) && put(ss, kind)) n++
+    // 一關至少一塊（挑幾次，都不行就算了）
+    for (let k = 0; k < 12 && n === 0 && list.length > 0; k++) if (put(list[Math.floor(b.rnd() * list.length)], kind)) n++
+  }
 }
 
 /**

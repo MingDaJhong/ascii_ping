@@ -24,7 +24,7 @@
  * 改這裡的公式（光、回波、波前、潛水艇會動的部分、海雪、魚、氣泡、關卡的環境）要一起改 platform/gpu/glsl.ts，兩邊才畫得一樣
  */
 import { ASPECT, MAT } from './grid'
-import { GOAL_R } from './level/plan'
+import { CHG_EDGE, GOAL_R } from './level/plan'
 import { type Field, makeField, OBJ, resolve, SX, SY } from './field'
 import { clamp, hashInt, smoothstep, vnoise2 } from './noise'
 import { eachSnow, SNOW_LAYERS } from './ocean'
@@ -89,6 +89,40 @@ export const ICE_DEPTH = 7
  * 不能太多：一個字的顏色照最亮的取樣點（一個字 8 個取樣點），9% 的話一半的字都變金色
  */
 export const ORE_GLINT = 6
+/**
+ * 帶電的礦石（關卡的帶電礦石區，TMAT.CHARGE）：自己發光，不用探照燈也看得到（只在表面 CHG_SKIN 公尺以內，跟熔岩一樣）。
+ * 一條條礦脈（雜訊的等高線：每公尺 CHG_VEIN 格雜訊，寬 CHG_LINE，取樣點粗的話加粗，至少看得到）亮 CHG_V，礦脈之間的岩面淡淡地亮 CHG_BASE；
+ * 一閃一閃地呼吸（CHG_PULSE 弧度／秒，每一處的相位照雜訊錯開，像電流在礦脈裡跑）。
+ * 船越近越亮：離船身 CHG_NEAR 公尺以內慢慢亮到 1 + CHG_NEAR_K 倍（快碰到了的警告），火花也越多：
+ * 每個地形格每 1 / CHG_HZ 秒擲一次雜湊（0～1023），小於 CHG_SPARK ×（1 + 4 × 近）的是火花（MAT.ZAP，很亮、一閃就沒）。
+ * 跟著地形格走（跟礦石的金屬顆粒一樣）：密度、畫質換了，火花還在岩壁的同一個地方
+ */
+export const CHG_SKIN = 1.1
+export const CHG_VEIN = 0.55
+export const CHG_LINE = 0.06
+export const CHG_V = 0.75
+export const CHG_BASE = 0.14
+export const CHG_PULSE = 3.2
+export const CHG_NEAR = 6
+export const CHG_NEAR_K = 1.8
+export const CHG_HZ = 12
+export const CHG_SPARK = 4
+/** 量「離船身多遠」的船身：中線從 -CHG_HULL 到 CHG_HULL（公尺，局部座標），半徑 CHG_HULL_R（大概的圓柱，不用很準） */
+export const CHG_HULL = 15
+export const CHG_HULL_R = 3.6
+
+/**
+ * 帶電的礦石離船身多近（0～1：碰到是 1，CHG_NEAR 公尺外是 0）。dx、dy：取樣點 - 潛水艇的原點；c、s：俯仰角的 cos、sin。
+ * GPU 版（glsl.ts 的 chgNear）照抄
+ */
+export function chgNear(dx: number, dy: number, c: number, s: number): number {
+  const u = dx * c + dy * s
+  const v = -dx * s + dy * c
+  const du = u - clamp(u, -CHG_HULL, CHG_HULL)
+  const d = Math.sqrt(du * du + v * v) - CHG_HULL_R
+  const n = 1 - Math.max(0, d) / CHG_NEAR
+  return n > 0 ? n * n : 0
+}
 /** 畫面四周暗多少（關卡；像從舷窗看出去）。手機的畫面小，四周暗太多整個畫面都像是暗的，淡淡的就好 */
 export const VIGNETTE = 0.15
 /** 聲納回波（岩壁的綠色）整體多亮：乘在回波的強度上（GPU 版也是） */
@@ -98,6 +132,15 @@ export const CH_LT = 60 // '<'
 export const CH_GT = 62 // '>'
 export const CH_DOT = 46 // '.'
 export const CH_O = 111 // 'o'
+
+/** 畫面（左邊 x0、寬 viewW 公尺）附近有沒有帶電的礦石區（GPU 版用：沒有的話岩壁表面不用多查一次是哪一種岩石） */
+export function chargeNear(w: World, x0: number, viewW: number): boolean {
+  const lv = w.level
+  if (!lv) return false
+  const cs = lv.plan.charges
+  for (let i = 0; i < cs.length; i++) if (cs[i].x1 + CHG_EDGE + 2 > x0 && cs[i].x0 - CHG_EDGE - 2 < x0 + viewW) return true
+  return false
+}
 
 /** 畫面 W × H 格的鏡頭：左上角的世界座標、一個取樣點幾公尺（也告訴世界看得到多大，鏡頭照這個決定潛水艇放在畫面的哪裡） */
 export interface View {
@@ -111,6 +154,22 @@ export function envOf(w: World, v: View, W: number, H: number, out: EnvFrame): E
   const p = w.pose()
   return frameEnv(w.level?.plan ?? null, w.t, w.cam.x, w.cam.y, v.x0, v.x0 + W * SX * v.mps, v.y0 - H * SY * v.mps, v.y0, v.mps,
     p.x - 1.6, p.y + BODY_MID, out, w.drift)
+}
+
+/**
+ * 過載斷電的電波紋（World.emi：0～1）：整個畫面像被電磁波干擾的螢幕。照取樣點畫（畫質、密度跟著變），座標是畫面的比例（0～1，往下）：
+ * - EMI_LINES 條橫過畫面的波浪線（emiLineY），一直往下捲、左右抖（越強條數越多、晃得越大）：線至少一個取樣點粗
+ * - 一條往下捲的寬亮帶（淡淡的，像螢幕的干擾條）
+ * - 雪花：每個取樣點每 1 / EMI_HZ 秒擲一次雜湊，越強越多
+ * 線、雪花比原本亮的話換成 MAT.ZAP。Renderer.emi 畫；GPU 版（glsl.ts 的 emiAt）照抄
+ */
+export const EMI_LINES = 3
+export const EMI_HZ = 20
+
+/** 第 k 條波浪線在畫面比例 X 的高度（0～1，往下）。e：電波紋多強（晃得多大） */
+export function emiLineY(X: number, k: number, t: number, e: number): number {
+  const yk = 0.17 + 0.37 * k + t * (0.09 + 0.04 * k)
+  return yk - Math.floor(yk) + (0.012 + 0.025 * k) * (0.5 + e) * Math.sin(X * (14 + 9 * k) + t * (6 + 3 * k))
 }
 
 /** 畫面四周暗多少：第 (i, j) 格乘上這個（W × H 格） */
@@ -229,6 +288,8 @@ export class Renderer {
   private cellVig = new Float32Array(1)
   private floeRow = new FloeCells(1)
   private acRow = new Uint8Array(1)
+  /** 過載斷電的電波紋：每一欄每條波浪線的高度（emi 用；欄數變了才重配） */
+  private emiY = new Float64Array(1)
   private readonly ec: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
   private readonly spot: Spot = { v: 0, mat: 0 }
   private readonly lava: Lava = { g: 0, l: 0 }
@@ -296,6 +357,8 @@ export class Renderer {
     this.bubbles(w)
     this.snow(w, 2, snowK)
     if (E.on) this.overlay()
+    const em = w.emi
+    if (em > 0) this.emi(em, w.t)
     resolve(f)
     lap(5)
     return f
@@ -387,6 +450,12 @@ export class Renderer {
     const t = w.t
     const hd = Math.sqrt(5) * mps // 格子中心到角落
     const cw = SX * mps // 一格多寬
+    // 帶電的礦石：船在哪裡（越近越亮）、這一格的火花擲第幾次、礦脈多寬
+    const sp = w.pose()
+    const spc = Math.cos(sp.pitch)
+    const sps = Math.sin(sp.pitch)
+    const sparkStep = Math.floor(t * CHG_HZ)
+    const veinW = CHG_LINE + 0.25 * mps
     let ck = NaN
     let ch: ReturnType<typeof terrain.chunk> | null = null
     for (let j = 0; j < H; j++) {
@@ -448,6 +517,10 @@ export class Renderer {
             let ice = false
             let ore = false
             let glint = false
+            let chg = false
+            // 帶電礦石的火花照地形格擲（跟金屬顆粒一樣）：這一格的 x、y（地形格）
+            let ca = 0
+            let cb = 0
             lava.g = lava.l = 0
             if (ch) {
               const a = Math.min(CHUNK - 1, Math.floor((x - kk * CHUNK_M) / TEX))
@@ -457,6 +530,9 @@ export class Renderer {
               const tm = ch.mat[o]
               ice = tm === TMAT.ICE
               ore = tm === TMAT.ORE
+              chg = tm === TMAT.CHARGE
+              ca = a + kk * CHUNK
+              cb = b
               if (ore) glint = hashInt(a + kk * CHUNK, b, 31) >>> 24 < ORE_GLINT
               // 火山口的熔岩、被照紅的岩壁（只在表面：跟回波一樣 SKIN_FADE 以內）
               if (E.nVolc > 0 && ds > -SKIN_FADE) lavaAt(E, x, y, ds, ch.nx[o], ch.ny[o], lava)
@@ -497,14 +573,35 @@ export class Renderer {
                   glint = glint && face > 0.4
                   lit *= glint ? 0.9 + 1.4 * face * face : 0.8
                 }
+                // 帶電的礦石：探照燈下是暗一點的岩石（礦脈自己的光比較搶眼），沒有岩層
+                else if (chg) {
+                  lit *= 0.75
+                  layer = false
+                }
                 else if (layer) lit *= 1.12
               }
             }
-            sv[k] = ev + lit + lava.g + lava.l
+            // 帶電的礦石自己發的光（表面 CHG_SKIN 以內）：礦脈、呼吸、船靠近更亮、火花
+            let cg = 0
+            let spark = false
+            if (chg && ds > -CHG_SKIN) {
+              const z = 1 + ds / CHG_SKIN
+              const vn = vnoise2(x * CHG_VEIN, y * CHG_VEIN, 71)
+              const dv = Math.abs(vn - 0.5)
+              const near = chgNear(x - sp.x, y - sp.y, spc, sps)
+              const pulse = 0.65 + 0.35 * Math.sin(t * CHG_PULSE + vn * 12)
+              cg = ((dv < veinW ? CHG_V * (1 - dv / veinW) : 0) + CHG_BASE) * pulse * (1 + CHG_NEAR_K * near) * z * z
+              if (hashInt(ca, cb, sparkStep + 7919) >>> 22 < CHG_SPARK * (1 + 4 * near)) {
+                spark = true
+                cg = Math.max(cg, 0.95 * z)
+              }
+            }
+            sv[k] = ev + lit + lava.g + lava.l + cg
             // 顏色：探照燈照到的是岩石本來的顏色（光有回波的一半亮就算照到），只有聲納看到的才是綠色；
-            // 熔岩、被熔岩照紅的比較亮的話用熔岩的顏色
+            // 熔岩、被熔岩照紅的比較亮的話用熔岩的顏色；帶電礦石的光（火花）比回波、照到的岩石亮的話用它的顏色
             if (lava.g > 0.05 && lava.g >= lava.l && lava.g > ev && lava.g > lit) sm[k] = MAT.LAVA
             else if (lava.l > 0.04 && lava.l > ev && lava.l > lit) sm[k] = MAT.LAVA_LIT
+            else if (cg > 0.04 && (spark || (cg > ev && cg > lit * 0.6))) sm[k] = spark ? MAT.ZAP : MAT.CHARGE
             else {
               sm[k] = lit * 2 >= ev
                 ? ice ? MAT.ICE : ore ? (glint ? MAT.ORE_GLINT : MAT.ORE) : layer ? MAT.ROCK_LAYER : MAT.ROCK
@@ -1047,6 +1144,45 @@ export class Renderer {
    * 一列格子一列格子做：先算每一格的（浮冰碰不碰得到、四周的暗），再照記憶體的順序走這一列的取樣點；
    * 碰得到浮冰的格子另外一個迴圈（floes）疊浮冰、乘四周的暗（浮冰的程式放在主迴圈裡會讓整個迴圈變慢）
    */
+  /**
+   * 過載斷電的電波紋（見 EMI_LINES）：疊在所有東西上面（是螢幕被干擾，不是世界裡的東西）。
+   * 波浪線的高度只跟欄有關：每一欄先算好（emiY），取樣點只比距離（每個取樣點算三次 sin 的話整格多 4～5 毫秒）
+   */
+  private emi(e: number, t: number): void {
+    const { SW, H, sv, sm } = this.field
+    const SH = H * SY
+    if (this.emiY.length < EMI_LINES * SW) this.emiY = new Float64Array(EMI_LINES * SW)
+    const ly = this.emiY
+    // 第 k 條線電波紋多強才出現（第 0 條一直都有）
+    let nl = 1
+    while (nl < EMI_LINES && e >= 0.3 * nl) nl++
+    for (let q = 0; q < nl; q++) for (let i = 0; i < SW; i++) ly[q * SW + i] = emiLineY((i + 0.5) / SW, q, t, e)
+    const h = Math.max(0.006, 0.8 / SH)
+    const amp = 0.4 + 0.7 * e
+    const snowThr = 1024 * 0.012 * e
+    const snowV = 0.35 + 0.4 * e
+    const step = Math.floor(t * EMI_HZ)
+    const yb = t * 0.23 - Math.floor(t * 0.23)
+    for (let jj = 0, k = 0; jj < SH; jj++) {
+      const Y = (jj + 0.5) / SH
+      const dy = Math.abs(Y - yb)
+      const db = Math.min(dy, 1 - dy)
+      const band = db < 0.06 ? 0.12 * e * (1 - db / 0.06) : 0
+      for (let i = 0; i < SW; i++, k++) {
+        let a = 0
+        for (let q = 0; q < nl; q++) {
+          const d = Math.abs(Y - ly[q * SW + i])
+          if (d < h) a = Math.max(a, (1 - d / h) * amp)
+        }
+        if (hashInt(i, jj, step) >>> 22 < snowThr) a = Math.max(a, snowV)
+        const add = a + band
+        if (add <= 0) continue
+        if (a > 0.05 && add > sv[k] * 0.8) sm[k] = MAT.ZAP
+        sv[k] += add
+      }
+    }
+  }
+
   private overlay(): void {
     const { field: f, env: E } = this
     const { W, H, SW, sv, sm, so } = f

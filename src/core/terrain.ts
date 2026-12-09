@@ -59,9 +59,10 @@ const far = (f0: number, f1: number): boolean => (f0 >= DEEP && f1 >= DEEP) || (
 
 /**
  * 岩石的種類（Chunk.mat）：畫面照這個上色（冰是淡藍色、探照燈照得進去比較深）；
- * 礦石（關卡的礦脈區）吸收聲波，聲納的回波只有一半（sonar.ts 的 ORE_ECHO），探照燈下是暗暗的金屬色、一點一點反光
+ * 礦石（關卡的礦脈區）吸收聲波，聲納的回波只有一半（sonar.ts 的 ORE_ECHO），探照燈下是暗暗的金屬色、一點一點反光；
+ * 帶電的礦石（關卡的帶電礦石區）自己發藍紫色的光、閃火花，碰到會累積電壓（world.ts 的 volt），回波跟一般的岩石一樣
  */
-export const TMAT = { ROCK: 0, ICE: 1, ORE: 2 } as const
+export const TMAT = { ROCK: 0, ICE: 1, ORE: 2, CHARGE: 3 } as const
 
 /**
  * 地形的形狀：密度函數（正的是岩石，數值大約是到岩壁的距離）。一欄一欄算：column(x) 先把這一欄共用的東西算好

@@ -60,8 +60,10 @@ export const MAT = {
   ORE: 39, // 被探照燈照到的礦石（礦脈區：暗暗的金屬色）
   ORE_GLINT: 40, // 礦石上一點一點反光的金屬顆粒
   CLIFF: 41, // 海中斷崖（一團輕的水）的邊界被聲納掃到的回波（偏藍：是水不是岩石）
+  CHARGE: 42, // 帶電的礦石自己發的光（一條條礦脈，藍紫色；不用探照燈也看得到）
+  ZAP: 43, // 電：礦石上的火花、船殼上亂竄的電弧、過載斷電時畫面上的電波紋（白藍色）
 } as const
-export const MAT_COUNT = 42
+export const MAT_COUNT = 44
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */

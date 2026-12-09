@@ -118,6 +118,9 @@ export class TouchControls {
       this.shown = st
       this.joy.className = `joy${this.joyId >= 0 ? ' held' : ''}${st ? ' ' + st : ''}`
     }
+    // 電壓干擾、過載斷電，聲納發不出去：PING 鍵暗下來（按了不會有反應，先讓人知道）。
+    // PING 鍵也拿來修破洞、冰封、螺旋槳、當機（空白鍵）：要修的時候不暗
+    this.pingBtn.classList.toggle('dead', w.jammed && F.spaceFor < 0)
     if (F.fbT !== this.fbSeen) {
       this.fbSeen = F.fbT
       if (w.t - F.fbT < 0.1) navigator.vibrate?.(F.fbOk ? 8 : [25, 40, 25])
@@ -139,10 +142,10 @@ export class TouchControls {
     const z = this.zone
     z.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
-      // 要修（觸控板有要做的手勢）、手指放在潛水艇上：算手勢
+      // 要修（觸控板有要做的手勢）、手指放在潛水艇上：算手勢。過載斷電的時候搖桿沒用（沒有電），左半邊也拿來畫開機圖形
       if (this.host.live() && this.repair.sync(this.host.world()) >= 0) {
         this.measure()
-        if (this.host.onSub(e.clientX - this.ox, e.clientY - this.oy)) {
+        if (this.repair.pad === FAULT.SHOCK || this.host.onSub(e.clientX - this.ox, e.clientY - this.oy)) {
           this.padIds.add(e.pointerId)
           this.padDown(z, e)
           return

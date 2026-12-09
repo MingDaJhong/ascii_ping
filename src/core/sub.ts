@@ -74,6 +74,13 @@ export interface SubPose {
   hole: number
   holeU: number
   holeV: number
+  /** 船殼上的電弧（0～1：碰到帶電的礦石閃一下、過載斷電的時候一直亂竄；World.zap；沒寫是 0） */
+  zap?: number
+  /**
+   * 聲納能不能發（World.sonarReady；沒寫是 1）：1 可以；0 發不出去（沒電、當機、電壓干擾），船頭的聲納罩暗掉；
+   * 中間是過載斷電開機以後重新啟動到哪裡（聲納罩慢慢亮回來，好了的那一下跳回原本的亮度）
+   */
+  sonar?: number
 }
 
 /** 船身半徑的平方（u 超出船頭是負的；船尾 U_STERN 是平的，接螺旋槳的轂） */
@@ -279,7 +286,7 @@ for (const m of [MAT.PORT, MAT.LAMP, MAT.NAV_R, MAT.NAV_G, MAT.STROBE, MAT.GLASS
 export const NOTHING = 255
 const STILL_R: SubPose = {
   x: 0, y: 0, pitch: 0, k: 1, kz: 0, prop: 0, propSpeed: 0, t: 0, light: true, power: true, pingAge: Infinity, flip: 0, ice: 0, snag: 0,
-  hole: 0, holeU: 0, holeV: 0,
+  hole: 0, holeU: 0, holeV: 0, zap: 0,
 }
 const STILL_L: SubPose = { ...STILL_R, k: -1 }
 // 翻過去（上下顛倒，危急的翻覆）的表：打光轉回世界的方向，跟正的不一樣，所以另外兩張
@@ -389,8 +396,8 @@ export class SubSprite {
   /** 跟 shadeSub() 一樣（畫面座標 X、V）：是潛水艇的話回傳 true，亮度、材質在 HIT */
   shade(X: number, V: number, p: SubPose, mps: number): boolean {
     const hit = this.shadeBody(X, V, p, mps)
-    if (p.ice <= 0 && p.snag <= 0 && p.hole <= 0) return hit
-    // 冰殼、纏住的東西、破洞疊在上面（照局部座標：轉身、翻到一半的時候用命中點的 u；正側面看的時候 u 就是 X × k）
+    if (p.ice <= 0 && p.snag <= 0 && p.hole <= 0 && !(p.zap! > 0)) return hit
+    // 冰殼、纏住的東西、破洞、電弧疊在上面（照局部座標：轉身、翻到一半的時候用命中點的 u；正側面看的時候 u 就是 X × k）
     const u = hit && (p.kz > 1e-6 || p.kz < -1e-6) ? HU : X * p.k
     return overlay(hit, u, V, p, mps)
   }
@@ -411,7 +418,7 @@ export class SubSprite {
     const k = (side * this.nv + b) * this.nu + a
     const m = this.mat[k]
     if (m === NOTHING) return false
-    if (LIVE[m] || (m === MAT.DOME && p.pingAge < 1.6)) return shadeSub(X, V, p, mps)
+    if (LIVE[m] || (m === MAT.DOME && (p.pingAge < 1.6 || (p.sonar ?? 1) < 1))) return shadeSub(X, V, p, mps)
     HIT.v = this.val[k]
     HIT.m = m
     return true
@@ -425,6 +432,11 @@ export const SNAG_V = 4.6
 /** 破洞：撕開翻起來的那一圈鐵皮多寬（公尺）、裂縫最長到洞的幾倍 */
 export const HOLE_EDGE = 0.32
 export const CRACK_R = 2.8
+/**
+ * 船殼上的電弧（zap 0～1）：每秒換 ZAP_HZ 次形狀（雜湊的種子跟著換：一下在這裡、一下在那裡，像電在船殼上亂竄）；
+ * 雜訊的等高線（細的線，越強越粗），再用一層粗的雜訊遮掉一部分（弱的時候只有零星幾條）
+ */
+export const ZAP_HZ = 14
 
 /**
  * 疊在船身上的東西（HIT 是船身原本的命中；hit = 有沒有打到）：
@@ -460,7 +472,19 @@ export function overlay(hit: boolean, u: number, v: number, p: SubPose, mps: num
     }
   }
   if (p.hole > 0) hole(u, v, p, mps)
+  if (p.zap! > 0) zap(u, v, p, mps)
   return true
+}
+
+/** 電弧（overlay 的一部分；畫在最上面：冰、破洞上都會竄） */
+function zap(u: number, v: number, p: SubPose, mps: number): void {
+  const z = p.zap!
+  const sd = 601 + (Math.floor(p.t * ZAP_HZ) & 63)
+  const n = vnoise2(u * 0.8, v * 1.9, sd)
+  if (Math.abs(n - 0.5) >= 0.018 + 0.03 * z + 0.12 * mps) return
+  if (vnoise2(u * 0.3, v * 0.6, sd + 64) > 0.25 + 0.75 * z) return
+  HIT.v = 0.9 + 0.5 * z
+  HIT.m = MAT.ZAP
 }
 
 /** 破洞（overlay 的一部分；HIT 已經是船身、冰殼的命中） */
@@ -1232,6 +1256,9 @@ function paintHull(p: SubPose, mps: number, lineW: number): void {
   if (u > DOME_U0) {
     m = MAT.DOME
     if (u < DOME_U0 + lineW) val *= 0.55 // 聲納罩的接縫
+    // 發不出聲納：聲納罩暗掉（重新啟動的時候慢慢亮回來）
+    const sr = p.sonar ?? 1
+    if (sr < 1) val *= 0.06 + 0.3 * sr
     const f = Math.exp(-p.pingAge / 0.3)
     if (f > 0.01) val += 1.1 * f
     HIT.v = val

@@ -22,11 +22,11 @@
 import { SX, SY } from '../../core/field'
 import { MAT_COUNT } from '../../core/grid'
 import { GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
-import { aimBeam, BEAM_RAYS, envOf, makeAim, viewOf, type View } from '../../core/render'
+import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, makeAim, viewOf, type View } from '../../core/render'
 import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
-import { flippedFull, SubSprite } from '../../core/sub'
+import { flippedFull, SubSprite, ZAP_HZ } from '../../core/sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, Y0, type Chunk } from '../../core/terrain'
 import { vnoise2 } from '../../core/noise'
 import type { World } from '../../core/world'
@@ -696,16 +696,19 @@ export class GpuRenderer {
     const n35 = x0 * 0.035
     pf.f2('u_nb11', Math.floor(n11), n11 - Math.floor(n11))
     pf.f2('u_nb35', Math.floor(n35), n35 - Math.floor(n35))
+    const nc = x0 * CHG_VEIN
+    pf.f2('u_nbChg', Math.floor(nc), nc - Math.floor(nc))
+    pf.i('u_chg', chargeNear(w, x0, viewW) ? 1 : 0).i('u_chgK', Math.floor(t * CHG_HZ))
     pf.f('u_wf', Math.max(0.2, 1.1 * mps))
     const pose = w.pose()
     pf.f2('u_sub', pose.x - x0, pose.y)
     pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
     pf.f2('u_subK', pose.k, pose.kz)
     pf.f2('u_flipCS', Math.cos(pose.flip), Math.sin(pose.flip)).i('u_flipped', pose.flip !== 0 ? 1 : 0).i('u_flipFull', flippedFull(pose) ? 1 : 0)
-    pf.f('u_subIce', pose.ice).f('u_subSnag', pose.snag).f3('u_subHole', pose.hole, pose.holeU, pose.holeV)
+    pf.f('u_subIce', pose.ice).f('u_subSnag', pose.snag).f3('u_subHole', pose.hole, pose.holeU, pose.holeV).f('u_subZap', pose.zap ?? 0).i('u_zapK', Math.floor(pose.t * ZAP_HZ))
     this.bind(pf, 'u_tab', 'tab')
     pf.i2('u_tabN', tab.nu, tab.nv).f('u_tabRes', tab.res)
-    pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).i('u_lightOn', pose.light ? 1 : 0).i('u_power', pose.power ? 1 : 0)
+    pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).f('u_sonar', pose.sonar ?? 1).i('u_lightOn', pose.light ? 1 : 0).i('u_power', pose.power ? 1 : 0)
     pf.f('u_prop', ((pose.prop % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)).f('u_propSpeed', pose.propSpeed)
     pf.f('u_portBurst', vnoise2(t * 0.6, 3.3, 99) > 0.62 ? 1 : 0)
     this.setEnv(pf)
@@ -771,7 +774,7 @@ export class GpuRenderer {
     for (let k = 0; k < this.pal.length; k++) this.pal[k] = k < pal.length ? pal[k] : 0
     pk.v3('u_pal', this.pal)
     this.bind(pk, 'u_env', 'env')
-    pk.f('u_mps', mps).f('u_y0', y0)
+    pk.f('u_mps', mps).f('u_y0', y0).f('u_emi', w.emi).f('u_emiT', t).i2('u_emiN', SW, SH).i('u_emiK', Math.floor(t * EMI_HZ))
     this.setEnv(pk)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 

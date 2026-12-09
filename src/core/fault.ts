@@ -22,19 +22,24 @@
  * - 螺旋槳損壞（PROP）：螺旋槳轉著的時候打到、磨到岩石（倒車撞上去、翻覆了船尾頂著海底還催油門）：葉片打彎，推力剩一點、
  *   轉起來一頓一頓、整艘抖。修法：按住空白鍵試轉（轉速從 0 一直升），轉速到綠色那一段的時候放開（校正一次）；
  *   太早、太晚放開，或按著不放超轉，都算失敗。跟其他的都不一樣：要看著量表按住、抓放開的時機
+ * - 過載斷電（SHOCK）：碰到帶電的礦石，船殼的電壓（World.volt）累積滿了，整艘跳電：推進、升降、燈、聲納全沒了，
+ *   被水帶著走。修法：像重新開機一樣輸入兩組開機碼（BOOT_ROUNDS 組，每組 BOOT_N 個方向鍵，照順序按）：
+ *   按錯這一組從頭來（同一組，看著再按一次），兩組都對才開機。斷電的時候方向鍵只拿來輸入開機碼
+ *   （沒有電，壓艙水、螺旋槳都動不了：翻覆、纏住要等開機以後再修）。觸控是一筆畫出開機圖形（3 × 3 的點，像手機的解鎖圖形）。
+ *   沒有分輕重：每次都是兩組、每組五個（太簡單的話不像重新開機，太長的話斷電漂太久）
  *
  * 公平：同時最多 MAX_ACTIVE 種；修好以後同一種至少隔 REARM 秒才會再來；每一種都修得好（不會卡死在故障裡）。
  * 發生、惡化、亂數都照雜湊（第幾次）決定，同樣的操作每次都一樣（測試、pnpm frame 才能重現）
  */
 import { hash1 } from './noise'
 
-export const FAULT = { FLIP: 0, TANGLE: 1, FREEZE: 2, JAM: 3, POWER: 4, BREACH: 5, PROP: 6 } as const
-export const NFAULT = 7
+export const FAULT = { FLIP: 0, TANGLE: 1, FREEZE: 2, JAM: 3, POWER: 4, BREACH: 5, PROP: 6, SHOCK: 7 } as const
+export const NFAULT = 8
 export type FaultKey = 'left' | 'right' | 'up' | 'down' | 'space'
 /** 舵卡死的順序：0 ←、1 →、2 ↑、3 ↓ */
 export const SEQ_KEYS: readonly FaultKey[] = ['left', 'right', 'up', 'down']
 
-export const FAULT_NAME = ['翻覆', '螺旋槳纏住', '船殼冰封', '舵卡死', '系統當機', '船殼破洞', '螺旋槳損壞']
+export const FAULT_NAME = ['翻覆', '螺旋槳纏住', '船殼冰封', '舵卡死', '系統當機', '船殼破洞', '螺旋槳損壞', '過載斷電']
 export const SEV_NAME = ['', '輕微', '嚴重', '危急']
 
 /** 翻覆：← → 交替幾次才扶得正（照嚴重程度） */
@@ -77,6 +82,15 @@ export const SPIN_OVER = 0.08
 export const HOLE_R = [0, 0.55, 0.8, 1.05]
 /** 舵卡死：照順序按幾個方向鍵 */
 export const SEQ_N = [0, 3, 4, 5]
+/**
+ * 過載斷電：開機碼幾組、每組幾個方向鍵（使用者指定：兩組、每組五個）。
+ * 每一組是 3 × 3 的點上走 5 步的路（BOOT_GRID：不會走出格子、不會馬上走回頭），鍵盤照方向按，觸控照著一筆畫（像手機的解鎖圖形）
+ */
+export const BOOT_ROUNDS = 2
+export const BOOT_N = 5
+export const BOOT_GRID = 3
+/** 過載斷電：按錯以後幾秒不能再按（看清楚再按） */
+export const BOOT_LOCK = 0.35
 /** 系統當機：自己恢復要幾秒（空白鍵每抓準一次少 POWER_HIT 的比例） */
 export const POWER_T = [0, 4, 7, 10]
 const POWER_HIT = 0.4
@@ -152,6 +166,9 @@ export function propSev(n: number, seed: number, v: number): number {
   return r < p3 ? 3 : r < p3 + p2 ? 2 : 1
 }
 
+/** 有幾個 1 的位元（四個方向能不能走） */
+const popcount = (m: number): number => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1)
+
 export class Faults {
   /** 每種故障的嚴重程度（0 = 沒有）、修到哪裡了（0～1）、發生多久了、什麼時候以後才會再來 */
   readonly sev = new Uint8Array(NFAULT)
@@ -196,6 +213,16 @@ export class Faults {
   spinAt = 0.7
   /** 系統當機還要幾秒自己恢復 */
   powerLeft = 0
+  /**
+   * 過載斷電：開機碼（SEQ_KEYS 的第幾個，BOOT_ROUNDS 組 × BOOT_N 個）、每一組從 3 × 3 的哪一點開始畫（觸控的圖形用；x + 3y）、
+   * 現在第幾組、這一組按到第幾個、上一組什麼時候按完（畫面亮一下）、按錯以後什麼時候才能再按
+   */
+  readonly boot = new Uint8Array(BOOT_ROUNDS * BOOT_N)
+  readonly bootAt = new Uint8Array(BOOT_ROUNDS)
+  bootR = 0
+  bootK = 0
+  bootT = -Infinity
+  bootLock = -Infinity
   /** 破洞在船身的哪裡（局部座標 u 船頭方向、v 往上；每次照雜湊，在船身中段的側面） */
   holeU = 0
   holeV = 0
@@ -249,6 +276,8 @@ export class Faults {
     this.surge = 0
     this.full = false
     this.spinning = false
+    this.bootR = this.bootK = 0
+    this.bootT = this.bootLock = -Infinity
   }
 
   /**
@@ -282,6 +311,16 @@ export class Faults {
     if (k === FAULT.FREEZE || k === FAULT.POWER) this.newWindow()
     if (k === FAULT.BREACH) this.newWeld()
     if (k === FAULT.PROP) this.newSpin()
+    if (k === FAULT.SHOCK) {
+      this.newBoot()
+      // 整艘跳電了：當機不用另外修（反正要整個重新開機）；螺旋槳試轉到一半的放掉
+      if (this.sev[FAULT.POWER] > 0) {
+        this.sev[FAULT.POWER] = 0
+        this.prog[FAULT.POWER] = 0
+        this.powerLeft = 0
+      }
+      this.spinning = false
+    }
     this.strain = 0
     return true
   }
@@ -333,6 +372,77 @@ export class Faults {
   /** 螺旋槳：下一次試轉的綠色那一段（不會太低：要按住一陣子；也不會貼著最快：超轉的那一頭要留一點） */
   private newSpin(): void {
     this.spinAt = 0.45 + 0.4 * this.rnd()
+  }
+
+  /**
+   * 過載斷電：兩組開機碼。每一組是 3 × 3 的點上一筆畫 BOOT_N 步：從隨便一點開始，每一步往上下左右走一格，
+   * 不走出格子、不馬上走回頭（觸控一筆畫的時候往回畫分不出是不是在修正；鍵盤看起來也比較像一組密碼）
+   */
+  private newBoot(): void {
+    this.bootR = this.bootK = 0
+    this.bootLock = -Infinity
+    const dx = [-1, 1, 0, 0]
+    const dy = [0, 0, -1, 1] // SEQ_KEYS：0 ←、1 →、2 ↑（畫面往上：y 變小）、3 ↓
+    for (let r = 0; r < BOOT_ROUNDS; r++) {
+      let x = Math.floor(this.rnd() * BOOT_GRID)
+      let y = Math.floor(this.rnd() * BOOT_GRID)
+      this.bootAt[r] = x + BOOT_GRID * y
+      let last = -1
+      for (let i = 0; i < BOOT_N; i++) {
+        // 能走的方向（不出格子、不走回頭：d ^ 1 是反方向）裡挑一個
+        let can = 0
+        for (let d = 0; d < 4; d++) {
+          const nx = x + dx[d]
+          const ny = y + dy[d]
+          if (nx >= 0 && ny >= 0 && nx < BOOT_GRID && ny < BOOT_GRID && (d ^ 1) !== last) can |= 1 << d
+        }
+        let pick = Math.floor(this.rnd() * popcount(can))
+        let d = 0
+        for (; d < 4; d++) if (can & (1 << d) && pick-- === 0) break
+        this.boot[r * BOOT_N + i] = d
+        x += dx[d]
+        y += dy[d]
+        last = d
+      }
+    }
+  }
+
+  /** 過載斷電：現在要按的那一個方向鍵（SEQ_KEYS 的第幾個；沒有在斷電是 -1） */
+  get bootNext(): number {
+    return this.sev[FAULT.SHOCK] > 0 ? this.boot[this.bootR * BOOT_N + this.bootK] : -1
+  }
+
+  /**
+   * 過載斷電：按了一個方向（鍵盤的方向鍵、觸控一筆畫裡的一步）。照順序的話往下一個，這一組按完換下一組，兩組都按完開機；
+   * 按錯這一組從頭來（同一組），一下子不能再按。回傳有沒有用掉（斷電的時候方向一律用掉）
+   */
+  bootPress(key: FaultKey, t: number): boolean {
+    if (this.sev[FAULT.SHOCK] === 0 || key === 'space') return false
+    if (t < this.bootLock) return true
+    if (key === SEQ_KEYS[this.boot[this.bootR * BOOT_N + this.bootK]]) {
+      this.bootK++
+      this.feedback(true, t)
+      if (this.bootK >= BOOT_N) {
+        this.bootK = 0
+        this.bootR++
+        this.bootT = t
+        if (this.bootR >= BOOT_ROUNDS) {
+          this.fixed(FAULT.SHOCK, t)
+          return true
+        }
+      }
+    } else this.bootFail(t)
+    this.prog[FAULT.SHOCK] = (this.bootR * BOOT_N + this.bootK) / (BOOT_ROUNDS * BOOT_N)
+    return true
+  }
+
+  /** 過載斷電：這一組重來（按錯；觸控一筆畫到一半放開了） */
+  bootFail(t: number): void {
+    if (this.sev[FAULT.SHOCK] === 0) return
+    this.bootK = 0
+    this.prog[FAULT.SHOCK] = this.bootR / BOOT_ROUNDS
+    this.feedback(false, t)
+    this.bootLock = t + BOOT_LOCK
   }
 
   /** 空白鍵現在修哪一種（破洞最先：一直在進水；再來冰封、螺旋槳；當機最後：會自己恢復；沒有 = -1） */
@@ -451,6 +561,10 @@ export class Faults {
     if (k === FAULT.JAM) this.jamY = 0
     if (k === FAULT.POWER) this.powerLeft = 0
     if (k === FAULT.PROP) this.spinning = false
+    if (k === FAULT.SHOCK) {
+      this.bootR = this.bootK = 0
+      this.bootT = t
+    }
   }
 
   private feedback(ok: boolean, t: number): void {
@@ -466,6 +580,8 @@ export class Faults {
    */
   press(key: FaultKey, t: number): boolean {
     let used = false
+    // 過載斷電：方向鍵只拿來輸入開機碼（沒有電：壓艙水、螺旋槳、舵都動不了，翻覆、纏住、舵卡死等開機以後再修）
+    if (key !== 'space' && this.sev[FAULT.SHOCK] > 0) return this.bootPress(key, t)
     // 翻覆：← → 交替（同一邊連按不算）
     if (key === 'left' || key === 'right') used = this.rockLR(key === 'left' ? -1 : 1, t)
     // 纏住：↑ ↓ 連按（交替比較快：同一個鍵連按只算一半）
@@ -686,12 +802,12 @@ export class Faults {
     this.flipE0 = this.flipE
   }
 
-  /** 推力剩幾成（翻覆、纏住、冰封；系統當機是一陣一陣的，另外在 World 算） */
+  /** 推力剩幾成（翻覆、纏住、冰封、過載斷電；系統當機是一陣一陣的，另外在 World 算） */
   get thrustK(): number {
     let k = TANGLE_K[this.sev[FAULT.TANGLE]]
     if (this.sev[FAULT.FLIP] > 0) k *= FLIP_K
     k *= PROP_K[this.sev[FAULT.PROP]]
-    if (this.sev[FAULT.FREEZE] > 0) k = 0
+    if (this.sev[FAULT.FREEZE] > 0 || this.sev[FAULT.SHOCK] > 0) k = 0
     return k
   }
 }

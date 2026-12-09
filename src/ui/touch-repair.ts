@@ -10,6 +10,9 @@
  *           停下來焊道會冷掉（畫的圈慢慢退回去），畫成來回刷的話燒穿（Faults.burn：退半道、水衝進來）
  *   螺旋槳  按住試轉、轉速到綠色的時候放開（Faults.spinStart、spinEnd：跟鍵盤按住、放開空白鍵一樣）
  *   當機    按住：像按住電源鍵重新開機（按滿 HOLD_T 秒 = hit 一次）
+ *   過載斷電  一筆畫出開機圖形：像手機重新開機以後畫解鎖圖形。3 × 3 的點上的一條路（core 的開機碼，BOOT_N 步），
+ *           手指不放、照著畫：每往上下左右畫一格（TRACE_K）= bootPress 一步；畫錯方向這一組重來（這一筆作廢，放開再畫），
+ *           畫到一半放開也重來（解鎖圖形要一筆畫完）。兩組都畫對才開機。斷電了搖桿沒用：左半邊（搖桿那裡）也可以畫
  * 翻覆用搖桿，其他的用「觸控板」：畫面上沒有搖桿、按鈕的地方，手指在哪裡都可以（右手拇指附近就好，
  * 一邊開船一邊修，不用伸到畫面中間點在船上；要做什麼畫在船上）。觸控板一次修一種（PAD_ORDER：最要緊的先），
  * 兩種手勢才不會互相誤判（刷的第一下被當成滑錯方向）；翻覆用搖桿，可以同時修。
@@ -17,11 +20,11 @@
  * 這裡不碰 DOM（座標、時間都是傳進來的數字）：手勢怎麼判斷可以在 Node 測。畫面在 touch-ui.ts、gesture-prompt.ts。
  * 每個手指的事件、每一格都不配置記憶體：手指的狀態先配好重複用
  */
-import { FAULT, SEQ_KEYS } from '../core/fault'
+import { BOOT_N, FAULT, SEQ_KEYS } from '../core/fault'
 import type { World } from '../core/world'
 
 /** 觸控板一次修一種：破洞最先（一直在進水），再來冰封（動不了）、舵卡死（拖久了更嚴重）、纏住，當機最後（會自己恢復） */
-export const PAD_ORDER: readonly number[] = [FAULT.BREACH, FAULT.FREEZE, FAULT.JAM, FAULT.PROP, FAULT.TANGLE, FAULT.POWER]
+export const PAD_ORDER: readonly number[] = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.JAM, FAULT.PROP, FAULT.TANGLE, FAULT.POWER]
 
 /** 冰封：點一下裂多少（4 下裂開一塊）、停下來的話每秒癒合多少（一秒點 4 下大約 1.7 秒裂開一塊；一秒 2 下幾乎裂不開） */
 export const TAP_ADD = 0.25
@@ -48,6 +51,11 @@ const REV_K = 0.025
 const REV_PX = 10
 /** 翻覆：搖桿推過這麼多（-1～1）算甩到那一邊 */
 export const SHAKE_IN = 0.55
+/** 過載斷電：開機圖形畫一格要多長（畫面短邊的幾成，最少 TRACE_PX 像素）：太短的話手抖一下就算一步 */
+const TRACE_K = 0.07
+const TRACE_PX = 30
+/** 這一筆不算了（畫錯方向、這一組畫完了）：放開再畫 */
+const PEN_DEAD = -2
 /** 觸控板上最多同時算幾根手指 */
 const MAX_FINGERS = 6
 
@@ -92,6 +100,9 @@ export class TouchRepair {
   side = 0
   /** 觸控板上有幾根手指 */
   fingers = 0
+  /** 過載斷電：正在畫開機圖形的是哪一根手指（-1 沒有；一次只算一根）、這一筆畫了幾步 */
+  pen = -1
+  steps = 0
   /** 纏住：下一趟算正轉還是反轉（每折返一次換一邊：交替才算一整下） */
   private dir = 1
   private unit = 400
@@ -116,6 +127,8 @@ export class TouchRepair {
     if (k !== this.pad) {
       this.pad = k
       this.crack = this.turn = this.charge = 0
+      this.pen = -1
+      this.steps = 0
       for (const f of this.pool) if (f.id >= 0) this.restart(f, f.t0)
     }
     return k
@@ -136,6 +149,11 @@ export class TouchRepair {
     f.last = -1
     this.restart(f, t)
     const k = this.sync(w)
+    // 過載斷電：第一根手指開始畫（從放下去的地方開始，畫在哪裡都可以）
+    if (k === FAULT.SHOCK && this.pen < 0) {
+      this.pen = id
+      this.steps = 0
+    }
     if (k === FAULT.FREEZE) this.tap(w)
     // 螺旋槳：手指一放下去就開始試轉（已經在轉的話不變：第二根手指不算重來）
     else if (k === FAULT.PROP) w.faults.spinStart(w.t)
@@ -149,6 +167,7 @@ export class TouchRepair {
     f.y = y
     const k = this.sync(w)
     if (k === FAULT.BREACH) this.weld(w, f)
+    else if (k === FAULT.SHOCK) this.trace(w, f)
     else if (k === FAULT.JAM) this.flick(w, f, t)
     else if (k === FAULT.TANGLE) this.scrub(w, f)
   }
@@ -159,6 +178,12 @@ export class TouchRepair {
     if (!f) return
     f.id = -1
     this.fingers = Math.max(0, this.fingers - 1)
+    if (id === this.pen) {
+      // 開機圖形畫到一半放開：這一組重來（解鎖圖形要一筆畫完；被取消的不算玩家放開）
+      this.pen = -1
+      if (!canceled && f.last !== PEN_DEAD && this.steps > 0 && this.sync(w) === FAULT.SHOCK) w.faults.bootFail(w.t)
+      this.steps = 0
+    }
     if (this.fingers > 0 || this.sync(w) !== FAULT.PROP) return
     if (canceled) w.faults.spinStop()
     else w.faults.spinEnd(w.t)
@@ -169,6 +194,8 @@ export class TouchRepair {
     if (this.fingers > 0 && this.pad === FAULT.PROP) w.faults.spinStop()
     for (const f of this.pool) f.id = -1
     this.fingers = 0
+    this.pen = -1
+    this.steps = 0
   }
 
   /**
@@ -180,7 +207,8 @@ export class TouchRepair {
     if (s === 0 || s === this.side) return
     this.side = s
     const lv = w.level
-    if (lv && !lv.done) w.faults.rockLR(s, w.t)
+    // 過載斷電的時候沒有電：壓艙水動不了，搖桿甩了也不算
+    if (lv && !lv.done && !w.faults.has(FAULT.SHOCK)) w.faults.rockLR(s, w.t)
   }
 
   /** 每一格（dt：世界走了多久，暫停的時候是 0）：裂痕癒合、焊道冷掉、按住充電 */
@@ -267,6 +295,39 @@ export class TouchRepair {
     if (dir === f.last) return
     f.last = dir
     w.faults.nudge(SEQ_KEYS[dir], w.t)
+  }
+
+  /**
+   * 過載斷電：畫開機圖形。手指離錨點（上一個點）往上下左右哪一軸先超過一格（TRACE_K）就算往那邊畫一步，
+   * 錨點往那邊移一格（另一軸跟著手指：畫歪一點沒關係）。畫錯方向這一組重來、這一筆作廢；這一組畫完這一筆也結束（下一組放開再畫）
+   */
+  private trace(w: World, f: Finger): void {
+    if (f.id !== this.pen || f.last === PEN_DEAD) return
+    const step = Math.max(TRACE_PX, TRACE_K * this.unit)
+    const dx = f.x - f.x0
+    const dy = f.y - f.y0
+    const ax = Math.abs(dx)
+    const ay = Math.abs(dy)
+    if (Math.max(ax, ay) < step) return
+    // SEQ_KEYS：0 ←、1 →、2 ↑、3 ↓（畫面的 y 往下）
+    const dir = ax >= ay ? (dx > 0 ? 1 : 0) : dy > 0 ? 3 : 2
+    if (dir < 2) {
+      f.x0 += dx > 0 ? step : -step
+      f.y0 = f.y
+    } else {
+      f.y0 += dy > 0 ? step : -step
+      f.x0 = f.x
+    }
+    const F = w.faults
+    const want = F.bootNext
+    const r = F.bootR
+    if (want < 0 || w.t < F.bootLock) return
+    F.bootPress(SEQ_KEYS[dir], w.t)
+    this.steps++
+    if (dir !== want || F.bootR !== r || this.steps >= BOOT_N) {
+      f.last = PEN_DEAD
+      this.steps = 0
+    }
   }
 
   /**

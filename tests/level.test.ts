@@ -18,11 +18,11 @@ import {
   ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../src/core/level/env'
 import {
-  BODY_MID, bandOf, BUSY_FLOW, BUSY_FOG, CHATTER, type Cliff, CLIFF_MAX, CLIFF_W0, CLIFF_W1, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, type Ore, ORE_EDGE,
+  BODY_MID, bandOf, BUSY_FLOW, BUSY_FOG, type Charge, CHATTER, CHG_EDGE, CHG_MAX_EACH, CHG_W1, type Cliff, CLIFF_MAX, CLIFF_W0, CLIFF_W1, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, type Ore, ORE_EDGE,
   planLevel, PULSE, routeLength, STYLE, SUPER, type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
 import { CaveShape } from '../src/core/level/cave'
-import { Renderer } from '../src/core/render'
+import { chgNear, CHG_HULL, CHG_HULL_R, CHG_NEAR, Renderer } from '../src/core/render'
 import { ORE_ECHO, RANGE, SPEED } from '../src/core/sonar'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TMAT } from '../src/core/terrain'
 import { BOB_MAX, HITBOX, PITCH_MAX, SubSprite, type SubPose } from '../src/core/sub'
@@ -114,7 +114,7 @@ const run = (w: World, s: number, each?: () => void): void => {
 function sea(o: Partial<Zone>): World {
   const p = planLevel(1)
   const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: 1, ...o }
-  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [] }
+  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
   const w = new World(1, 0, plan)
   w.terrain.sdf = () => 100
   w.autoPing = false
@@ -790,6 +790,123 @@ describe('關卡：礦脈區', () => {
       }
     }
     expect(seen).toBeGreaterThan(0)
+  }, 60_000)
+})
+
+describe('關卡：帶電的礦石區', () => {
+  /** 路線上在帶電礦石區 c 裡面（離邊 CHG_EDGE + 2 公尺以上）的點 */
+  const inside = (p: LevelPlan, c: Charge): { x: number; y: number }[] => {
+    const m = CHG_EDGE + 2
+    const out: { x: number; y: number }[] = []
+    for (let i = 1; i < p.route.length; i++) {
+      const a = p.route[i - 1]
+      const b = p.route[i]
+      const len = Math.hypot(b.x - a.x, b.y - a.y)
+      for (let s = 0; s < len; s += 4) {
+        const x = a.x + ((b.x - a.x) * s) / len
+        const y = a.y + ((b.y - a.y) * s) / len
+        if (x > c.x0 + m && x < c.x1 - m && y > c.y0 + m && y < c.y1 - m) out.push({ x, y })
+      }
+    }
+    return out
+  }
+
+  it('橫的通道、豎井都有，一關各一到 CHG_MAX_EACH 塊；有時候整條隧道都是；路線從裡面穿過去；不在起點、不跟礦脈區疊在一起；同一個種子每次一樣', () => {
+    let whole = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      const p = planLevel(seed)
+      expect(planLevel(seed).charges).toEqual(p.charges)
+      for (const kind of ['h', 'v'] as const) {
+        const n = p.charges.filter((c) => c.kind === kind).length
+        expect(n, `種子 ${seed} ${kind}`).toBeGreaterThanOrEqual(1)
+        expect(n, `種子 ${seed} ${kind}`).toBeLessThanOrEqual(CHG_MAX_EACH)
+      }
+      for (const c of p.charges) {
+        const msg = `種子 ${seed} ${c.kind} x ${c.x0.toFixed(0)}`
+        expect(inside(p, c).length, msg).toBeGreaterThan(3)
+        expect(p.start.x > c.x0 && p.start.x < c.x1 && p.start.y > c.y0 && p.start.y < c.y1, msg).toBe(false)
+        for (const o of p.ores) expect(c.x0 < o.x1 && c.x1 > o.x0 && c.y0 < o.y1 && c.y1 > o.y0, msg).toBe(false)
+        // 一段的話最長 CHG_W1（加上兩邊各 10 公尺），比這長很多的是整條隧道
+        if ((c.kind === 'h' ? c.x1 - c.x0 : c.y1 - c.y0) > CHG_W1 + 40) whole++
+      }
+    }
+    expect(whole).toBeGreaterThan(5)
+  })
+
+  it('區域裡的岩壁大部分是帶電的礦石、外面沒有；只換岩石的種類，地形的形狀（密度）一模一樣', () => {
+    for (const seed of [1, 2]) {
+      const p = planLevel(seed)
+      const a = new CaveShape(p)
+      const b = new CaveShape({ ...p, charges: [] })
+      for (const c of p.charges) {
+        let surf = 0
+        let chg = 0
+        const m = CHG_EDGE
+        for (let x = c.x0 + m; x < c.x1 - m; x += 1.5) {
+          if (a.column(x) !== b.column(x)) throw new Error('column 不一樣')
+          for (let y = c.y0 + m; y < c.y1 - m; y += 1.5) {
+            const da = a.density(x, y)
+            expect(b.density(x, y)).toBe(da)
+            expect(b.mat).not.toBe(TMAT.CHARGE)
+            if (Math.abs(da) > 1.5 || a.mat === TMAT.ICE) continue
+            surf++
+            if (a.mat === TMAT.CHARGE) chg++
+          }
+        }
+        expect(surf, `種子 ${seed} ${c.kind}`).toBeGreaterThan(30)
+        expect(chg / surf, `種子 ${seed} ${c.kind}`).toBeGreaterThan(0.5)
+      }
+      // 外面（離每一塊都 CHG_EDGE 以上）：路線旁邊的岩壁沒有帶電的礦石
+      const far = (x: number, y: number): boolean =>
+        p.charges.every((c) => x < c.x0 - CHG_EDGE || x > c.x1 + CHG_EDGE || y < c.y0 - CHG_EDGE || y > c.y1 + CHG_EDGE)
+      let n = 0
+      for (const r of p.route) {
+        for (let dx = -30; dx <= 30; dx += 3) {
+          const x = r.x + dx
+          if (a.column(x)) continue
+          for (let dy = -30; dy <= 30; dy += 3) {
+            if (!far(x, r.y + dy)) continue
+            a.density(x, r.y + dy)
+            expect(a.mat).not.toBe(TMAT.CHARGE)
+            n++
+          }
+        }
+      }
+      expect(n).toBeGreaterThan(1000)
+    }
+  })
+
+  it('帶電的礦石自己發光（燈關著也看得到），岩壁上冒火花；船越近越亮', () => {
+    // 離船身多近：碰到是 1，CHG_NEAR 公尺外是 0，越近越大；船身是橫的（照俯仰轉）
+    expect(chgNear(0, 0, 1, 0)).toBe(1)
+    expect(chgNear(CHG_HULL + CHG_HULL_R + CHG_NEAR + 0.1, 0, 1, 0)).toBe(0)
+    expect(chgNear(0, CHG_HULL_R + 2, 1, 0)).toBeGreaterThan(chgNear(0, CHG_HULL_R + 4, 1, 0))
+    expect(chgNear(0, CHG_HULL, 0, 1)).toBe(1)
+    const r = new Renderer()
+    const p = planLevel(1)
+    const w = new World(1, 0, p)
+    w.autoPing = false
+    w.sub.light = false
+    let glow = 0
+    let spark = 0
+    for (const c of p.charges) {
+      for (const q of inside(p, c).filter((_, i) => i % 6 === 0)) {
+        w.teleport(q.x, q.y, 1)
+        run(w, 0.3)
+        const f = r.render(w, 160, 48)
+        let g = false
+        let z = false
+        for (let k = 0; k < f.sm.length; k++) {
+          if (f.so[k] !== OBJ.ROCK) continue
+          if (f.sm[k] === MAT.CHARGE) g = true
+          else if (f.sm[k] === MAT.ZAP) z = true
+        }
+        if (g) glow++
+        if (z) spark++
+      }
+    }
+    expect(glow).toBeGreaterThan(3)
+    expect(spark).toBeGreaterThan(0)
   }, 60_000)
 })
 
@@ -1611,7 +1728,7 @@ describe('關卡：危險怎麼影響開船', () => {
     // drift = d、潛水艇在 d 的時候在 x + d 看到的，跟 drift = 0、潛水艇在 0 的時候在 x 看到的一樣（泥沙團、紋路一起移）
     const p = planLevel(1)
     const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0.8, smoke: 0, ice: 0, top: 0, cold: 0, fx: 2.5, fy: 0, gust: 0, surge: 0, seed: 3 }
-    const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [] }
+    const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
     const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
     const E0 = frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, new EnvFrame(), 0)
     const d = 7.3
@@ -1658,7 +1775,7 @@ describe('關卡：危險怎麼影響開船', () => {
     const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
     const murk = (fog: number, d: number): number => {
       const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, smoke: 0, ice: 0, top: 0, cold: fog > 0 ? 0 : 0.001, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
-      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [] }
+      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
       frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, E)
       let sum = 0
       for (let k = 0; k < 64; k++) {
