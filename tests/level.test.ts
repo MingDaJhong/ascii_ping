@@ -22,7 +22,7 @@ import {
   planLevel, PULSE, routeLength, STYLE, SUPER, type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
 import { CaveShape } from '../src/core/level/cave'
-import { chgNear, CHG_HULL, CHG_HULL_R, CHG_NEAR, Renderer } from '../src/core/render'
+import { chgNear, CHG_HULL, CHG_HULL_R, CHG_NEAR, PL_R, Renderer } from '../src/core/render'
 import { ORE_ECHO, RANGE, SPEED } from '../src/core/sonar'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TMAT } from '../src/core/terrain'
 import { BOB_MAX, HITBOX, PITCH_MAX, SubSprite, type SubPose } from '../src/core/sub'
@@ -907,6 +907,56 @@ describe('關卡：帶電的礦石區', () => {
     }
     expect(glow).toBeGreaterThan(3)
     expect(spark).toBeGreaterThan(0)
+  }, 60_000)
+
+  it('帶電的礦石外面 PL_R 公尺以內的海水裡有電漿（只在帶電的那幾叢外面），光絲會動；拿掉帶電的礦石區就沒有', () => {
+    const r = new Renderer()
+    const p = planLevel(1)
+    const plain = { ...p, charges: [] }
+    const w = new World(1, 0, p)
+    const v = new World(1, 0, plain)
+    for (const o of [w, v]) {
+      o.autoPing = false
+      o.sub.light = false
+    }
+    let seen = 0
+    let moved = 0
+    let bad = 0
+    let none = 0
+    for (const c of p.charges) {
+      for (const q of inside(p, c).filter((_, i) => i % 6 === 0)) {
+        w.teleport(q.x, q.y, 1)
+        run(w, 0.3)
+        const f = r.render(w, 160, 48)
+        const a = Uint8Array.from(f.sm)
+        let n = 0
+        for (let k = 0; k < f.sm.length; k++) {
+          if (f.sm[k] !== MAT.PLASMA) continue
+          n++
+          // 每一點：海水、離岩壁 PL_R 以內、這一格的岩石種類是帶電的
+          const x = r.x0 + ((k % f.SW) + 0.5) * r.mps
+          const y = r.y0 - (Math.floor(k / f.SW) + 0.5) * r.mps
+          const ds = w.terrain.sdf(x, y)
+          if (f.so[k] !== OBJ.WATER || ds < 0 || ds >= PL_R || w.terrain.matAt(x, y) !== TMAT.CHARGE) bad++
+        }
+        if (n > 0) seen++
+        // 同一個鏡頭過一下子再畫：光絲扭動、閃爍
+        w.t += 0.4
+        const g = r.render(w, 160, 48)
+        let d = 0
+        for (let k = 0; k < g.sm.length; k++) if ((a[k] === MAT.PLASMA) !== (g.sm[k] === MAT.PLASMA)) d++
+        if (d > 0) moved++
+        // 同一個地方、沒有帶電的礦石區：沒有電漿
+        v.teleport(q.x, q.y, 1)
+        run(v, 0.3)
+        const h = r.render(v, 160, 48)
+        for (let k = 0; k < h.sm.length; k++) if (h.sm[k] === MAT.PLASMA) none++
+      }
+    }
+    expect(bad).toBe(0)
+    expect(seen).toBeGreaterThan(3)
+    expect(moved).toBeGreaterThan(3)
+    expect(none).toBe(0)
   }, 60_000)
 })
 

@@ -1,20 +1,21 @@
 /**
  * 故障與緊急搶修（core/fault.ts、World）：每一種都修得好、修法要真的照規則按、惡化、公平（同時最多兩種、修好隔一陣子才會再來）、
  * 翻覆（船頭或船尾翹起來，碰撞照平的，狹窄的地方翹不起來）、冰封、撞擊的嚴重程度分佈、漂流網、海流扳舵、
- * 撞岩壁的損傷（不會消退、滿了破洞）、進水往下沉、斷電沉到底以後一樣修得好、
- * 帶電的礦石充電壓（滿了過載斷電、輸入開機碼、開機以後聲納重新啟動）。
+ * 撞岩壁的損傷（不會消退、滿了破洞）、破洞三處（焊點、進度）、進水往下沉、兩成半斷電沉到底以後一樣修得好（點火碼、發動）、
+ * 一次只修一種、帶電的礦石充電壓（滿了過載斷電、輸入開機碼、開機以後聲納重新啟動；剛好破洞斷電的話跟點火合併）。
  */
 import { describe, expect, it } from 'vitest'
 import {
-  BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T,
-  NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, TANGLE_WORSEN, WELD_EARLY, WELD_LATE, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
+  BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, CRACK_PASS, DONE_SHOW, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, HOLE_PASS, IGN_T, impactFault, JAM_WORSEN, KEY_ORDER,
+  MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T, NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, SPOT_LEAK, SPOTS, TANGLE_WORSEN,
+  WELD_EARLY, WELD_LATE, WELD_MAX, WELD_MIN, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
 import { RouteBot } from '../src/core/level/level'
 import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/level/plan'
 import { flippedFull, HITBOX, toWorld } from '../src/core/sub'
 import { TMAT } from '../src/core/terrain'
 import {
-  DENT_V, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_NOPING, World,
+  DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOPING, World,
 } from '../src/core/world'
 
 const step = (F: Faults, t0: number, s: number, throttle = 0): number => {
@@ -34,10 +35,22 @@ const hitQte = (F: Faults, t0: number): number => {
   return t
 }
 
-// 破洞改成三處、七成斷電、點火（還在調）：舊的設計的兩個測試先跳過，定案以後照新的設計改寫
-const NEED_PATCH = [0, 3, 4, 5]
-const POWER_BACK = 0.6
-const WELD_PTS = [0, 2, 2, 3]
+/** 破洞：鍵盤一共要焊幾道（洞 HOLE_PASS、兩條裂縫各 CRACK_PASS） */
+const passAll = (sev: number): number => HOLE_PASS[sev] + (SPOTS - 1) * CRACK_PASS
+
+/** 點火碼照順序按完（方向鍵），再按住空白鍵、轉速到綠色那一段的時候放開（World 一步一步走） */
+const ignite = (w: World): void => {
+  const F = w.faults
+  const end = w.t + 20
+  while (F.ignBoot && w.t < end) {
+    w.press(SEQ_KEYS[F.bootNext])
+    w.step(0.15)
+  }
+  expect(F.spinFor).toBe(FAULT.BREACH)
+  w.press('space')
+  while (!F.spinIn(w.t) && w.t < end) w.step(1 / 60)
+  w.release('space')
+}
 
 describe('故障：修法', () => {
   it('翻覆：← → 交替才算（同一邊連按不算），按夠就扶正；不按的話進度慢慢退', () => {
@@ -186,26 +199,25 @@ describe('故障：修法', () => {
     expect(G.press('space', 0)).toBe(false)
   })
 
-  it.skip('破洞：游標經過焊點的時候按空白鍵焊上（一直記著，不用同一趟），每個都焊上焊好一道；按錯只進水、焊上的不掉（比冰封先修：一直在進水）', () => {
+  it('破洞：游標經過焊點的時候按空白鍵焊上（一直記著，不用同一趟），每個都焊上焊好一道；按錯只進水、焊上的不掉（比冰封先修：一直在進水）', () => {
     const F = new Faults(8)
     F.start(FAULT.FREEZE, 1, 0)
     F.start(FAULT.BREACH, 3, 0)
+    expect(F.focus).toBe(FAULT.BREACH)
     expect(F.qteFor).toBe(FAULT.BREACH)
-    // 游標比冰封快、焊點比冰封的亮格窄、一道好幾個
+    // 游標比冰封快、焊點比冰封的亮格窄、一道 WELD_MIN～WELD_MAX 個
     expect(F.qteT).toBeCloseTo(WELD_T[3], 6)
     expect(WELD_T[3]).toBeLessThan(QTE_T)
     expect(F.qteW).toBeCloseTo(WELD_W[3], 6)
-    expect(F.weldN).toBe(WELD_PTS[3])
-    // 焊點不擠在一起、不在最邊邊
-    for (let i = 0; i < F.weldN; i++) {
-      expect(F.weldAt[i]).toBeGreaterThan(0.1)
-      expect(F.weldAt[i]).toBeLessThan(0.9)
-      if (i > 0) expect(F.weldAt[i] - F.weldAt[i - 1]).toBeGreaterThan(WELD_W[3])
-    }
-    // 下面的判定把焊點固定在 0.25、0.5、0.75（游標在第偶數趟往右：t = (趟 + 位置) × T）
+    expect(F.weldN).toBeGreaterThanOrEqual(WELD_MIN)
+    expect(F.weldN).toBeLessThanOrEqual(WELD_MAX)
+    const all = passAll(3)
+    expect(F.passAll).toBe(all)
+    // 下面的判定把焊點固定成 3 個、在 0.25、0.5、0.75（游標在第偶數趟往右：t = (趟 + 位置) × T）
     const T = F.qteT
     const hw = F.qteW / 2
     const put = (): void => {
+      F.weldN = 3
       F.weldAt[0] = 0.25
       F.weldAt[1] = 0.5
       F.weldAt[2] = 0.75
@@ -223,11 +235,14 @@ describe('故障：修法', () => {
     expect(F.qteIn(late)).toBe(false)
     F.press('space', late)
     expect(F.weldHit).toBe(0b11)
-    // 早一點點按（WELD_EARLY 秒內）也算：最後一個焊上，焊好一道，換下一道的焊點
+    // 早一點點按（WELD_EARLY 秒內）也算：最後一個焊上，焊好一道（進度每一道一樣長），換下一道的焊點
     F.press('space', (2 + 0.75 - hw) * T - WELD_EARLY * 0.6)
-    expect(F.prog[FAULT.BREACH]).toBeCloseTo(1 / NEED_PATCH[3], 6)
+    expect(F.passK).toBe(1)
+    expect(F.prog[FAULT.BREACH]).toBeCloseTo(1 / all, 6)
     expect(F.weldHit).toBe(0)
     expect(F.prog[FAULT.FREEZE]).toBe(0)
+    // 洞焊好一道，進水少一點（洞佔 SPOT_LEAK[0]）
+    expect(F.leak).toBeCloseTo(1 - SPOT_LEAK[0] / HOLE_PASS[3], 6)
     // 按錯（沒有焊點的地方）：燒穿——水一下子衝進來一點、一下子不能再按；焊上的、焊好的都不掉
     put()
     F.press('space', (4 + 0.25) * T)
@@ -237,7 +252,7 @@ describe('故障：修法', () => {
     F.press('space', t)
     expect(F.fbOk).toBe(false)
     expect(F.weldHit).toBe(0b1)
-    expect(F.prog[FAULT.BREACH]).toBeCloseTo(1 / NEED_PATCH[3], 6)
+    expect(F.prog[FAULT.BREACH]).toBeCloseTo(1 / all, 6)
     expect(F.surge).toBeCloseTo(surge0 + WELD_SURGE, 6)
     expect(F.press('space', t + 0.1)).toBe(true)
     expect(F.weldHit).toBe(0b1)
@@ -254,21 +269,162 @@ describe('故障：修法', () => {
     expect(F.fbOk).toBe(false)
     expect(F.surge).toBeCloseTo(surge0 + WELD_SURGE, 6)
     F.full = false
-    // 觸控來回刷燒穿（touch-repair.ts）還是退半道，但鍵盤焊上的焊點不掉
+    // 觸控來回刷燒穿（touch-repair.ts）：一樣只進水，焊好的道數、鍵盤焊上的焊點都不掉
     t += 1
     F.burn(t)
-    expect(F.prog[FAULT.BREACH]).toBeCloseTo(0.5 / NEED_PATCH[3], 6)
+    expect(F.surge).toBeCloseTo(surge0 + 2 * WELD_SURGE, 6)
+    expect(F.prog[FAULT.BREACH]).toBeCloseTo(1 / all, 6)
     expect(F.weldHit).toBe(0b1)
-    // 一直抓準按：補得好
+    // 一直抓準按：三處都補好（沒斷電不用點火），補好了才換冰封
     t += 0.5
-    for (let k = 0; k < 200 && F.has(FAULT.BREACH); k++) t = hitQte(F, t + 0.05)
+    for (let k = 0; k < 300 && F.has(FAULT.BREACH); k++) t = hitQte(F, t + 0.05)
     expect(F.has(FAULT.BREACH)).toBe(false)
-    // 補好了換冰封
+    expect(F.igniting).toBe(false)
+    expect(F.focus).toBe(FAULT.FREEZE)
     expect(F.qteFor).toBe(FAULT.FREEZE)
-    // 破洞的位置在船身中段的側面
-    expect(F.holeU).toBeGreaterThan(-9.01)
-    expect(F.holeU).toBeLessThan(8.01)
-    expect(Math.abs(F.holeV)).toBeLessThan(2.3)
+  })
+
+  it('破洞要補三處（洞最先：進水最多）；鍵盤洞焊 HOLE_PASS 道、裂縫各 CRACK_PASS 道，最少 5 道；每一道 2～4 個焊點（每一輪 2、3、4 各一次）；進度每一道一樣長', () => {
+    expect(SPOT_LEAK.length).toBe(SPOTS)
+    expect(SPOT_LEAK.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9)
+    for (let i = 1; i < SPOTS; i++) expect(SPOT_LEAK[0]).toBeGreaterThan(SPOT_LEAK[i])
+    for (let s = 1; s <= 3; s++) expect(passAll(s)).toBeGreaterThanOrEqual(5)
+    const R = WELD_MAX - WELD_MIN + 1
+    const round = Array.from({ length: R }, (_, i) => WELD_MIN + i)
+    for (let seed = 1; seed <= 12; seed++) {
+      const sev = 1 + (seed % 3)
+      const F = new Faults(seed)
+      F.start(FAULT.BREACH, sev, 0)
+      const all = passAll(sev)
+      expect(F.passAll).toBe(all)
+      // 三處在船身中段切成的三段裡（不疊在一起）；洞在舷窗那一排，裂縫在它的上面或下面
+      const third = 20 / SPOTS
+      const bins = new Set<number>()
+      for (let i = 0; i < SPOTS; i++) bins.add(Math.floor((F.spotU[i] + 11) / third))
+      expect(bins.size, `種子 ${seed}`).toBe(SPOTS)
+      expect(Math.abs(F.spotV[0])).toBeLessThan(1.5)
+      for (let i = 1; i < SPOTS; i++) expect(Math.abs(F.spotV[i])).toBeGreaterThan(1.25)
+      expect(F.leak).toBeCloseTo(1, 9)
+      const ns = [F.weldN]
+      const progs: number[] = []
+      let leak = F.leak
+      let done = 0
+      let t = 0.1
+      while (F.has(FAULT.BREACH) && t < 300) {
+        // 焊點不擠在一起（最少隔一個焊點寬）、不在最邊邊
+        for (let i = 0; i < F.weldN; i++) {
+          expect(F.weldAt[i]).toBeGreaterThan(0.1)
+          expect(F.weldAt[i]).toBeLessThan(0.9)
+          if (i > 0) expect(F.weldAt[i] - F.weldAt[i - 1]).toBeGreaterThanOrEqual(WELD_W[sev] - 1e-9)
+        }
+        t = hitQte(F, t + 0.05)
+        if (F.passDone === done) continue
+        done = F.passDone
+        progs.push(F.prog[FAULT.BREACH])
+        // 洞補完了才換裂縫；每焊好一道進水少一點
+        expect(F.spotK).toBe(done < HOLE_PASS[sev] ? 0 : 1 + Math.floor((done - HOLE_PASS[sev]) / CRACK_PASS))
+        expect(F.leak).toBeLessThan(leak)
+        leak = F.leak
+        if (F.has(FAULT.BREACH)) ns.push(F.weldN)
+      }
+      expect(F.has(FAULT.BREACH), `種子 ${seed}`).toBe(false)
+      // 進度每一道一樣長（最後一道焊完就修好、歸零）
+      expect(progs.length).toBe(all)
+      for (let j = 0; j < all - 1; j++) expect(progs[j]).toBeCloseTo((j + 1) / all, 9)
+      // 焊點的個數：每一輪 2、3、4 各一次（順序照雜湊），不會連著兩道一樣多
+      expect(ns.length).toBe(all)
+      for (let i = 1; i < ns.length; i++) expect(ns[i], `種子 ${seed}`).not.toBe(ns[i - 1])
+      for (let r = 0; r + R <= ns.length; r += R) expect([...ns.slice(r, r + R)].sort()).toEqual(round)
+    }
+  })
+
+  it('斷電了才補好要點火：先兩組點火碼（跟開機碼同一套），再按住發動、轉速到綠色放開；點火碼沒輸完空白鍵沒用（不會燒穿）；焊完那一下演 DONE_SHOW 秒', () => {
+    const F = new Faults(5)
+    F.start(FAULT.BREACH, 2, 0)
+    F.dark = true
+    let t = 0.1
+    for (let i = 0; i < SPOTS; i++) F.hit(FAULT.BREACH, (t += 0.1))
+    expect(F.has(FAULT.BREACH)).toBe(true)
+    expect(F.igniting).toBe(true)
+    expect(F.ignBoot).toBe(true)
+    expect(F.prog[FAULT.BREACH]).toBe(1)
+    expect(F.leak).toBe(0)
+    expect(F.justWelded(t)).toBe(true)
+    expect(F.justWelded(t + DONE_SHOW + 0.01)).toBe(false)
+    // 點火碼：方向鍵輸入（抓時機、試轉都還沒輪到）
+    expect(F.bootFor).toBe(FAULT.BREACH)
+    expect(F.bootNext).toBeGreaterThanOrEqual(0)
+    expect(F.qteFor).toBe(-1)
+    expect(F.spinFor).toBe(-1)
+    // 空白鍵沒用：不燒穿、不進水；觸控來回刷也不燒穿；再補一次也沒事
+    const s0 = F.surge
+    expect(F.press('space', (t += 0.1))).toBe(true)
+    F.burn((t += 0.1))
+    F.hit(FAULT.BREACH, (t += 0.1))
+    expect(F.surge).toBe(s0)
+    expect(F.igniting).toBe(true)
+    // 按錯這一組重來、一下子不能按
+    const right = (): FaultKey => SEQ_KEYS[F.bootNext]
+    const wrong = (): FaultKey => SEQ_KEYS.find((k) => k !== right())!
+    F.press(right(), (t += 0.1))
+    expect(F.bootK).toBe(1)
+    F.press(wrong(), (t += 0.1))
+    expect([F.bootR, F.bootK]).toEqual([0, 0])
+    t += BOOT_LOCK + 0.05
+    for (let i = 0; i < BOOT_ROUNDS * BOOT_N; i++) F.press(right(), (t += 0.1))
+    expect(F.ignBoot).toBe(false)
+    expect(F.bootFor).toBe(-1)
+    expect(F.spinFor).toBe(FAULT.BREACH)
+    expect(F.has(FAULT.BREACH)).toBe(true)
+    // 太早放開：嗆到（不退，再試一次）
+    t += 0.1
+    expect(F.press('space', t)).toBe(true)
+    expect(F.spinning).toBe(true)
+    F.release('space', (t += 0.05))
+    expect(F.fbOk).toBe(false)
+    expect(F.has(FAULT.BREACH)).toBe(true)
+    // 轉速到綠色那一段放開：點著了，修好
+    t += 1
+    F.press('space', t)
+    F.release('space', t + F.spinAt * IGN_T)
+    expect(F.has(FAULT.BREACH)).toBe(false)
+    expect(F.igniting).toBe(false)
+  })
+
+  it('一次只修一種（KEY_ORDER 排前面的先）：別種的按鍵不算、空白鍵不搶（照常發聲納）；修好了才換下一種', () => {
+    expect(KEY_ORDER.length).toBe(new Set(KEY_ORDER).size)
+    expect(KEY_ORDER[0]).toBe(FAULT.BREACH)
+    // 翻覆 + 纏住：先扶正，↑ ↓ 不算甩
+    const F = new Faults(2)
+    F.start(FAULT.TANGLE, 1, 0)
+    F.start(FAULT.FLIP, 1, 0)
+    expect(F.focus).toBe(FAULT.FLIP)
+    let t = step(F, 0, FLIP_T + 0.1)
+    expect(F.press('up', t)).toBe(false)
+    expect(F.press('down', (t += 0.05))).toBe(false)
+    expect(F.prog[FAULT.TANGLE]).toBe(0)
+    for (let i = 0; i < 4 * NEED_FLIP[1] && F.has(FAULT.FLIP); i++) F.press(i % 2 ? 'left' : 'right', (t += 0.05))
+    expect(F.has(FAULT.FLIP)).toBe(false)
+    expect(F.focus).toBe(FAULT.TANGLE)
+    F.press('up', (t += 0.05))
+    expect(F.prog[FAULT.TANGLE]).toBeGreaterThan(0)
+    // 翻覆 + 當機：空白鍵不是給當機的（不抓時機，回傳 false：畫面照常發聲納）
+    const G = new Faults(3)
+    G.start(FAULT.POWER, 1, 0)
+    G.start(FAULT.FLIP, 1, 0)
+    expect(G.focus).toBe(FAULT.FLIP)
+    expect(G.qteFor).toBe(-1)
+    expect(G.press('space', 0.5)).toBe(false)
+    // 舵卡死 + 纏住：↑ ↓ 拿去照順序扳舵，不算甩
+    const J = new Faults(4)
+    J.start(FAULT.TANGLE, 1, 0)
+    J.start(FAULT.JAM, 1, 0)
+    expect(J.focus).toBe(FAULT.JAM)
+    t = 0.1
+    while (J.has(FAULT.JAM) && t < 10) J.press(SEQ_KEYS[J.seq[J.seqK]], (t += 0.1))
+    expect(J.has(FAULT.JAM)).toBe(false)
+    expect(J.prog[FAULT.TANGLE]).toBe(0)
+    expect(J.focus).toBe(FAULT.TANGLE)
   })
 
   it('螺旋槳損壞：按住空白鍵試轉，轉速到綠色那一段放開才算；太早、太晚放開、按著超轉都算失敗；不是玩家放開的不算', () => {
@@ -629,73 +785,78 @@ describe('撞岩壁的損傷、破洞、進水', () => {
     expect(DENT_V).toBeGreaterThan(2)
   })
 
-  it.skip('量表滿了破洞：越進水越重、往下沉；進滿了斷電（燈、聲納、推力全沒）沉到底；斷電了一樣補得好，補好抽完水恢復電力', () => {
+  it('量表滿了破洞：越進水越重、往下沉；水到兩成半斷電（燈、聲納、推力全沒）沉到底；斷電了一樣補得好，補好要點火，點著了才抽水', () => {
     const w = seabed(-60)
+    const F = w.faults
     w.dent = 0.995
-    run(w, 6, () => {
+    const end = w.t + 6
+    while (!F.has(FAULT.BREACH) && w.t < end) {
       w.input.x = 1e-4
       w.input.y = -1
-    })
-    expect(w.faults.has(FAULT.BREACH)).toBe(true)
+      w.step(1 / 30)
+    }
+    expect(F.has(FAULT.BREACH)).toBe(true)
+    const tb = w.t
     expect(w.dent).toBe(1)
     expect(w.pose().hole).toBeGreaterThan(0)
-    const sev = w.faults.sev[FAULT.BREACH]
-    // 浮起來：還沒進太多水的時候 ↑ 撐得住，進水越多越沉（同樣按著 ↑ 浮得越慢）
-    run(w, 3, () => {
+    const sev = F.sev[FAULT.BREACH]
+    // 還沒進太多水的時候 ↑ 撐得住，但推力已經變小
+    run(w, 1, () => {
       w.input.y = 1
     })
     expect(w.flood).toBeGreaterThan(0)
-    const v0 = w.sub.vy
-    expect(v0).toBeGreaterThan(5)
     expect(w.thrustK).toBeLessThan(1)
-    // 不修：放開就往下沉，進滿了斷電
-    let sank = 0
-    run(w, FLOOD_T[sev] + 1, () => {
-      w.input.y = w.flood > 0.85 && w.flood < 0.95 ? 1 : 0
-      if (w.flood > 0.9 && w.flood < 0.95) sank = w.sub.vy
-      if (w.flood > 0.5 && w.flood < 0.85 && w.sub.vy > -0.2) sank = NaN
-    })
-    expect(sank).toBeLessThan(v0 / 2)
-    expect(w.flood).toBe(1)
+    expect(w.sub.vy).toBeGreaterThan(1)
+    // 一處都沒補：照 FLOOD_T 進水（有水壓，很快），水到 FLOOD_OFF 就斷電
+    while (!w.blackout && w.t < tb + 30) w.step(1 / 30)
     expect(w.blackout).toBe(true)
+    expect(w.t - tb).toBeCloseTo(FLOOD_OFF * FLOOD_T[sev], 0)
+    expect(w.flood).toBeLessThan(FLOOD_OFF + 0.02)
     expect(w.lampOn).toBe(false)
     expect(w.ping()).toBe(false)
     expect(w.pose().power).toBe(false)
     expect(w.thrustK).toBe(0)
-    // 沉到底：停在海底（按 ↑ 也沒用）
-    run(w, 30, () => {
+    // 水繼續進到滿，沉到底：停在海底（按 ↑ 也沒用）
+    run(w, FLOOD_T[sev] + 30, () => {
       w.input.y = 1
     })
+    expect(w.flood).toBe(1)
     expect(w.sub.y).toBeLessThan(-50)
     expect(Math.abs(w.sub.vy)).toBeLessThan(0.5)
-    // 斷電了一樣補得好：空白鍵（不會發聲納）
+    // 斷電了一樣補得好：空白鍵（不會發聲納）；每一道焊 2～4 個點，三處一共 passAll 道
     const pings = w.pingCount
     let n = 0
-    const end = w.t + 30
-    while (w.faults.has(FAULT.BREACH) && w.t < end) {
-      if (w.faults.qteIn(w.t)) {
+    const end2 = w.t + 60
+    while (!F.igniting && w.t < end2) {
+      if (F.qteIn(w.t)) {
         w.action()
         n++
       }
       w.step(1 / 30)
     }
-    expect(w.faults.has(FAULT.BREACH)).toBe(false)
-    // 每一道要焊 WELD_PTS 個點（游標折返前沒焊完的那一趟重來，所以會多按幾下）
-    expect(n).toBeGreaterThanOrEqual(NEED_PATCH[sev] * WELD_PTS[sev])
-    expect(n).toBeLessThan(2 * NEED_PATCH[sev] * WELD_PTS[sev])
+    expect(F.igniting).toBe(true)
+    expect(n).toBeGreaterThanOrEqual(WELD_MIN * passAll(sev))
+    expect(n).toBeLessThanOrEqual(WELD_MAX * passAll(sev))
     expect(w.pingCount).toBe(pings)
-    expect(w.pose().hole).toBe(0)
-    // 補好了：量表剩一點；抽水抽到 POWER_BACK 以下恢復電力，浮得起來
-    expect(w.dent).toBe(PATCH_LEFT)
+    // 補好了還沒點火：還是斷電、不抽水
+    run(w, 1)
     expect(w.blackout).toBe(true)
+    expect(w.flood).toBe(1)
+    // 點火：點火碼、發動；點著了就有電，抽水機開始抽
+    ignite(w)
+    run(w, 0.1)
+    expect(F.has(FAULT.BREACH)).toBe(false)
+    expect(w.blackout).toBe(false)
+    expect(w.lampOn).toBe(true)
+    expect(w.dent).toBe(PATCH_LEFT)
+    expect(w.blackouts).toBe(1)
+    const y0 = w.sub.y
+    const f0 = w.flood
     run(w, 10, () => {
       w.input.y = 1
     })
-    expect(w.flood).toBeLessThan(POWER_BACK)
-    expect(w.blackout).toBe(false)
-    expect(w.lampOn).toBe(true)
-    expect(w.sub.y).toBeGreaterThan(-50)
-    expect(w.blackouts).toBe(1)
+    expect(w.flood).toBeCloseTo(f0 - 10 * DRAIN, 2)
+    expect(w.sub.y).toBeGreaterThan(y0 + 2)
   })
 
   it('同時已經有兩種故障：量表停在滿的，一有空檔就破洞', () => {
@@ -826,6 +987,70 @@ describe('帶電的礦石、電壓、過載斷電（在世界裡）', () => {
     // 過了 VOLT_GRACE 再碰：照樣充
     bump(w)
     expect(w.volt).toBeGreaterThanOrEqual(VOLT_HIT)
+  })
+
+  it('破洞進水斷電又剛好過載斷電：只演一組（先補破洞，開機碼不跳出來）；點火碼、發動一次做完一起開機；電壓留在 VOLT_KEEP 慢慢退，退到 VOLT_NOPING 以下才發得出 ping', () => {
+    const w = sea({})
+    const F = w.faults
+    w.debugFault('breach,flood=0.3', 2)
+    run(w, 0.1)
+    expect(w.blackout).toBe(true)
+    w.debugFault('shock', 2)
+    expect(F.has(FAULT.SHOCK)).toBe(true)
+    expect(w.volt).toBe(1)
+    // 先補破洞：開機碼不跳出來，方向鍵沒用
+    expect(F.focus).toBe(FAULT.BREACH)
+    expect(F.bootFor).toBe(-1)
+    expect(F.bootNext).toBe(-1)
+    expect(F.press('left', w.t)).toBe(false)
+    const end = w.t + 60
+    while (!F.igniting && w.t < end) {
+      if (F.qteIn(w.t)) w.action()
+      w.step(1 / 30)
+    }
+    expect(F.igniting).toBe(true)
+    expect(F.has(FAULT.SHOCK)).toBe(true)
+    // 只有一組點火碼（點火＋開機）：兩輪按完就換發動
+    expect(F.bootFor).toBe(FAULT.BREACH)
+    let keys = 0
+    while (F.ignBoot && w.t < end) {
+      w.press(SEQ_KEYS[F.bootNext])
+      keys++
+      run(w, 0.15)
+    }
+    expect(keys).toBe(BOOT_ROUNDS * BOOT_N)
+    ignite(w)
+    run(w, 0.1)
+    expect(F.has(FAULT.BREACH)).toBe(false)
+    expect(F.has(FAULT.SHOCK)).toBe(false)
+    expect(w.blackout).toBe(false)
+    // 只開機，電沒放掉：聲納不用重新啟動，但電壓太高一樣發不出 ping
+    expect(w.volt).toBeCloseTo(VOLT_KEEP, 3)
+    expect(w.sonarWait).toBe(0)
+    expect(w.jammed).toBe(true)
+    expect(w.ping()).toBe(false)
+    // 慢慢退：退到 VOLT_NOPING 以下才發得出 ping；不會又跳電
+    const t0 = w.t
+    while (w.volt >= VOLT_NOPING && w.t < t0 + 60) run(w, 0.25)
+    expect(w.t - t0).toBeGreaterThan(VOLT_HOLD + (VOLT_KEEP - VOLT_NOPING) / VOLT_DECAY - 1)
+    expect(w.ping()).toBe(true)
+    expect(F.has(FAULT.SHOCK)).toBe(false)
+  })
+
+  it('自動駕駛（RouteBot）也會補破洞、點火（剛好又過載斷電的話一起開機）', () => {
+    for (const names of ['breach,flood=0.3', 'breach,flood=0.3,shock']) {
+      const w = new World(1, 0, { ...planLevel(1), charges: [] })
+      w.autoPing = false
+      const bot = new RouteBot(w.level!)
+      w.debugFault(names, 2)
+      run(w, 0.1)
+      expect(w.blackout, names).toBe(true)
+      const end = w.t + 60
+      while ((w.faults.has(FAULT.BREACH) || w.faults.has(FAULT.SHOCK)) && w.t < end) run(w, 0.5, () => bot.drive(w))
+      expect(w.faults.has(FAULT.BREACH), names).toBe(false)
+      expect(w.faults.has(FAULT.SHOCK), names).toBe(false)
+      expect(w.blackout, names).toBe(false)
+    }
   })
 
   it('自動駕駛（RouteBot）也會輸入開機碼', () => {
