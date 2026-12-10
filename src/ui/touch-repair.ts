@@ -39,11 +39,12 @@ const COOL = 2.5
 const RUB_COOL = 2
 /**
  * 裂縫：一趟至少、最多多長（畫面短邊的幾成，最少幾像素；小範圍：刷太大不算）、往回多少算折返、
- * 一趟裡上下最多晃多少（一趟長度的幾成：畫圈的話從最左邊到最右邊上下差半個圈，不算）
+ * 一趟裡上下最多晃多少（一趟長度的幾成：畫圈的話從最左邊到最右邊上下差半個圈，不算）。
+ * 最長要比畫面上裂縫的焊道（gesture-prompt.ts 的 CRACK_K：至少短邊的三成長）長得多：照著焊道從頭刷到尾也要算
  */
 const RUB_MIN_K = 0.025
 const RUB_MIN_PX = 10
-const RUB_MAX_K = 0.22
+const RUB_MAX_K = 0.5
 const RUB_REV_K = 0.015
 const RUB_REV_PX = 6
 const RUB_FLAT = 0.4

@@ -41,6 +41,12 @@ const BAR_N = 9
 /** 焊道：洞的四周幾個點、離洞多遠（em：跟著字的大小）；裂縫的時候同樣這幾個點排成一條橫線，跟裂縫一樣長 */
 const RING_N = 16
 const RING_R = 2.1
+/**
+ * 焊道最少多大（畫面短邊的幾成）：洞的那一圈的半徑、裂縫那一條的一半。照船上實際的大小畫的話，手機橫拿一圈只有 57 像素、
+ * 裂縫一條 32 像素，比手指還小：看起來像要照著畫的地方，手指卻點不到、畫不準（手勢其實在畫面上哪裡畫都算）
+ */
+const RING_K = 0.16
+const CRACK_K = 0.15
 
 /** 卡片：圓角框，裡面一行 7 格 */
 const IN_W = 7
@@ -242,8 +248,8 @@ export class GesturePrompt {
   private dots: HTMLElement[] = []
   private lit = -1
   private litDir = 0
-  /** 焊道的點現在排成什麼樣子：-1 還沒排、0 洞的一圈、不然是裂縫的一條（一半多長，像素） */
-  private ringMode = -1
+  /** 焊道的點現在排成什麼樣子：NaN 還沒排、負的是洞的一圈（-半徑，像素）、正的是裂縫的一條（一半多長，像素） */
+  private ringMode = NaN
   private px = NaN
   private py = NaN
   private rx = NaN
@@ -416,17 +422,23 @@ export class GesturePrompt {
     this.ring.classList.toggle('empty', !on)
     if (!on) return
     const i = Math.min(SPOTS - 1, F.spotK)
-    // 排成一圈還是一條（裂縫多長照畫面的比例：一公尺幾個像素）
-    const mode = i === 0 ? 0 : Math.max(1, Math.round((CRACK_HL[F.sev[FAULT.BREACH]] * box.w) / w.viewW))
+    // 排成一圈還是一條：裂縫多長照畫面的比例（一公尺幾個像素），兩種都至少是手指畫得到的大小（RING_K、CRACK_K）
+    const crack = i > 0
+    const unit = Math.min(box.w, box.h)
+    const mode = crack
+      ? Math.max(1, Math.round((CRACK_HL[F.sev[FAULT.BREACH]] * box.w) / w.viewW), Math.round(CRACK_K * unit))
+      : -Math.max(1, Math.round(RING_K * unit))
     if (mode !== this.ringMode) {
       this.ringMode = mode
       this.lit = -1
+      // 一圈的半徑：字的大小（RING_R em）跟手指畫得到的大小取大的
+      const r = `max(${RING_R}em, ${-mode}px)`
       for (let j = 0; j < RING_N; j++) {
         // 一圈：從正上面開始順時針（畫面的 y 往下）；一條：從左到右
         const a = -Math.PI / 2 + (2 * Math.PI * j) / RING_N
-        this.dots[j].style.transform = mode === 0
-          ? `translate(${(RING_R * Math.cos(a)).toFixed(3)}em, ${(RING_R * Math.sin(a)).toFixed(3)}em)`
-          : `translate(${Math.round(mode * ((2 * j) / (RING_N - 1) - 1))}px, 0)`
+        this.dots[j].style.transform = crack
+          ? `translate(${Math.round(mode * ((2 * j) / (RING_N - 1) - 1))}px, 0)`
+          : `translate(calc(${r} * ${Math.cos(a).toFixed(3)}), calc(${r} * ${Math.sin(a).toFixed(3)}))`
       }
     }
     toWorld(w.pose(), F.spotU[i], F.spotV[i], tmp)
@@ -437,7 +449,7 @@ export class GesturePrompt {
       this.ring.style.transform = `translate(${scr.x}px, ${scr.y}px)`
     }
     const lit = Math.min(RING_N, Math.floor(weldFrac(w, R) * RING_N))
-    const dir = mode !== 0 || R.turn >= 0 ? 1 : -1
+    const dir = crack || R.turn >= 0 ? 1 : -1
     if (lit === this.lit && dir === this.litDir) return
     this.lit = lit
     this.litDir = dir

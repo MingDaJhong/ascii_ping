@@ -15,7 +15,7 @@ import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/lev
 import { flippedFull, HITBOX, toWorld } from '../src/core/sub'
 import { TMAT } from '../src/core/terrain'
 import {
-  DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOPING, World,
+  DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOMAP, VOLT_NOPING, World,
 } from '../src/core/world'
 
 const step = (F: Faults, t0: number, s: number, throttle = 0): number => {
@@ -1035,6 +1035,25 @@ describe('帶電的礦石、電壓、過載斷電（在世界裡）', () => {
     expect(w.t - t0).toBeGreaterThan(VOLT_HOLD + (VOLT_KEEP - VOLT_NOPING) / VOLT_DECAY - 1)
     expect(w.ping()).toBe(true)
     expect(F.has(FAULT.SHOCK)).toBe(false)
+  })
+
+  it('海圖：電壓 VOLT_NOMAP 以上叫不出來（比發不出 ping 的門檻高：放電的時候海圖先恢復）；碰一下不會；過載斷電、進水斷電、當機也叫不出來', () => {
+    expect(VOLT_NOMAP).toBeGreaterThan(VOLT_NOPING)
+    expect(VOLT_NOMAP).toBeGreaterThan(VOLT_HIT)
+    const w = sea({})
+    w.volt = VOLT_NOMAP + 0.01
+    expect([w.mapDown, w.jammed]).toEqual([true, true])
+    w.volt = (VOLT_NOMAP + VOLT_NOPING) / 2
+    expect([w.mapDown, w.jammed]).toEqual([false, true])
+    w.volt = VOLT_NOPING - 0.01
+    expect([w.mapDown, w.jammed]).toEqual([false, false])
+    w.volt = 0
+    for (const f of ['shock', 'power', 'breach,flood=0.3']) {
+      const v = sea({})
+      v.debugFault(f, 2)
+      run(v, 0.1)
+      expect(v.mapDown, f).toBe(true)
+    }
   })
 
   it('自動駕駛（RouteBot）也會補破洞、點火（剛好又過載斷電的話一起開機）', () => {

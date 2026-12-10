@@ -212,7 +212,7 @@ html[data-input="touch"] .menu-btn {
 
 /*
  * 右上的小地圖（小聲納螢幕 scope.ts）：點了打開海圖。大小照螢幕的短邊（手機橫拿的時候小小的，不擋畫面）。
- * 當機、斷電的時候整個暗掉
+ * 當機、斷電、電壓太高的時候整個暗掉，海圖也叫不出來
  */
 .minimap {
   position: relative;
@@ -249,9 +249,19 @@ html[data-input="touch"] .menu-btn {
   scale: 0.96;
 }
 
+/* 暗掉了（World.mapDown：海圖叫不出來）還是要看得出它在：外框灰灰的、不亮。以前整個 0.35、外框本來就很淡，手機上等於不見了 */
 .minimap.dead {
-  opacity: 0.35;
+  opacity: 0.7;
   filter: grayscale(1);
+  cursor: default;
+}
+
+.minimap.dead:active {
+  scale: 1;
+}
+
+.minimap.dead .scope .base {
+  color: rgba(175, 185, 195, 0.7);
 }
 
 /* 直的畫面（窄的視窗）：信標換到第二行 */

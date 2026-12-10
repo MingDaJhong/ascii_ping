@@ -773,14 +773,14 @@ export class SonarScene {
     return (isHandheld() || new URLSearchParams(location.search).has('home')) && !isStandalone()
   }
 
-  /** 全螢幕的海圖：打開的時候暫停（整個蓋住遊戲畫面）；載入中不開（地形還沒好） */
+  /** 全螢幕的海圖：打開的時候暫停（整個蓋住遊戲畫面）；載入中不開（地形還沒好）；沒電、電壓太高叫不出來（World.mapDown） */
   private toggleChart(open = !this.chartView.isOpen): void {
     if (open === this.chartView.isOpen) return
     if (!open) {
       this.chartView.close()
       return
     }
-    if (this.loading) return
+    if (this.loading || this.world.mapDown) return
     this.toggleMenu(false)
     this.touch.releaseAll()
     this.chart.update(this.world)
@@ -992,8 +992,8 @@ export class SonarScene {
     this.hullRow.classList.toggle('hot', w.dent >= 0.7 || breach || w.blackout)
     this.hullRow.classList.toggle('off', w.dent >= 1 || w.blackout)
     this.hullRow.classList.toggle('hit', w.t - w.dentT < 0.35 && w.dentHit > 0.01)
-    // 當機、斷電、電壓干擾：聲納發不出去，小地圖整個暗掉
-    this.mapBtn.classList.toggle('dead', w.faults.has(FAULT.POWER) || w.blackout || w.faults.has(FAULT.SHOCK) || w.jammed)
+    // 當機、斷電、電壓太高：小地圖整個暗掉，海圖也叫不出來（World.mapDown；電壓退到 VOLT_NOMAP 以下先恢復，比 ping 早）
+    this.mapBtn.classList.toggle('dead', w.mapDown)
     // 自由探索、鍵盤：一開始的幾秒左下角提示按鍵（關卡的開場說明裡有）
     setText(this.hint, inputMode() === 'keyboard' && !w.level && w.t < HINT_T ? HINT : null)
     this.levelHud()

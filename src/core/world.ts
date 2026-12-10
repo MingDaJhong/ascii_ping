@@ -283,6 +283,11 @@ export const VOLT_GRACE = 3
 export const VOLT_KEEP = 0.999
 /** 電壓到這麼高，船殼的電干擾聲納：發不出 ping（自動的也不會發），放電放到這以下才恢復（使用者指定 30%） */
 export const VOLT_NOPING = 0.3
+/**
+ * 電壓到這麼高海圖叫不出來（小地圖也暗掉）：比 VOLT_NOPING 高，放電的時候海圖先恢復、ping 慢一點才恢復
+ * （點火一起開機、留在 VOLT_KEEP 的話大約 16 秒看得到海圖、26 秒發得出 ping；碰一下 VOLT_HIT 不會叫不出來）
+ */
+export const VOLT_NOMAP = 0.6
 /** 過載斷電修好（開機）以後，聲納還要重新啟動這麼多秒才發得出 ping（使用者指定 15 秒：開機碼按完不能就沒事了） */
 export const SONAR_REBOOT = 15
 /** 碰到那一下船殼閃多久（秒，電弧）；過載的那一下畫面的電波紋多久退到斷電時的強度 */
@@ -935,6 +940,14 @@ export class World {
   /** 船殼的電壓太高（VOLT_NOPING 以上）干擾聲納、過載斷電開機以後聲納還在重新啟動（SONAR_REBOOT）：發不出 ping */
   get jammed(): boolean {
     return this.volt >= VOLT_NOPING || this.t < this.sonarT
+  }
+
+  /**
+   * 海圖叫不出來（小地圖也照這個暗掉）：當機、進水斷電、過載斷電、電壓 VOLT_NOMAP 以上。
+   * 聲納重新啟動、電壓在 VOLT_NOPING～VOLT_NOMAP 之間的時候發不出 ping，但看得到海圖（存下來的地圖）
+   */
+  get mapDown(): boolean {
+    return this.blackout || this.faults.has(FAULT.POWER) || this.faults.has(FAULT.SHOCK) || this.volt >= VOLT_NOMAP
   }
 
   /**
