@@ -22,7 +22,8 @@ import { TILE } from '../../core/ocean'
 import { BAYER, CONTRAST, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
 import {
   BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
-  CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, ROCK_LIT, SKIN_FADE, VIGNETTE,
+  CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, PL_BASE, PL_FAT, PL_FLICK, PL_HOT, PL_K,
+  PL_LINE, PL_R, PL_V, ROCK_LIT, SKIN_FADE, VIGNETTE,
 } from '../../core/render'
 import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, ORE_ECHO, ORE_FADE, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
 import {
@@ -102,6 +103,14 @@ const float CHG_BASE = ${f(CHG_BASE)};
 const float CHG_PULSE = ${f(CHG_PULSE)};
 const float CHG_NEAR = ${f(CHG_NEAR)};
 const float CHG_NEAR_K = ${f(CHG_NEAR_K)};
+const float PL_R = ${f(PL_R)};
+const float PL_K = ${f(PL_K)};
+const float PL_LINE = ${f(PL_LINE)};
+const float PL_FAT = ${f(PL_FAT)};
+const float PL_V = ${f(PL_V)};
+const float PL_BASE = ${f(PL_BASE)};
+const float PL_FLICK = ${f(PL_FLICK)};
+const float PL_HOT = ${f(PL_HOT)};
 const float CHG_HZ = ${f(CHG_HZ)};
 const float CHG_SPARK = ${f(CHG_SPARK)};
 const float CHG_HULL = ${f(CHG_HULL)};
@@ -1696,6 +1705,8 @@ uniform vec2 u_nb35;       // 岩層的雜訊座標（x × 0.035）
 uniform vec2 u_nbChg;      // 帶電礦石的礦脈雜訊座標（x × CHG_VEIN）
 uniform bool u_chg;        // 畫面附近有沒有帶電的礦石（沒有的話表面不用查是哪一種岩石）
 uniform int u_chgK;        // 火花擲到第幾次（floor(t × CHG_HZ)，CPU 先算好）
+uniform vec4 u_nbPl;       // 電漿的兩個雜訊的 x 座標（畫面左邊）：x × PL_K + t × PL_DRIFT、x × PL_K 的整數、小數部分（t 很大的時候 float 不夠準，CPU 先拆好）
+uniform vec2 u_plY;        // 電漿第二個雜訊往上滑了多少（-t × PL_DRIFT）的整數、小數部分
 uniform float u_wf;        // 波前多厚
 out vec4 o; // 亮度、材質 + 32 × 是什麼東西
 
@@ -1725,6 +1736,39 @@ void main() {
     v = wv;
     m = wv > 0.0 ? M_BEAM : M_WATER;
     obj = OBJ_WATER;
+    // 電漿：帶電的礦石外面 PL_R 公尺以內的海水，這一格的岩石種類也是帶電的（render.ts 的 base）
+    if (u_chg && ds < PL_R) {
+      float xl = x + u_xoff;
+      float kf = floor(xl / CHUNK_M);
+      int kr = int(kf);
+      if (slotOf(kr) >= 0) {
+        int a = min(CHUNK - 1, int(floor((xl - kf * CHUNK_M) / TEX)));
+        int b = clamp(int(floor((y - Y0) / TEX)), 0, ROWS - 1);
+        float tm = terrAt(kr, a, b).a;
+        if (tm > 2.5 && tm < 3.5) {
+          float z = 1.0 - ds / PL_R;
+          float yk = y * PL_K;
+          float ykf = floor(yk);
+          float t1 = u_nbPl.y + x * PL_K;
+          float f1 = floor(t1);
+          float n1 = vnoiseI(int(u_nbPl.x) + int(f1), t1 - f1, int(ykf), yk - ykf, 73);
+          float t2 = u_nbPl.w + x * PL_K;
+          float f2 = floor(t2);
+          float y2 = u_plY.y + yk;
+          float y2f = floor(y2);
+          float n2 = vnoiseI(int(u_nbPl.z) + int(f2), t2 - f2, int(u_plY.x) + int(y2f), y2 - y2f, 79);
+          float dv = abs(n1 + n2 - 1.0);
+          float pw = PL_LINE + PL_FAT * mps;
+          float fl = 0.6 + 0.4 * sin(u_subT * PL_FLICK + n1 * 11.0);
+          float near = chgNear(x - u_sub.x, y - u_sub.y);
+          float pv = ((dv < pw ? PL_V * (1.0 - dv / pw) : 0.0) * z + PL_BASE * z * z * z) * fl * (1.0 + CHG_NEAR_K * near);
+          if (pv > 0.03) {
+            v = wv + pv;
+            if (pv > wv * 0.6) m = pv > PL_HOT ? M_ZAP : M_PLASMA;
+          }
+        }
+      }
+    }
   } else {
     // 岩石：回波記憶（最近的地形格）+ 探照燈照到的
     float rq = L.g;

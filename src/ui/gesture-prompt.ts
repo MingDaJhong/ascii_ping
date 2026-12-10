@@ -117,8 +117,8 @@ let patText = ''
 const NEXT_H = ['─◀─', '─▶─']
 const NEXT_V = ['▲', '▼']
 function bootPattern(F: Faults, r: number, k: number, blink: boolean): string {
-  // 快取鍵：第幾次斷電、第幾組、畫到第幾步、起點閃不閃，加上這一組的起點和五個方向（換關卡次數歸零也不會拿到舊的圖）
-  let key = ((F.seen[FAULT.SHOCK] * BOOT_ROUNDS + r) * (BOOT_N + 1) + k) * 2 + (blink ? 1 : 0)
+  // 快取鍵：第幾次排碼（開機碼、點火碼）、第幾組、畫到第幾步、起點閃不閃，加上這一組的起點和五個方向（換關卡次數歸零也不會拿到舊的圖）
+  let key = ((F.bootGen * BOOT_ROUNDS + r) * (BOOT_N + 1) + k) * 2 + (blink ? 1 : 0)
   key = key * BOOT_W * BOOT_H + F.bootAt[r]
   for (let i = 0; i < BOOT_N; i++) key = key * 4 + F.boot[r * BOOT_N + i]
   if (key === patKey) return patText
@@ -207,7 +207,13 @@ for (let i = 0; i < SPOTS; i++) {
     ? `破洞 ${i + 1}／${SPOTS}：在畫面上一直畫圈焊補丁，停下來會冷掉，來回刷會燒穿`
     : `裂縫 ${i + 1}／${SPOTS}：在畫面上小範圍左右來回，沿著裂縫焊，停下來會冷掉`)
 }
-const IGNITE_HOW = '點火：按住畫面發動，轉速到綠色時放開'
+/** 點火：先兩組點火碼（跟開機圖形一樣一筆畫），最後按住發動 */
+const IGN_BOOT_HOW: string[] = []
+for (let r = 0; r < BOOT_ROUNDS; r++) IGN_BOOT_HOW.push(`點火 ${r + 1}／${BOOT_ROUNDS + 1}：手指不放、照圖一筆畫出點火圖形（畫錯、放開這一組重來）`)
+const IGNITE_HOW = `點火 ${BOOT_ROUNDS + 1}／${BOOT_ROUNDS + 1}：按住畫面發動，轉速到綠色時放開`
+/** 過載斷電也在的時候：點火一起重新開機（不用另外畫開機圖形） */
+const IGN_BOOT_HOW_Z = IGN_BOOT_HOW.map((s) => s.replace('點火', '點火＋開機'))
+const IGNITE_HOW_Z = IGNITE_HOW.replace('點火', '點火＋開機')
 /** 過載斷電的說明：寫現在畫第幾組 */
 const BOOT_HOW: string[] = []
 for (let r = 0; r < BOOT_ROUNDS; r++) BOOT_HOW.push(`過載斷電：手指不放、照圖一筆畫出開機圖形 ${r + 1}／${BOOT_ROUNDS}（畫錯、放開這一組重來）`)
@@ -295,26 +301,30 @@ export class GesturePrompt {
     const row = this.row
     // 翻覆用搖桿，翹到底了才甩得動（還沒的話卡片暗著、小小的）；觸控板正在修的那一種一定能做
     const live = k !== FAULT.FLIP || F.flipE > 0.8
+    // 破洞剛全部焊好：焊好的樣子（滿的進度條）先留一下才換成點火圖形
+    const done = k === FAULT.BREACH && F.justWelded(t)
     let used = 0
     if (k === FAULT.JAM) {
       for (let i = 0; i < F.seqN && used < CELLS; i++) {
         const key = SEQ_KEYS[F.seq[i]]
         this.cell(row.cells[used++], FLICK[key], i < F.seqK ? 'flk done' : i === F.seqK ? FLICK_NEXT[key] : 'flk idle')
       }
-    } else if (k === FAULT.SHOCK) {
+    } else if (k === F.bootFor && !done) {
       // 剛畫完一組：整組畫好的圖留一下再換下一組
       const prev = F.bootR > 0 && F.bootK === 0 && t - F.bootT < BOOT_SHOW
       const pat = bootPattern(F, prev ? F.bootR - 1 : F.bootR, prev ? BOOT_N : F.bootK, Math.floor(t / 0.3) % 2 === 1)
       this.cell(row.cells[used++], pat, t < F.bootLock ? BOOT_LOCK : BOOT_LIVE)
-    } else if (k === F.spinFor) this.cell(row.cells[used++], this.spinCard(w), F.spinIn(t) ? SPIN_HOT : SPIN_LIVE)
+    } else if (k === F.spinFor && !done) this.cell(row.cells[used++], this.spinCard(w), F.spinIn(t) ? SPIN_HOT : SPIN_LIVE)
     else this.cell(row.cells[used++], this.icon(w, k, R), live ? 'live' : 'wait')
     for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
-    setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)]
-      : k === FAULT.BREACH ? (F.igniting ? IGNITE_HOW : SPOT_HOW[Math.min(SPOTS - 1, F.spotK)]) : HOW_TOUCH[k])
-    // 過載斷電、舵卡死不畫進度條：卡片上看得到畫到哪裡、按到哪一個（過載斷電的說明寫第幾組），矮的手機上省一行
-    this.progress(row, k === FAULT.JAM || k === FAULT.SHOCK ? -1 : this.progOf(w, k, R))
-    // 破洞換到點火：卡片從一格變成轉速表，要重量
-    const shape = k * 2 + (live ? 1 : 0) + 1 + (k === FAULT.BREACH && F.igniting ? 100 : 0)
+    const br = Math.min(BOOT_ROUNDS - 1, F.bootR)
+    setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[br]
+      : k === FAULT.BREACH ? (!F.igniting || done ? SPOT_HOW[Math.min(SPOTS - 1, F.spotK)]
+        : F.sev[FAULT.SHOCK] > 0 ? (F.ignBoot ? IGN_BOOT_HOW_Z[br] : IGNITE_HOW_Z) : F.ignBoot ? IGN_BOOT_HOW[br] : IGNITE_HOW) : HOW_TOUCH[k])
+    // 開機圖形、點火圖形、舵卡死不畫進度條：卡片上看得到畫到哪裡、按到哪一個（說明寫第幾組），矮的手機上省一行
+    this.progress(row, k === FAULT.JAM || (k === F.bootFor && !done) ? -1 : this.progOf(w, k, R))
+    // 破洞換到點火（圖形、轉速表）：卡片的大小變了，要重量
+    const shape = k * 2 + (live ? 1 : 0) + 1 + (k === FAULT.BREACH && F.igniting && !done ? (F.ignBoot ? 100 : 200) : 0)
     const fb = w.t - F.fbT < FB
     this.el.classList.toggle('good', fb && F.fbOk)
     this.el.classList.toggle('bad', fb && !F.fbOk)
@@ -371,7 +381,7 @@ export class GesturePrompt {
     const F = w.faults
     let p = F.prog[k]
     if (k === FAULT.FREEZE && R.pad === k) p += R.crack / NEED_ICE[F.sev[k]]
-    if (k === FAULT.BREACH && R.pad === k && !F.igniting) p += weldFrac(w, R) / SPOTS
+    if (k === FAULT.BREACH && R.pad === k && !F.igniting) p += weldFrac(w, R) * F.spotLeft
     return p
   }
 

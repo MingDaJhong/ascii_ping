@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, impactFault, JAM_WORSEN, MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T,
-  NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, TANGLE_WORSEN, WELD_EARLY, WELD_LATE, WELD_PTS, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
+  NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, TANGLE_WORSEN, WELD_EARLY, WELD_LATE, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
 import { RouteBot } from '../src/core/level/level'
 import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/level/plan'
@@ -37,6 +37,7 @@ const hitQte = (F: Faults, t0: number): number => {
 // 破洞改成三處、七成斷電、點火（還在調）：舊的設計的兩個測試先跳過，定案以後照新的設計改寫
 const NEED_PATCH = [0, 3, 4, 5]
 const POWER_BACK = 0.6
+const WELD_PTS = [0, 2, 2, 3]
 
 describe('故障：修法', () => {
   it('翻覆：← → 交替才算（同一邊連按不算），按夠就扶正；不按的話進度慢慢退', () => {

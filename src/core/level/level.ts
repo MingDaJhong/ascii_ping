@@ -259,23 +259,26 @@ export class RouteBot {
       if (!F.spinning) w.press('space')
       else if (F.spinIn(t)) w.release('space')
     }
-    // 過載斷電：照順序輸入開機碼（跟玩家一樣每 0.14 秒按一個；斷電了，方向鍵只拿來輸入開機碼，船不會動）
-    if (F.has(FAULT.SHOCK)) {
+    // 過載斷電、點火：照順序輸入開機碼、點火碼（跟玩家一樣每 0.14 秒按一個；斷電了，方向鍵只拿來輸入碼，船不會動）
+    if (F.bootFor >= 0) {
       this.repairing += dt
       if (t - this.pressAt >= 0.14) {
         this.pressAt = t
-        w.press(SEQ_KEYS[F.bootNext])
+        // 開完機換點火碼的那一格還沒排好（-1）：等下一格
+        if (F.bootNext >= 0) w.press(SEQ_KEYS[F.bootNext])
       }
       w.input.x = w.input.y = 0
       return true
     }
-    const flip = F.has(FAULT.FLIP) && F.flipE > 0.8
-    if (!flip && !F.has(FAULT.TANGLE) && !F.has(FAULT.JAM)) return false
+    // 一次修一種（跟玩家一樣照 Faults.focus：別的按了不算）
+    const fk = F.focus
+    const flip = fk === FAULT.FLIP && F.flipE > 0.8
+    if (!flip && fk !== FAULT.TANGLE && fk !== FAULT.JAM) return false
     this.repairing += dt
     if (t - this.pressAt >= 0.14) {
       this.pressAt = t
       this.alt ^= 1
-      const key: FaultKey = F.has(FAULT.JAM) ? SEQ_KEYS[F.seq[F.seqK]] : flip ? (this.alt ? 'left' : 'right') : this.alt ? 'up' : 'down'
+      const key: FaultKey = fk === FAULT.JAM ? SEQ_KEYS[F.seq[F.seqK]] : flip ? (this.alt ? 'left' : 'right') : this.alt ? 'up' : 'down'
       w.press(key)
       this.key = key
     }

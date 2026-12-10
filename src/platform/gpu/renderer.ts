@@ -22,7 +22,7 @@
 import { SX, SY } from '../../core/field'
 import { MAT_COUNT } from '../../core/grid'
 import { GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
-import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, makeAim, viewOf, type View } from '../../core/render'
+import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, makeAim, PL_DRIFT, PL_K, viewOf, type View } from '../../core/render'
 import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
@@ -701,6 +701,12 @@ export class GpuRenderer {
     const nc = x0 * CHG_VEIN
     pf.f2('u_nbChg', Math.floor(nc), nc - Math.floor(nc))
     pf.i('u_chg', chargeNear(w, x0, viewW) ? 1 : 0).i('u_chgK', Math.floor(t * CHG_HZ))
+    // 電漿的雜訊座標（render.ts 的 base：x × PL_K + t × PL_DRIFT、x × PL_K、y × PL_K - t × PL_DRIFT）
+    const p1 = x0 * PL_K + t * PL_DRIFT
+    const p2 = x0 * PL_K
+    const py = -t * PL_DRIFT
+    pf.f4('u_nbPl', Math.floor(p1), p1 - Math.floor(p1), Math.floor(p2), p2 - Math.floor(p2))
+    pf.f2('u_plY', Math.floor(py), py - Math.floor(py))
     pf.f('u_wf', Math.max(0.2, 1.1 * mps))
     const pose = w.pose()
     pf.f2('u_sub', pose.x - x0, pose.y)

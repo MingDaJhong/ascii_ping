@@ -15,12 +15,15 @@
  *   過幾秒會自己恢復（暫時的）；空白鍵抓時機重新開機可以快一點
  * - 船殼破洞（BREACH）：撞岩壁、被火山打到、翻覆了還頂著岩壁開的損傷累積到滿（World.dent，不會自己消退）就裂開，
  *   船殼上 SPOTS 處要補：一個洞加兩條橫向的裂縫（spotU、spotV；洞最先補：進水最多）。開始進水：越來越重、往下沉，
- *   補好一處進水就慢一點（SPOT_LEAK）；水到 World 的 FLOOD_OFF（七成）整艘斷電、沉到底。
- *   鍵盤一處焊一道：軌道上幾個焊點（洞 WELD_PTS 個、裂縫 CRACK_PTS 個，很窄），游標經過的時候按空白鍵焊上
+ *   補好一處進水就慢一點（SPOT_LEAK）；水到 World 的 FLOOD_OFF（兩成半）整艘斷電、沉到底。
+ *   鍵盤一處焊幾道（洞 HOLE_PASS 道、裂縫 CRACK_PASS 道，加起來最少 5 道）：每一道軌道上 WELD_MIN～WELD_MAX 個焊點
+ *   （輪流：每一輪 2、3、4 個各一次，順序照雜湊；很窄），游標經過的時候按空白鍵焊上
  *   （變綠、一直記著，哪一趟焊的都算），每個都焊上就補好這一處。按在沒有焊點的地方會燒穿：水一下子衝進來一點（WELD_SURGE）、
  *   一下子不能按，但焊上的不會掉（以前漏掉一個、按錯一下就整道重來，覺得有按到卻一直重來，修不好）。游標也比冰封、當機快。
  *   觸控：洞畫圈、裂縫小範圍左右來回（ui/touch-repair.ts）。斷電、沉到底了也焊得了（補丁是手動焊的，不用電）；
- *   斷電了才補好的話最後還要點火（igniting：跟螺旋槳試轉一樣按住、轉速到綠色的時候放開），有電了抽水機才會抽水
+ *   斷電了才補好的話最後還要點火（igniting）：先輸入兩組點火碼（跟過載斷電的開機碼同一套：鍵盤方向鍵、觸控一筆畫），
+ *   再跟螺旋槳試轉一樣按住、轉速到綠色的時候放開；有電了抽水機才會抽水。點火是整艘重新開機：過載斷電、當機一起好
+ *   （不用另外輸入開機碼；過載斷電的電壓不會放掉，World 照 shockKeep 留著慢慢退）
  * - 螺旋槳損壞（PROP）：螺旋槳轉著的時候打到、磨到岩石（倒車撞上去、翻覆了船尾頂著海底還催油門）：葉片打彎，推力剩一點、
  *   轉起來一頓一頓、整艘抖。修法：按住空白鍵試轉（轉速從 0 一直升），轉速到綠色那一段的時候放開（校正一次）；
  *   太早、太晚放開，或按著不放超轉，都算失敗。跟其他的都不一樣：要看著量表按住、抓放開的時機
@@ -52,19 +55,30 @@ export const NEED_TANGLE = [0, 8, 12, 16]
 export const NEED_ICE = [0, 2, 3, 4]
 /**
  * 破洞：船殼上要補幾處（一個洞 + 兩條橫向的裂縫；第 0 處是洞，最先補）、每一處進水佔多少（補好一處，進水跟著慢下來）、
- * 裂縫多長（一半，公尺；照嚴重程度）、鍵盤焊一條裂縫有幾個焊點（洞的照 WELD_PTS）
+ * 裂縫多長（一半，公尺；照嚴重程度）
  */
 export const SPOTS = 3
 export const SPOT_LEAK = [0.5, 0.25, 0.25]
 export const CRACK_HL = [0, 1.3, 1.7, 2.1]
-export const CRACK_PTS = 2
 /**
- * 破洞：游標掃一趟幾秒（比冰封、當機的 QTE_T 快）、補洞那一道有幾個焊點、每個焊點多寬（0～1 的比例）。
- * 危急的一趟 0.9 秒、3 個焊點、每個 0.1：游標在一個焊點上不到 0.1 秒
+ * 破洞：游標掃一趟幾秒（比冰封、當機的 QTE_T 快）、每個焊點多寬（0～1 的比例）、每一處有幾個焊點（照雜湊，洞、裂縫一樣：
+ * 使用者指定 2～4 個；外面有水壓，焊起來不輕鬆）。危急的一趟 0.9 秒、每個 0.1：游標在一個焊點上不到 0.1 秒
  */
 export const WELD_T = [0, 1.2, 1.05, 0.9]
-export const WELD_PTS = [0, 2, 2, 3]
 export const WELD_W = [0, 0.14, 0.12, 0.1]
+export const WELD_MIN = 2
+export const WELD_MAX = 4
+/**
+ * 破洞（鍵盤）：每一處要焊幾道。洞照嚴重程度（洞越大補丁越大片）、裂縫一道；加起來最少 5 道（使用者指定）。
+ * 焊好一道，這一處就漏得少一點（觸控是一處一次補好：洞畫滿圈、裂縫來回滿趟）
+ */
+export const HOLE_PASS = [0, 3, 4, 5]
+export const CRACK_PASS = 1
+/**
+ * 破洞全部焊好、斷電了要點火的時候：焊好的樣子（滿的進度條、全部焊上的軌道）先留幾秒才換成點火碼。
+ * 不然最後一道一焊完提示馬上換掉，進度條還沒走到滿，看起來像沒焊完
+ */
+export const DONE_SHOW = 0.5
 /**
  * 破洞：按空白鍵的判定比畫面上的焊點寬一點（秒）。眼睛看到游標在焊點上才按，畫面晚一兩格才顯示、手指還要反應，
  * 真的按下去的時候游標已經往前走了（危急的游標一秒走過整條軌道 1.1 倍，晚 0.05 秒就是半個焊點），
@@ -76,13 +90,13 @@ export const WELD_EARLY = 0.03
 /** 破洞：按錯一下（燒穿）水一下子多進多少（0～1，跟 World.flood 一樣） */
 export const WELD_SURGE = 0.05
 /**
- * 破洞：三處都還沒補的話幾秒進滿（World 的 FLOOD_OFF 七成就斷電：31／22／17 秒）。補好一處進水慢一點（SPOT_LEAK），
- * 先補洞的話進水剩一半。危急的三處加起來 7 個焊點：來得及（漏掉幾趟、燒穿一兩次也還來得及），但是一邊開一邊修的話很緊
+ * 破洞：三處都還沒補的話幾秒進滿（外面有水壓，進得很快；World 的 FLOOD_OFF 兩成半就斷電：4.5／3.3／2.5 秒）。
+ * 補好一處（鍵盤：焊好一道）進水慢一點（SPOT_LEAK），先補洞的話進水剩一半。大部分會斷電、要點火；手腳很快才補得完不斷電
  */
-export const FLOOD_T = [0, 44, 32, 24]
+export const FLOOD_T = [0, 18, 13, 10]
 /**
- * 點火（破洞斷電了才補好的話）：按住多久轉速到最快（秒）、綠色那一段多寬。只要一次、比螺旋槳的寬：
- * 洞已經焊好了，點火是最後一下（失敗只是嗆到，一下子不能按，不會退）
+ * 點火（破洞斷電了才補好的話）：先輸入 BOOT_ROUNDS 組點火碼（跟過載斷電的開機碼同一套），最後按住發動：
+ * 按住多久轉速到最快（秒）、綠色那一段多寬。只要一次、比螺旋槳的寬（失敗只是嗆到，一下子不能按，不會退）
  */
 export const IGN_T = 1.1
 export const IGN_W = 0.24
@@ -94,6 +108,11 @@ export const SPIN_W = [0, 0.22, 0.16, 0.12]
 export const SPIN_OVER = 0.08
 /** 破洞的大小（半徑，公尺；畫面用） */
 export const HOLE_R = [0, 0.55, 0.8, 1.05]
+/**
+ * 鍵盤一次修一種（focus）：照這個順序，前面的修好了才換下一種（提示一次只演一種，按鍵也只算這一種：看不到的那一種不會被按到）。
+ * 破洞最先（一直在進水）；過載斷電整艘沒電，什麼都不能動；當機最後（會自己恢復）
+ */
+export const KEY_ORDER: readonly number[] = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
 /** 舵卡死：照順序按幾個方向鍵 */
 export const SEQ_N = [0, 3, 4, 5]
 /**
@@ -216,9 +235,19 @@ export class Faults {
   qteAt = 0.5
   qteLock = -Infinity
   /** 破洞：這一道的焊點在軌道的哪裡（0～1，由左到右）、幾個、焊上了哪幾個（位元；一直記著，焊好這一道才換新的） */
-  readonly weldAt = new Float64Array(4)
+  readonly weldAt = new Float64Array(WELD_MAX)
   weldN = 0
   weldHit = 0
+  /** 破洞（鍵盤）：這一處焊好幾道、要焊幾道；全部焊好幾道、全部要焊幾道（進度條照這個：每一道一樣多） */
+  passK = 0
+  passN = 0
+  passDone = 0
+  passAll = 0
+  /** 破洞：什麼時候焊完開始點火的（DONE_SHOW） */
+  ignT = -Infinity
+  /** 破洞：焊點數的袋子（2、3、4 各一個，打亂了一個一個拿，拿完再裝：每一輪三種都會出現，不會一直都是 2 個） */
+  private readonly weldBag = new Uint8Array(WELD_MAX - WELD_MIN + 1)
+  private bagK = WELD_MAX - WELD_MIN + 1
   /** 破洞按錯燒穿了：水要一下子多進多少（World 拿去加在 flood 上，用完歸零） */
   surge = 0
   /** 破洞：船艙的水進滿了（World 每一步設；燒穿不再進水）、進水斷電了（World 每一步設；這時候補好要點火） */
@@ -229,6 +258,8 @@ export class Faults {
   readonly spotV = new Float64Array(SPOTS)
   spotK = 0
   igniting = false
+  /** 點火：還在輸入點火碼（輸完才按住發動） */
+  ignBoot = false
   /** 試轉（螺旋槳損壞、破洞的點火）：正在按著嗎、是哪一種（FAULT）、什麼時候開始按的、綠色那一段的中心（0～1） */
   spinning = false
   spinK = -1
@@ -238,9 +269,14 @@ export class Faults {
   powerLeft = 0
   /**
    * 過載斷電：開機碼（SEQ_KEYS 的第幾個，BOOT_ROUNDS 組 × BOOT_N 個）、每一組從哪一點開始畫（觸控的圖形用；x + BOOT_W × y）、
-   * 現在第幾組、這一組按到第幾個、上一組什麼時候按完（畫面亮一下）、按錯以後什麼時候才能再按
+   * 現在第幾組、這一組按到第幾個、上一組什麼時候按完（畫面亮一下）、按錯以後什麼時候才能再按。
+   * 破洞的點火也用這一套（bootOwn：這幾組碼是哪一種的；兩種一起來的話先開機，開完機點火碼重排）、排過幾次（畫面的快取用）
    */
   readonly boot = new Uint8Array(BOOT_ROUNDS * BOOT_N)
+  bootOwn = -1
+  bootGen = 0
+  /** 過載斷電是跟著點火一起開機的（World 看到了：電壓不放掉，留著慢慢退；用完歸零） */
+  shockKeep = false
   readonly bootAt = new Uint8Array(BOOT_ROUNDS)
   bootR = 0
   bootK = 0
@@ -296,15 +332,20 @@ export class Faults {
     this.powerLeft = 0
     this.strain = 0
     this.weldN = this.weldHit = 0
+    this.passK = this.passN = this.passDone = this.passAll = 0
+    this.ignT = -Infinity
+    this.bagK = this.weldBag.length
     this.surge = 0
     this.full = false
     this.dark = false
     this.spotK = 0
-    this.igniting = false
+    this.igniting = this.ignBoot = false
     this.spinning = false
     this.spinK = -1
     this.bootR = this.bootK = 0
     this.bootT = this.bootLock = -Infinity
+    this.bootOwn = -1
+    this.shockKeep = false
   }
 
   /**
@@ -335,21 +376,39 @@ export class Faults {
     if (k === FAULT.BREACH) this.newWeld()
     if (k === FAULT.PROP) this.newSpin()
     if (k === FAULT.SHOCK) {
-      this.newBoot()
-      // 整艘跳電了：當機不用另外修（反正要整個重新開機）；螺旋槳試轉到一半的放掉
-      if (this.sev[FAULT.POWER] > 0) {
-        this.sev[FAULT.POWER] = 0
-        this.prog[FAULT.POWER] = 0
-        this.powerLeft = 0
-      }
-      this.spinning = false
+      // 開機碼：有破洞的話等破洞修完再排（破洞斷電了的話點火一起開機，不用另外輸入）
+      if (this.bootFor === FAULT.SHOCK) this.newBoot(FAULT.SHOCK)
+      // 整艘跳電了：當機不用另外修（反正要整個重新開機）；螺旋槳試轉到一半的放掉（點火的不放：點火一起開機）
+      this.clearPower()
+      if (this.spinK !== FAULT.BREACH) this.spinning = false
     }
     this.strain = 0
     return true
   }
 
+  /** 系統當機不用另外修了（過載斷電、點火：反正整艘重新開機） */
+  private clearPower(): void {
+    if (this.sev[FAULT.POWER] === 0) return
+    this.sev[FAULT.POWER] = 0
+    this.prog[FAULT.POWER] = 0
+    this.powerLeft = 0
+  }
+
+  /** 鍵盤現在修哪一種（KEY_ORDER 裡第一個有的；沒有是 -1）。一次只修一種：提示只演這一種、按鍵只算這一種 */
+  get focus(): number {
+    for (const k of KEY_ORDER) if (this.sev[k] > 0) return k
+    return -1
+  }
+
   /** 變嚴重（舵卡死：順序重排、更長；系統當機：時間加長） */
   private worsen(k: number, sev: number): void {
+    // 破洞變大：洞還沒補完的話多焊幾道（進度條的分母跟著加）
+    if (k === FAULT.BREACH && this.spotK === 0) {
+      const add = HOLE_PASS[sev] - HOLE_PASS[this.sev[k]]
+      this.passN += add
+      this.passAll += add
+      this.prog[k] = this.passDone / this.passAll
+    }
     this.sev[k] = sev
     if (k === FAULT.JAM) this.jam(sev)
     if (k === FAULT.POWER) this.powerLeft = Math.max(this.powerLeft, POWER_T[sev])
@@ -381,15 +440,31 @@ export class Faults {
   }
 
   /**
-   * 破洞：下一道的焊點（一趟 WELD_PTS 個）。軌道切成幾段、每段裡放一個（不在段的邊上）：
-   * 不會擠在一起（兩個之間最少隔一段的六成）、不會在最邊邊（游標在邊上折返，停留比較久，太好抓）
+   * 破洞：下一道的焊點（WELD_MIN～WELD_MAX 個：從袋子裡拿，袋子空了裝 2、3、4 各一個再打亂；跟上一道一樣多的話換一個）。
+   * 軌道切成幾段、每段裡放一個（不在段的邊上）：不會擠在一起（兩個之間最少隔一段的七成：4 個的時候 0.14，
+   * 跟最寬的焊點一樣，不會黏成一塊）、不會在最邊邊（游標在邊上折返，停留比較久，太好抓）
    */
   private newWeld(): void {
-    const n = this.spotK === 0 ? WELD_PTS[this.sev[FAULT.BREACH]] : CRACK_PTS
+    const B = this.weldBag
+    if (this.bagK >= B.length) {
+      for (let i = 0; i < B.length; i++) B[i] = WELD_MIN + i
+      for (let i = B.length - 1; i > 0; i--) {
+        const j = Math.floor(this.rnd() * (i + 1))
+        const x = B[i]
+        B[i] = B[j]
+        B[j] = x
+      }
+      if (B[0] === this.weldN) {
+        B[0] = B[1]
+        B[1] = this.weldN
+      }
+      this.bagK = 0
+    }
+    const n = B[this.bagK++]
     const seg = 0.8 / n
     this.weldN = n
     this.weldHit = 0
-    for (let i = 0; i < n; i++) this.weldAt[i] = 0.1 + seg * (i + 0.3 + 0.4 * this.rnd())
+    for (let i = 0; i < n; i++) this.weldAt[i] = 0.1 + seg * (i + 0.35 + 0.3 * this.rnd())
   }
 
   /**
@@ -416,14 +491,21 @@ export class Faults {
     this.holeU = this.spotU[0]
     this.holeV = this.spotV[0]
     this.spotK = 0
-    this.igniting = false
+    this.passK = 0
+    this.passN = HOLE_PASS[sev]
+    this.passDone = 0
+    this.passAll = HOLE_PASS[sev] + (SPOTS - 1) * CRACK_PASS
+    this.weldN = 0
+    this.bagK = this.weldBag.length
+    this.igniting = this.ignBoot = false
   }
 
-  /** 破洞：這時候進水佔幾成（還沒補的那幾處加起來；都補好了是 0） */
+  /** 破洞：這時候進水佔幾成（還沒補的那幾處加起來，正在補的那一處焊好幾道就少幾份；都補好了是 0） */
   get leak(): number {
     if (this.sev[FAULT.BREACH] === 0 || this.igniting) return 0
     let s = 0
     for (let i = this.spotK; i < SPOTS; i++) s += SPOT_LEAK[i]
+    if (this.spotK < SPOTS && this.passN > 0) s -= (SPOT_LEAK[this.spotK] * this.passK) / this.passN
     return s
   }
 
@@ -433,10 +515,12 @@ export class Faults {
   }
 
   /**
-   * 過載斷電：兩組開機碼。每一組是橫 3 直 2 的點上一筆畫 BOOT_N 步（每一點都至少有兩個鄰居，不走回頭也不會卡住）：從隨便一點開始，每一步往上下左右走一格，
+   * 過載斷電的開機碼、破洞的點火碼（owner：哪一種的），兩組。每一組是橫 3 直 2 的點上一筆畫 BOOT_N 步（每一點都至少有兩個鄰居，不走回頭也不會卡住）：從隨便一點開始，每一步往上下左右走一格，
    * 不走出格子、不馬上走回頭（觸控一筆畫的時候往回畫分不出是不是在修正；鍵盤看起來也比較像一組密碼）
    */
-  private newBoot(): void {
+  private newBoot(owner: number): void {
+    this.bootOwn = owner
+    this.bootGen++
     this.bootR = this.bootK = 0
     this.bootLock = -Infinity
     const dx = [-1, 1, 0, 0]
@@ -465,17 +549,29 @@ export class Faults {
     }
   }
 
-  /** 過載斷電：現在要按的那一個方向鍵（SEQ_KEYS 的第幾個；沒有在斷電是 -1） */
+  /**
+   * 方向鍵現在拿來輸入哪一種的碼：過載斷電的開機碼（先：整艘跳電，什麼都不能動）、破洞點火的點火碼；都沒有是 -1
+   */
+  get bootFor(): number {
+    if (this.igniting && this.ignBoot) return FAULT.BREACH
+    // 過載斷電等破洞修完（一次修一種；破洞斷電了的話點火一起開機）
+    return this.sev[FAULT.SHOCK] > 0 && this.sev[FAULT.BREACH] === 0 ? FAULT.SHOCK : -1
+  }
+
+  /** 開機碼、點火碼：現在要按的那一個方向鍵（SEQ_KEYS 的第幾個；沒有要輸入是 -1） */
   get bootNext(): number {
-    return this.sev[FAULT.SHOCK] > 0 ? this.boot[this.bootR * BOOT_N + this.bootK] : -1
+    const k = this.bootFor
+    return k < 0 || this.bootOwn !== k ? -1 : this.boot[this.bootR * BOOT_N + this.bootK]
   }
 
   /**
-   * 過載斷電：按了一個方向（鍵盤的方向鍵、觸控一筆畫裡的一步）。照順序的話往下一個，這一組按完換下一組，兩組都按完開機；
-   * 按錯這一組從頭來（同一組），一下子不能再按。回傳有沒有用掉（斷電的時候方向一律用掉）
+   * 開機碼、點火碼：按了一個方向（鍵盤的方向鍵、觸控一筆畫裡的一步）。照順序的話往下一個，這一組按完換下一組，兩組都按完：
+   * 過載斷電的話開機、點火的話換按住發動；按錯這一組從頭來（同一組），一下子不能再按。回傳有沒有用掉（要輸入的時候方向一律用掉）
    */
   bootPress(key: FaultKey, t: number): boolean {
-    if (this.sev[FAULT.SHOCK] === 0 || key === 'space') return false
+    const k = this.bootFor
+    if (k < 0 || key === 'space') return false
+    if (this.bootOwn !== k) this.newBoot(k)
     if (t < this.bootLock) return true
     if (key === SEQ_KEYS[this.boot[this.bootR * BOOT_N + this.bootK]]) {
       this.bootK++
@@ -485,20 +581,26 @@ export class Faults {
         this.bootR++
         this.bootT = t
         if (this.bootR >= BOOT_ROUNDS) {
-          this.fixed(FAULT.SHOCK, t)
+          if (k === FAULT.SHOCK) this.fixed(FAULT.SHOCK, t)
+          else {
+            // 點火碼輸完了：最後按住發動（點火碼留著給畫面演完最後一組）
+            this.ignBoot = false
+            this.newSpin()
+          }
           return true
         }
       }
     } else this.bootFail(t)
-    this.prog[FAULT.SHOCK] = (this.bootR * BOOT_N + this.bootK) / (BOOT_ROUNDS * BOOT_N)
+    if (k === FAULT.SHOCK) this.prog[FAULT.SHOCK] = (this.bootR * BOOT_N + this.bootK) / (BOOT_ROUNDS * BOOT_N)
     return true
   }
 
-  /** 過載斷電：這一組重來（按錯；觸控一筆畫到一半放開了） */
+  /** 開機碼、點火碼：這一組重來（按錯；觸控一筆畫到一半放開了） */
   bootFail(t: number): void {
-    if (this.sev[FAULT.SHOCK] === 0) return
+    const k = this.bootFor
+    if (k < 0) return
     this.bootK = 0
-    this.prog[FAULT.SHOCK] = this.bootR / BOOT_ROUNDS
+    if (k === FAULT.SHOCK) this.prog[FAULT.SHOCK] = this.bootR / BOOT_ROUNDS
     this.feedback(false, t)
     this.bootLock = t + BOOT_LOCK
   }
@@ -515,13 +617,15 @@ export class Faults {
   /** 現在要抓時機（游標）的是哪一種：破洞、冰封、當機（輪到試轉：螺旋槳、破洞的點火，沒有的時候是 -1） */
   get qteFor(): number {
     const k = this.spaceFor
+    if (k !== this.focus) return -1
     return k === FAULT.PROP || (k === FAULT.BREACH && this.igniting) ? -1 : k
   }
 
   /** 空白鍵（觸控：按住）現在是按住試轉的哪一種：螺旋槳、破洞的點火（-1 = 不是試轉） */
   get spinFor(): number {
     const k = this.spaceFor
-    return k === FAULT.PROP || (k === FAULT.BREACH && this.igniting) ? k : -1
+    if (k !== this.focus) return -1
+    return k === FAULT.PROP || (k === FAULT.BREACH && this.igniting && !this.ignBoot) ? k : -1
   }
 
   /** 游標掃一趟幾秒（破洞比較快） */
@@ -626,9 +730,10 @@ export class Faults {
     if (k === FAULT.JAM) this.jamY = 0
     if (k === FAULT.POWER) this.powerLeft = 0
     if (k === this.spinK) this.spinning = false
-    if (k === FAULT.BREACH) this.igniting = false
-    if (k === FAULT.SHOCK) {
+    if (k === FAULT.BREACH) this.igniting = this.ignBoot = false
+    if (k === this.bootOwn) {
       this.bootR = this.bootK = 0
+      this.bootOwn = -1
       this.bootT = t
     }
   }
@@ -646,19 +751,23 @@ export class Faults {
    */
   press(key: FaultKey, t: number): boolean {
     let used = false
-    // 過載斷電：方向鍵只拿來輸入開機碼（沒有電：壓艙水、螺旋槳、舵都動不了，翻覆、纏住、舵卡死等開機以後再修）
-    if (key !== 'space' && this.sev[FAULT.SHOCK] > 0) return this.bootPress(key, t)
+    // 過載斷電、點火：方向鍵只拿來輸入開機碼、點火碼（沒有電：壓艙水、螺旋槳、舵都動不了，翻覆、纏住、舵卡死等有電以後再修）
+    if (key !== 'space' && this.bootFor >= 0) return this.bootPress(key, t)
+    // 一次修一種（focus）：別的等著，按了不算
+    const fk = this.focus
     // 翻覆：← → 交替（同一邊連按不算）
-    if (key === 'left' || key === 'right') used = this.rockLR(key === 'left' ? -1 : 1, t)
+    if (fk === FAULT.FLIP && (key === 'left' || key === 'right')) used = this.rockLR(key === 'left' ? -1 : 1, t)
     // 纏住：↑ ↓ 連按（交替比較快：同一個鍵連按只算一半）
-    if (key === 'up' || key === 'down') used = this.jerk(key === 'up' ? 1 : -1, t) || used
-    // 舵卡死：照順序按（翻覆、纏住在用的鍵也照樣算：兩種一起來的時候不會卡死；按錯了也不算錯）
-    if (key !== 'space' && this.nudge(key, t, used)) used = true
+    if (fk === FAULT.TANGLE && (key === 'up' || key === 'down')) used = this.jerk(key === 'up' ? 1 : -1, t)
+    // 舵卡死：照順序按（按錯了也不算錯）
+    if (fk === FAULT.JAM && key !== 'space' && this.nudge(key, t)) used = true
     // 破洞（焊點）、冰封、系統當機：空白鍵抓時機；螺旋槳：按住試轉（放開在 release）
     if (key === 'space') {
       const k = this.spaceFor
-      if (k < 0) return used
+      if (k < 0 || k !== fk) return used
       if (this.spinFor >= 0) return this.spinStart(t)
+      // 點火碼還沒輸完：空白鍵沒有用（不算錯，焊好的洞不會燒穿）
+      if (k === FAULT.BREACH && this.igniting) return true
       if (t < this.qteLock) return true
       if (k === FAULT.BREACH) this.weldPress(t)
       else if (this.qteIn(t)) this.hit(k, t)
@@ -689,12 +798,35 @@ export class Faults {
     if (i >= 0) {
       this.weldHit |= 1 << i
       this.feedback(true, t)
-      if (this.weldHit === (1 << this.weldN) - 1) this.hit(FAULT.BREACH, t)
+      if (this.weldHit === (1 << this.weldN) - 1) this.pass(t)
       return
     }
     this.feedback(false, t)
     this.qteLock = t + QTE_LOCK
     if (!this.full) this.surge += WELD_SURGE
+  }
+
+  /** 破洞（鍵盤）：焊好一道。這一處的道數都焊完了就補好這一處（hit），不然換下一道的焊點 */
+  private pass(t: number): void {
+    this.passK++
+    this.passDone++
+    if (this.passK >= this.passN) {
+      this.hit(FAULT.BREACH, t)
+      return
+    }
+    this.feedback(true, t)
+    this.prog[FAULT.BREACH] = this.passDone / this.passAll
+    this.newWeld()
+  }
+
+  /** 破洞：正在補的那一處還沒焊的道數佔全部的幾成（觸控一處一次補好：畫到一半的圈照這個算進度） */
+  get spotLeft(): number {
+    return this.passAll > 0 ? (this.passN - this.passK) / this.passAll : 0
+  }
+
+  /** 破洞剛全部焊好、要點火了：還在演焊好的樣子嗎（DONE_SHOW） */
+  justWelded(t: number): boolean {
+    return this.igniting && t - this.ignT < DONE_SHOW
   }
 
   /**
@@ -740,6 +872,12 @@ export class Faults {
     this.feedback(true, t)
     if (k === FAULT.BREACH) {
       this.fixed(k, t)
+      // 點火是整艘重新開機：過載斷電、當機一起好了（電壓不放掉：World 照 shockKeep 留著慢慢退）
+      if (this.sev[FAULT.SHOCK] > 0) {
+        this.shockKeep = true
+        this.fixed(FAULT.SHOCK, t)
+      }
+      this.clearPower()
       return true
     }
     this.prog[FAULT.PROP] += 1 / NEED_PROP[s]
@@ -819,15 +957,21 @@ export class Faults {
     if (k === FAULT.BREACH && this.igniting) return
     this.feedback(true, t)
     if (k === FAULT.BREACH) {
+      // 觸控一處一次補好：這一處沒焊的道數一起算完
+      this.passDone += this.passN - this.passK
       this.spotK++
-      this.prog[k] = this.spotK / SPOTS
+      this.passK = 0
+      this.passN = CRACK_PASS
+      this.prog[k] = this.spotK >= SPOTS ? 1 : this.passDone / this.passAll
       if (this.spotK >= SPOTS) {
         if (!this.dark) {
           this.fixed(k, t)
           return
         }
-        this.igniting = true
-        this.newSpin()
+        // 斷電了：先輸入點火碼、再按住發動（過載斷電還在的話先開機，點火碼等開完機再排）
+        this.igniting = this.ignBoot = true
+        this.ignT = t
+        if (this.bootFor === FAULT.BREACH) this.newBoot(FAULT.BREACH)
         return
       }
     } else if (k === FAULT.FREEZE) {
@@ -867,6 +1011,9 @@ export class Faults {
       if (this.strain > TANGLE_WORSEN && this.sev[FAULT.TANGLE] < 3) this.worsen(FAULT.TANGLE, this.sev[FAULT.TANGLE] + 1)
     }
     if (this.sev[FAULT.JAM] > 0 && this.age[FAULT.JAM] > JAM_WORSEN && this.sev[FAULT.JAM] < 3) this.worsen(FAULT.JAM, this.sev[FAULT.JAM] + 1)
+    // 開完機還在點火：點火碼重排（剛剛那幾組是開機碼）
+    const bk = this.bootFor
+    if (bk >= 0 && bk !== this.bootOwn) this.newBoot(bk)
     // 試轉：按著不放超轉了算失敗；輪不到它了（破洞、冰封插進來）就放掉
     if (this.spinning) {
       if (this.spinFor !== this.spinK) this.spinning = false

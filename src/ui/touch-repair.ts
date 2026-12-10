@@ -173,8 +173,8 @@ export class TouchRepair {
     f.last = -1
     this.restart(f, t)
     const k = this.sync(w)
-    // 過載斷電：第一根手指開始畫（從放下去的地方開始，畫在哪裡都可以）
-    if (k === FAULT.SHOCK && this.pen < 0) {
+    // 過載斷電、點火碼：第一根手指開始畫（從放下去的地方開始，畫在哪裡都可以）
+    if (draws(w, k) && this.pen < 0) {
       this.pen = id
       this.steps = 0
     }
@@ -199,7 +199,7 @@ export class TouchRepair {
       }
       if (this.spot === 0) this.weld(w, f)
       else this.rubWeld(w, f)
-    } else if (k === FAULT.SHOCK) this.trace(w, f)
+    } else if (draws(w, k)) this.trace(w, f)
     else if (k === FAULT.JAM) this.flick(w, f, t)
     else if (k === FAULT.TANGLE) this.scrub(w, f)
   }
@@ -213,7 +213,7 @@ export class TouchRepair {
     if (id === this.pen) {
       // 開機圖形畫到一半放開：這一組重來（解鎖圖形要一筆畫完；被取消的不算玩家放開）
       this.pen = -1
-      if (!canceled && f.last !== PEN_DEAD && this.steps > 0 && this.sync(w) === FAULT.SHOCK) w.faults.bootFail(w.t)
+      if (!canceled && f.last !== PEN_DEAD && this.steps > 0 && draws(w, this.sync(w))) w.faults.bootFail(w.t)
       this.steps = 0
     }
     if (this.fingers > 0 || !spins(w, this.sync(w))) return
@@ -239,8 +239,8 @@ export class TouchRepair {
     if (s === 0 || s === this.side) return
     this.side = s
     const lv = w.level
-    // 過載斷電的時候沒有電：壓艙水動不了，搖桿甩了也不算
-    if (lv && !lv.done && !w.faults.has(FAULT.SHOCK)) w.faults.rockLR(s, w.t)
+    // 過載斷電、點火的時候沒有電：壓艙水動不了，搖桿甩了也不算
+    if (lv && !lv.done && w.faults.bootFor < 0) w.faults.rockLR(s, w.t)
   }
 
   /** 每一格（dt：世界走了多久，暫停的時候是 0）：裂痕癒合、焊道冷掉、按住充電 */
@@ -442,6 +442,11 @@ export function holeTurns(w: World): number {
 }
 export function crackRubs(w: World): number {
   return CRACK_RUBS[w.faults.sev[FAULT.BREACH]] || 1
+}
+
+/** 觸控板正在修的 k 是畫開機圖形、點火圖形的嗎（過載斷電、破洞的點火碼） */
+export function draws(w: World, k: number): boolean {
+  return k >= 0 && k === w.faults.bootFor
 }
 
 /** 觸控板正在修的 k 是按住試轉的嗎（螺旋槳、破洞的點火） */

@@ -100,8 +100,8 @@ export const ORE_GLINT = 6
 export const CHG_SKIN = 1.1
 export const CHG_VEIN = 0.55
 export const CHG_LINE = 0.06
-export const CHG_V = 0.75
-export const CHG_BASE = 0.14
+export const CHG_V = 1.25
+export const CHG_BASE = 0.32
 export const CHG_PULSE = 3.2
 export const CHG_NEAR = 6
 export const CHG_NEAR_K = 1.8
@@ -110,6 +110,24 @@ export const CHG_SPARK = 4
 /** 量「離船身多遠」的船身：中線從 -CHG_HULL 到 CHG_HULL（公尺，局部座標），半徑 CHG_HULL_R（大概的圓柱，不用很準） */
 export const CHG_HULL = 15
 export const CHG_HULL_R = 3.6
+/**
+ * 電漿：帶電的礦石表面外面 PL_R 公尺以內的海水裡，一層會動的電漿（像電漿球裡的光絲），一看就知道這一叢帶電、不要靠近。
+ * 光絲：兩個雜訊（每公尺 PL_K 格）一個往左滑、一個往上滑（每秒 PL_DRIFT 格），加起來的等高線（寬 PL_LINE，取樣點粗的話加 PL_FAT × 取樣點）：
+ * 兩個雜訊一直相對滑動，光絲就一直扭、一直變形，不會只是整片平移。離岩壁越遠越淡（PL_R 公尺外沒有），
+ * 貼著岩壁還有一層淡淡的光暈（PL_BASE，掉得比光絲快）。一閃一閃（PL_FLICK 弧度／秒，相位照雜訊錯開），
+ * 船越近越亮（跟礦脈一樣乘 1 + CHG_NEAR_K × 近），亮到 PL_HOT 以上是白的（MAT.ZAP：快碰到了）。
+ * 只在帶電的那幾叢外面：海水那一格的岩石種類也是 TMAT.CHARGE（cave.ts 的一叢一叢是雜訊，會延伸到水裡），所以跟著礦石走、不用另外算。
+ * GPU 版（glsl.ts 的 main，海水那一段）照抄
+ */
+export const PL_R = 2.6
+export const PL_K = 0.9
+export const PL_DRIFT = 0.45
+export const PL_LINE = 0.08
+export const PL_FAT = 0.35
+export const PL_V = 0.85
+export const PL_BASE = 0.3
+export const PL_FLICK = 7
+export const PL_HOT = 0.85
 
 /**
  * 帶電的礦石離船身多近（0～1：碰到是 1，CHG_NEAR 公尺外是 0）。dx、dy：取樣點 - 潛水艇的原點；c、s：俯仰角的 cos、sin。
@@ -456,11 +474,16 @@ export class Renderer {
     const sps = Math.sin(sp.pitch)
     const sparkStep = Math.floor(t * CHG_HZ)
     const veinW = CHG_LINE + 0.25 * mps
+    // 電漿：畫面附近沒有帶電的礦石的話不用查（plR < 0：海水的 ds 一定比它大）；有的話岩壁外面 PL_R 公尺以內的海水也要一點一點算
+    const plR = chargeNear(w, this.x0, w.viewW) ? PL_R : -1
+    const plW = PL_LINE + PL_FAT * mps
+    const plA = t * PL_DRIFT
+    const clr = hd + 0.05 + Math.max(0, plR)
     let ck = NaN
     let ch: ReturnType<typeof terrain.chunk> | null = null
     for (let j = 0; j < H; j++) {
       const yc = this.y0 - (j * SY + SY / 2) * mps
-      // 整格都是海水的格子：離岩壁 d 公尺的話，往右 0.8 d 公尺以內一定也是海水，直接跳過（不用每格查距離）
+      // 整格都是海水的格子（有電漿的話還要離岩壁 PL_R 以上）：離岩壁 d 公尺的話，往右 0.8 d 公尺以內一定也是，直接跳過（不用每格查距離）
       let clearTo = -1
       for (let i = 0; i < W; i++) {
         const q = j * W + i
@@ -469,7 +492,7 @@ export class Renderer {
         if (i > clearTo) {
           const xc = this.x0 + (i * SX + SX / 2) * mps
           d = terrain.sdf(xc, yc)
-          if (d > hd + 0.05) clearTo = i + Math.floor((0.8 * d - hd - 0.05) / cw)
+          if (d > clr) clearTo = i + Math.floor((0.8 * d - clr) / cw)
         }
         const wv = haze[q] * HAZE
         const wm = wv > 0 ? MAT.BEAM : MAT.WATER
@@ -503,6 +526,29 @@ export class Renderer {
             if (ds >= 0) {
               sv[k] = wv
               sm[k] = wm
+              // 電漿（帶電的礦石外面 PL_R 公尺以內的海水，這一格的岩石種類也是帶電的）
+              if (ds < plR) {
+                const kk = Math.floor(x / CHUNK_M)
+                if (kk !== ck) {
+                  ck = kk
+                  ch = terrain.has(kk) ? terrain.chunk(kk) : null
+                }
+                if (!ch) continue
+                const a = Math.min(CHUNK - 1, Math.floor((x - kk * CHUNK_M) / TEX))
+                const b = Math.max(0, Math.min(ROWS - 1, Math.floor((y - Y0) / TEX)))
+                if (ch.mat[b * STRIDE + a] !== TMAT.CHARGE) continue
+                const z = 1 - ds / PL_R
+                const n1 = vnoise2(x * PL_K + plA, y * PL_K, 73)
+                const n2 = vnoise2(x * PL_K, y * PL_K - plA, 79)
+                const dv = Math.abs(n1 + n2 - 1)
+                const fl = 0.6 + 0.4 * Math.sin(t * PL_FLICK + n1 * 11)
+                const near = chgNear(x - sp.x, y - sp.y, spc, sps)
+                const pv = ((dv < plW ? PL_V * (1 - dv / plW) : 0) * z + PL_BASE * z * z * z) * fl * (1 + CHG_NEAR_K * near)
+                if (pv > 0.03) {
+                  sv[k] = wv + pv
+                  if (pv > wv * 0.6) sm[k] = pv > PL_HOT ? MAT.ZAP : MAT.PLASMA
+                }
+              }
               continue
             }
             // 岩石：回波記憶（最近的一格）

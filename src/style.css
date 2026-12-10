@@ -954,10 +954,17 @@ html[data-input="touch"] .menu-btn {
 }
 
 /*
- * 船殼的圖標（ui/hull-mark.ts）：船的左邊（跟電壓同一個地方，電壓也在的話往下排一行：low），撞到的時候一條血條
- * （▤ 加量表：剩的亮、剛扣掉的白、空的暗），進水、抽水的時候變成水位表（≈ 加量表，│ 是斷電的那條線）。
- * 位置是一點（程式寫 transform），整塊往左移、上下置中：右邊貼著那一點
+ * 船殼、水位的圖標（ui/hull-mark.ts）：船的左邊（跟電壓同一個地方），兩行各自有事才出現：水位表（≈ 加量表，│ 是斷電的那條線）、
+ * 船殼的血條（▤ 加量表：剩的亮、空的暗；撞到直接扣，圖標閃白一下）。由上往下電壓、水位、船殼，s0～s2 是排第幾行。
+ * 位置是一點（程式寫在 .hulls 的 transform），每一行整塊往左移、上下置中：右邊貼著那一點
  */
+.hulls {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
 .hull {
   position: absolute;
   left: 0;
@@ -988,9 +995,13 @@ html[data-input="touch"] .menu-btn {
   line-height: 1;
 }
 
-/* 電壓的圖標也在：排在它的下面一行 */
-.hull.low > b {
+/* 排在下面一行、兩行（電壓、水位在上面） */
+.hull.s1 > b {
   translate: 0 1.75em;
+}
+
+.hull.s2 > b {
+  translate: 0 3.5em;
 }
 
 .hull i {
@@ -1009,12 +1020,6 @@ html[data-input="touch"] .menu-btn {
   text-shadow: none;
 }
 
-/* 剛扣掉的那一段：白的，亮一下才變暗 */
-.hull i:nth-child(3) {
-  color: #fff;
-  text-shadow: 0 0 8px #fff;
-}
-
 .hull.dent.low-hp > b {
   color: #ff7a66;
   text-shadow: 0 0 6px rgba(255, 106, 90, 0.8);
@@ -1026,7 +1031,7 @@ html[data-input="touch"] .menu-btn {
   text-shadow: 0 0 10px #fff;
 }
 
-/* 進水：藍色；一半以上慢慢閃、快到斷電的線快閃、斷電了紅色一直閃；抽水的時候淡淡的、不閃 */
+/* 進水：藍色；到斷電的線一半以上慢慢閃、快到斷電的線快閃、斷電了紅色一直閃；抽水的時候淡淡的、不閃 */
 .hull.water > b {
   color: #6fb4ff;
   background: rgba(2, 8, 22, 0.5);

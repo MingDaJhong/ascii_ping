@@ -25,7 +25,7 @@
  * 這是疊在畫面上的 DOM（跟儀表一樣），不是畫進 Field 的東西：它是操作提示，不屬於世界，畫質、密度不用影響它。
  * 每一格都會呼叫 update()：元素、字串先建好重複用（鍵帽的字照框線、鍵先排好），只在值變了的時候才碰 DOM
  */
-import { BOOT_N, BOOT_ROUNDS, FAULT, MAX_ACTIVE, SEQ_KEYS, SPOTS } from '../core/fault'
+import { BOOT_N, BOOT_ROUNDS, FAULT, type Faults, HOLE_PASS, KEY_ORDER, MAX_ACTIVE, SEQ_KEYS, SPOTS } from '../core/fault'
 import { BODY_MID } from '../core/level/plan'
 import { BU0, BU1, BV1, toWorld } from '../core/sub'
 import type { World } from '../core/world'
@@ -35,7 +35,7 @@ import { h, setText } from './stage'
 /** 一列最多幾顆鍵（舵卡死的順序最長 Faults.seq 的長度） */
 const CAPS = 8
 /** 一列一種故障，照這個順序（跟搶修面板一樣：最要緊的在上面） */
-const ORDER = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+const ORDER = KEY_ORDER
 /** 提示的中心對著指揮塔（局部座標 u，大約在指揮塔頂的中間） */
 const SAIL_C = 1.3
 /** 鍵帽的底離天線頂多高（公尺）：剛好在船的上面，不會蓋住指揮塔 */
@@ -109,12 +109,37 @@ export const HOW_KEYS: Record<number, string> = {
   [FAULT.TANGLE]: '纏住：↑ ↓ 交替連按，甩掉纏住的東西',
   [FAULT.JAM]: '舵卡死：照順序按方向鍵（按錯從頭來）',
 }
-/** 破洞的說明：補第幾處（洞、裂縫一樣抓焊點）、斷電了才補好的話最後點火 */
+/** 破洞的說明：補第幾處（洞要焊好幾道：寫第幾道；裂縫一道）、斷電了才補好的話最後點火 */
 const SPOT_HOW: string[] = []
 for (let i = 0; i < SPOTS; i++) {
-  SPOT_HOW.push(`${i === 0 ? '破洞' : '裂縫'} ${i + 1}／${SPOTS}：游標經過焊點 ▒ 時按空白鍵，全部焊上就補好這一處；按在別的地方會燒穿進水`)
+  SPOT_HOW.push(`裂縫 ${i + 1}／${SPOTS}：游標經過焊點 ▒ 時按空白鍵，全部焊上就補好這一處；按在別的地方會燒穿進水`)
 }
-const IGNITE_HOW = '點火：按住空白鍵發動，轉速到亮的那一段時放開'
+/** 洞的說明：[要焊幾道][焊到第幾道] */
+const HOLE_N = HOLE_PASS[HOLE_PASS.length - 1]
+const HOLE_HOW: string[][] = []
+for (let n = 0; n <= HOLE_N; n++) {
+  const a: string[] = []
+  for (let k = 0; k < Math.max(1, n); k++) {
+    a.push(`破洞 1／${SPOTS}・第 ${k + 1}／${n} 道：游標經過焊點 ▒ 時按空白鍵，全部焊上算一道；按在別的地方會燒穿進水`)
+  }
+  HOLE_HOW.push(a)
+}
+function ignHow(F: Faults, r: number): string {
+  const z = F.sev[FAULT.SHOCK] > 0
+  return F.ignBoot ? (z ? IGN_BOOT_HOW_Z : IGN_BOOT_HOW)[r] : z ? IGNITE_HOW_Z : IGNITE_HOW
+}
+function spotHow(F: Faults): string {
+  if (F.spotK > 0) return SPOT_HOW[Math.min(SPOTS - 1, F.spotK)]
+  const a = HOLE_HOW[Math.min(HOLE_N, F.passN)]
+  return a[Math.min(a.length - 1, F.passK)]
+}
+/** 點火：先兩組點火碼（跟開機碼一樣照順序按方向鍵），最後按住發動 */
+const IGN_BOOT_HOW: string[] = []
+for (let r = 0; r < BOOT_ROUNDS; r++) IGN_BOOT_HOW.push(`點火 ${r + 1}／${BOOT_ROUNDS + 1}：照順序按方向鍵輸入點火碼（按錯這一組重來）`)
+const IGNITE_HOW = `點火 ${BOOT_ROUNDS + 1}／${BOOT_ROUNDS + 1}：按住空白鍵發動，轉速到亮的那一段時放開`
+/** 過載斷電也在的時候：點火一起重新開機（不用另外輸入開機碼） */
+const IGN_BOOT_HOW_Z = IGN_BOOT_HOW.map((s) => s.replace('點火', '點火＋開機'))
+const IGNITE_HOW_Z = IGNITE_HOW.replace('點火', '點火＋開機')
 /** 過載斷電的說明：寫現在輸入第幾組（重新開機的感覺：一組一組輸入開機碼） */
 const BOOT_HOW: string[] = []
 for (let r = 0; r < BOOT_ROUNDS; r++) BOOT_HOW.push(`過載斷電：照順序按方向鍵輸入開機碼 ${r + 1}／${BOOT_ROUNDS}（按錯這一組重來）`)
@@ -217,10 +242,13 @@ export class KeyPrompt {
     if (lv && !lv.done && box.w > 0) {
       const t = w.t
       for (const k of ORDER) {
-        if (F.sev[k] === 0 || n >= this.rows.length) continue
+        // 一次只演一種（Faults.focus：按鍵也只算這一種），修好了才換下一種
+        if (F.sev[k] === 0 || k !== F.focus || n >= this.rows.length) continue
         const row = this.rows[n]
         let used = 0
-        if (k === FAULT.BREACH || k === FAULT.FREEZE || k === FAULT.POWER || k === FAULT.PROP) {
+        // 破洞剛全部焊好：焊好的樣子（滿的進度條、全部焊上的軌道）先留一下才換成點火碼
+        const done = k === FAULT.BREACH && F.justWelded(t)
+        if ((k === FAULT.BREACH || k === FAULT.FREEZE || k === FAULT.POWER || k === FAULT.PROP) && (k !== F.bootFor || done)) {
           // 空白鍵一次只修一種（破洞最先），其他的等著（當機會自己恢復）
           if (F.spaceFor !== k) continue
           const label = touch ? 'PING' : 'SPACE'
@@ -231,13 +259,13 @@ export class KeyPrompt {
             this.spinTrack(row, F.spinOf(t), F.spinAt, F.spinW, hot)
           } else {
             const now = F.qteIn(t)
-            this.cap(row.caps[used++], label, t < F.qteLock ? 'lock' : now ? 'hot' : 'wait')
-            this.track(row, w, now)
+            this.cap(row.caps[used++], label, done ? 'done' : t < F.qteLock ? 'lock' : now ? 'hot' : 'wait')
+            this.track(row, w, now, done)
           }
         } else {
           row.track.classList.add('empty')
-          // 過載斷電的時候方向鍵只拿來輸入開機碼：翻覆、纏住、舵卡死的鍵帽暗著等
-          const mute = F.has(FAULT.SHOCK)
+          // 過載斷電、點火的時候方向鍵只拿來輸入開機碼、點火碼：翻覆、纏住、舵卡死的鍵帽暗著等
+          const mute = F.bootFor >= 0
           if (k === FAULT.FLIP) {
             // 還在翹起來（flipE ≤ 0.8）的時候按了不算：鍵帽先暗著
             const ready = F.flipE > 0.8 && !mute
@@ -252,7 +280,7 @@ export class KeyPrompt {
             for (let i = 0; i < F.seqN && used < CAPS; i++) {
               this.cap(row.caps[used++], LABEL[SEQ_KEYS[F.seq[i]]], i < F.seqK ? 'done' : i === F.seqK && !mute ? 'next' : 'idle')
             }
-          } else if (k === FAULT.SHOCK) {
+          } else if (k === F.bootFor) {
             // 剛按完一組：整組綠的留一下再換下一組（還沒開始按下一組的時候）
             const prev = F.bootR > 0 && F.bootK === 0 && t - F.bootT < BOOT_SHOW
             const r = prev ? F.bootR - 1 : F.bootR
@@ -264,10 +292,11 @@ export class KeyPrompt {
           }
         }
         for (let i = used; i < CAPS; i++) this.cap(row.caps[i], '', '')
-        setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[Math.min(BOOT_ROUNDS - 1, F.bootR)]
-          : k === FAULT.BREACH ? (F.igniting ? IGNITE_HOW : SPOT_HOW[Math.min(SPOTS - 1, F.spotK)]) : HOW_KEYS[k])
-        // 舵卡死按過的鍵帽變綠，就是進度：不用另外一條；過載斷電是兩組中間隔開的進度條
-        if (k === FAULT.SHOCK) this.bootBar(row, F.bootR * BOOT_N + F.bootK)
+        const br = Math.min(BOOT_ROUNDS - 1, F.bootR)
+        setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[br]
+          : k === FAULT.BREACH ? (!F.igniting || done ? spotHow(F) : ignHow(F, br)) : HOW_KEYS[k])
+        // 舵卡死按過的鍵帽變綠，就是進度：不用另外一條；開機碼、點火碼是兩組中間隔開的進度條
+        if (k === F.bootFor && !done) this.bootBar(row, F.bootR * BOOT_N + F.bootK)
         else this.progress(row, k === FAULT.JAM ? -1 : F.prog[k])
         row.el.classList.remove('empty')
         n++
@@ -312,12 +341,13 @@ export class KeyPrompt {
    * 抓時機的軌道（冰封、當機一段亮的；破洞好幾個焊點，焊上的變成實心的綠色）、游標、現在按得到嗎（now：Faults.qteIn）。
    * 游標的字照 now（不照格子算：格子很粗，邊上那一格會跟鍵帽說的不一樣）
    */
-  private track(row: Row, w: World, now: boolean): void {
+  private track(row: Row, w: World, now: boolean, done = false): void {
     const F = w.faults
     const t = w.t
-    const cur = Math.round(F.qtePos(t) * (TRACK_N - 1))
+    // done：破洞剛全部焊好（點火前留一下）：軌道上全部焊上、沒有游標
+    const cur = done ? -1 : Math.round(F.qtePos(t) * (TRACK_N - 1))
     const hw = F.qteW / 2
-    const weld = F.qteFor === FAULT.BREACH
+    const weld = F.qteFor === FAULT.BREACH || done
     for (let i = 0; i < TRACK_N; i++) {
       const x = i / (TRACK_N - 1)
       // 格子的中心在亮的那一段（焊點）裡；破洞的焊點焊上了沒有

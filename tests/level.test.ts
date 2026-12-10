@@ -1060,9 +1060,11 @@ describe('關卡：碰撞', () => {
       const sq = w.level!.plan.segs.find((s) => s.kind === 'squeeze')!
       w.teleport((sq.ax + sq.bx) / 2, (sq.ay + sq.by) / 2)
       let worst = Infinity
+      // 這裡只測碰撞：全速來回撞牆十幾秒船殼的損傷會滿（破洞、進水兩成半就斷電，最後開不動），損傷一直歸零
       const drive = (ix: number, iy: number, sec: number): void => run(w, sec, () => {
         w.input.x = ix || 1e-4
         w.input.y = iy || 1e-4
+        w.dent = 0
         worst = Math.min(worst, now(w))
       })
       drive(0, 1, 4)

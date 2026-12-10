@@ -15,7 +15,7 @@ import { FAULT } from '../core/fault'
 import type { World } from '../core/world'
 import { bindButton, eventTime } from '../platform/input'
 import { h } from './stage'
-import { TouchRepair } from './touch-repair'
+import { draws, TouchRepair } from './touch-repair'
 
 export interface TouchHost {
   world(): World
@@ -145,7 +145,7 @@ export class TouchControls {
       // 要修（觸控板有要做的手勢）、手指放在潛水艇上：算手勢。過載斷電的時候搖桿沒用（沒有電），左半邊也拿來畫開機圖形
       if (this.host.live() && this.repair.sync(this.host.world()) >= 0) {
         this.measure()
-        if (this.repair.pad === FAULT.SHOCK || this.host.onSub(e.clientX - this.ox, e.clientY - this.oy)) {
+        if (draws(this.host.world(), this.repair.pad) || this.host.onSub(e.clientX - this.ox, e.clientY - this.oy)) {
           this.padIds.add(e.pointerId)
           this.padDown(z, e)
           return

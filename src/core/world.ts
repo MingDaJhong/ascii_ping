@@ -15,7 +15,7 @@
  * - 火山灰、濁流裡多出來的阻力（推不動、開不快）
  * - 冷的水裡螺旋槳慢慢結冰，越冷結得越厚（冷泉的鹵水結滿），冰越多推力越小；熱泉、噴發柱附近化得快，離開冷水慢慢化，
  *   全速前進突然換成全速倒車可以把冰震掉一些
- * - 撞岩壁會累積損傷（dent，不會自己消退），滿了破洞進水（fault.ts 的 BREACH），水到七成斷電、沉到底
+ * - 撞岩壁會累積損傷（dent，不會自己消退），滿了破洞進水（fault.ts 的 BREACH），水到兩成半斷電、沉到底
  */
 import { Camera } from './camera'
 import { breachSev, CRACK_HL, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, propSev, SPOT_LEAK, SPOTS, type FaultKey } from './fault'
@@ -252,7 +252,7 @@ const PROP_GRIND_V = 6
 const IS_PROP = HITBOX.map((h) => h[0] <= -16.5)
 /**
  * 進水（flood 0～1）：破洞的時候每秒進 Faults.leak / FLOOD_T[嚴重程度]（fault.ts：還沒補的那幾處加起來，補好一處慢一點）。
- * 水到 FLOOD_OFF（七成）斷電（blackout：推進、升降、燈、聲納全沒了），水繼續進到滿、沉到底；斷電了才補好的話要點火（fault.ts）。
+ * 水到 FLOOD_OFF（兩成半）斷電（blackout：推進、升降、燈、聲納全沒了），水繼續進到滿、沉到底；斷電了才補好的話要點火（fault.ts）。
  * 都補好、有電了抽水機才抽：每秒 DRAIN（全滿 25 秒抽完）。船裡有水的時候照常開，但照水量（抽掉多少就恢復多少）：
  * 變重往下沉 FLOOD_SINK × flood（m/s²；滿水的時候按住 ↑ 升降還有 LIFT × (1 - FLOOD_LIFT) = 7，上得去）、
  * 升降、推力變小（最多少 FLOOD_LIFT、FLOOD_THRUST）、水積在船尾：船尾往下垂（畫面上的俯仰，滿水 TRIM_A；碰撞照平的）
@@ -260,7 +260,7 @@ const IS_PROP = HITBOX.map((h) => h[0] <= -16.5)
 export const FLOOD_SINK = 5
 const FLOOD_LIFT = 0.5
 const FLOOD_THRUST = 0.4
-export const FLOOD_OFF = 0.7
+export const FLOOD_OFF = 0.25
 export const DRAIN = 0.04
 const TRIM_A = 0.14
 /** 抽水的時候排水口在哪裡（局部座標 u：指揮塔後面的甲板）、每秒噴幾顆氣泡（水少的時候少一點） */
@@ -270,7 +270,8 @@ const DRAIN_N = 14
  * 帶電的礦石（關卡的帶電礦石區，terrain.ts 的 TMAT.CHARGE）：船殼的電壓 volt（0～1）。
  * 碰到的那一下跳 VOLT_HIT（一半：撞兩下就滿），一直貼著的話每秒再充 VOLT_RATE（沿著岩壁磨過去也會滿）；
  * 同一下彈開又碰到（ZAP_GAP 秒內）不算新的一下。離開 VOLT_HOLD 秒以後才慢慢放掉（每秒 VOLT_DECAY：一半要十七秒左右）。
- * 滿了過載斷電（fault.ts 的 SHOCK）；開機以後電壓歸零，VOLT_GRACE 秒內碰到不充（斷電的時候漂到礦石上，開機要有時間離開）
+ * 滿了過載斷電（fault.ts 的 SHOCK）；開機以後電壓歸零，VOLT_GRACE 秒內碰到不充（斷電的時候漂到礦石上，開機要有時間離開）。
+ * 破洞斷電的點火一起開機的話（Faults.shockKeep）電沒放掉：留在 VOLT_KEEP 慢慢退，退到 VOLT_NOPING 以下才發得出 ping
  */
 export const VOLT_HIT = 0.5
 export const VOLT_RATE = 0.35
@@ -278,6 +279,8 @@ export const ZAP_GAP = 0.6
 export const VOLT_HOLD = 3
 export const VOLT_DECAY = 0.03
 export const VOLT_GRACE = 3
+/** 點火一起開機：電壓留在哪裡（差一點點滿：量表看起來是滿的，又不會一開機馬上再跳電） */
+export const VOLT_KEEP = 0.999
 /** 電壓到這麼高，船殼的電干擾聲納：發不出 ping（自動的也不會發），放電放到這以下才恢復（使用者指定 30%） */
 export const VOLT_NOPING = 0.3
 /** 過載斷電修好（開機）以後，聲納還要重新啟動這麼多秒才發得出 ping（使用者指定 15 秒：開機碼按完不能就沒事了） */
@@ -1381,10 +1384,16 @@ export class World {
     const touch = this.chgTouch
     this.chgTouch = false
     if (this.wasShock && !F.has(FAULT.SHOCK)) {
-      // 開機了：電都放掉了，幾秒內碰到不充
-      this.volt = 0
+      if (F.shockKeep) {
+        // 破洞的點火一起開機：只開機，電沒放掉（留著慢慢退；VOLT_NOPING 以上一樣發不出 ping），幾秒內碰到不充
+        F.shockKeep = false
+        this.volt = VOLT_KEEP
+      } else {
+        // 開機了：電都放掉了，聲納重新啟動，幾秒內碰到不充
+        this.volt = 0
+        this.sonarT = t + SONAR_REBOOT
+      }
       this.voltGrace = VOLT_GRACE
-      this.sonarT = t + SONAR_REBOOT
     }
     this.wasShock = F.has(FAULT.SHOCK)
     if (this.wasShock) this.volt = 1
