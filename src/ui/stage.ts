@@ -164,7 +164,7 @@ export class Stage {
       gl.moved()
     }
     this.hiAtlas ??= new HiAtlas()
-    const on = gl.drawHiTex(this.screen, this.hiAtlas, f.W, f.H, f.cells, f.rgb, f.glow, display.crt)
+    const on = gl.drawHiTex(this.screen, this.hiAtlas, f.W, f.H, f.cells, f.rgb, f.glow, f.bg, display.crt)
     this.drawn2d = null
     this.hiLast = null
     if (on !== this.glOn) {

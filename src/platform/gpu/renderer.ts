@@ -137,6 +137,8 @@ export interface GpuFrame {
   cells: WebGLTexture
   rgb: WebGLTexture
   glow: WebGLTexture | null
+  /** 雙色字的背景色（其他畫質是 null：背景黑的） */
+  bg: WebGLTexture | null
 }
 
 export class GpuRenderer {
@@ -198,7 +200,7 @@ export class GpuRenderer {
   private maxTex = 0
   /** 一個取樣點幾公尺（儀表用） */
   mps = 1
-  readonly out: GpuFrame = { W: 0, H: 0, cells: null!, rgb: null!, glow: null }
+  readonly out: GpuFrame = { W: 0, H: 0, cells: null!, rgb: null!, glow: null, bg: null }
   // GPU 實際花多久（EXT_disjoint_timer_query_webgl2；?debug 才量）
   private timer: { ext: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number }; q: WebGLQuery[]; busy: boolean[]; k: number } | null = null
   /** 要不要量 GPU 花多久（?debug） */
@@ -657,6 +659,7 @@ export class GpuRenderer {
     this.makeTex('codes', W, H, gl.R8, gl.RED, gl.UNSIGNED_BYTE)
     this.makeTex('cells', W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE)
     this.makeTex('rgb', W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE)
+    this.makeTex('bg', W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE)
     this.makeTex('glowA', W, H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)
     this.makeTex('glowB', W, H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)
     this.makeTex('glow', W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, true)
@@ -777,7 +780,8 @@ export class GpuRenderer {
     this.bind(pk, 'u_shape', 'shape')
     this.bind(pk, 'u_ink', 'ink')
     this.bind(pk, 'u_pat', 'pat')
-    pk.i('u_nShape', st.shapeG.length).i('u_pattern', st.pat ? 1 : 0).i('u_firstInk', st.firstInk)
+    const duo = st.preset.kind === 'duo'
+    pk.i('u_nShape', st.shapeG.length).i('u_pattern', st.preset.kind === 'pattern' ? 1 : 0).i('u_duo', duo ? 1 : 0).i('u_firstInk', st.firstInk)
     pk.iv('u_fixG', this.fixG)
     pk.i('u_look', look === 'color' ? 0 : look === 'gray' ? 1 : 2)
     for (let k = 0; k < this.pal.length; k++) this.pal[k] = k < pal.length ? pal[k] : 0
@@ -815,6 +819,7 @@ export class GpuRenderer {
     o.cells = this.T('cells').t
     o.rgb = this.T('rgb').t
     o.glow = glow ? this.T('glow').t : null
+    o.bg = duo ? this.T('bg').t : null
     return true
   }
 
@@ -1027,18 +1032,37 @@ export class GpuRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     for (let q = 0; q < W * H; q++) out[q] = buf[4 * q] + 256 * buf[4 * q + 1]
   }
+
+  /** 除錯（?debug 按 K）：雙色字這一格每格的背景色（RGB，跟 HiFrame.bg 一樣排） */
+  readBg(out: Uint8Array): void {
+    const gl = this.gl
+    const { W, H } = this.out
+    const buf = new Uint8Array(W * H * 4)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo.get('cell')!)
+    gl.readBuffer(gl.COLOR_ATTACHMENT3)
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf)
+    gl.readBuffer(gl.COLOR_ATTACHMENT0)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    for (let q = 0; q < W * H; q++) {
+      out[3 * q] = buf[4 * q]
+      out[3 * q + 1] = buf[4 * q + 1]
+      out[3 * q + 2] = buf[4 * q + 2]
+    }
+  }
 }
 
 /** 每一步畫到哪幾張貼圖（先建好，每一格不用再配置） */
 const TG = {
   echo: ['echo'], light: ['light', 'env'], field: ['field'], over: ['over'], codes: ['codes'],
-  cell: ['cells', 'rgb', 'glowA'], glowA: ['glowA'], glowB: ['glowB'], glow: ['glow'],
+  cell: ['cells', 'rgb', 'glowA', 'bg'], glowA: ['glowA'], glowB: ['glowB'], glow: ['glow'],
 }
 
 const DRAW_BUFS = [
   [WebGL2RenderingContext.COLOR_ATTACHMENT0],
   [WebGL2RenderingContext.COLOR_ATTACHMENT0, WebGL2RenderingContext.COLOR_ATTACHMENT1],
   [WebGL2RenderingContext.COLOR_ATTACHMENT0, WebGL2RenderingContext.COLOR_ATTACHMENT1, WebGL2RenderingContext.COLOR_ATTACHMENT2],
+  [WebGL2RenderingContext.COLOR_ATTACHMENT0, WebGL2RenderingContext.COLOR_ATTACHMENT1, WebGL2RenderingContext.COLOR_ATTACHMENT2,
+    WebGL2RenderingContext.COLOR_ATTACHMENT3],
 ]
 
 let shared: GpuRenderer | null | undefined

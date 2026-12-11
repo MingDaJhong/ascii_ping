@@ -73,7 +73,7 @@ void main() {
 
 /**
  * 第 1 步（精緻模式，core/hifi.ts）：每格畫哪個字（字的編號 16 位元，圖集一列 u_acols 個）、什麼顏色（已經乘上亮度）。
- * 圖集是白色的字，只用墨水量（alpha）
+ * 圖集是白色的字，只用墨水量（alpha）。雙色字多一張背景色：沒有墨水的地方是背景、墨水的地方照墨水量混到字的顏色
  */
 const HIFI = `#version 300 es
 precision highp float;
@@ -82,6 +82,8 @@ uniform sampler2D u_atlas; // 白色的字（alpha = 墨水量）
 uniform sampler2D u_cells; // 每格一個像素：r、g = 字的編號（低、高 8 位元）
 uniform sampler2D u_rgb;   // 每格一個像素：顏色
 uniform sampler2D u_glow;
+uniform sampler2D u_bg;    // 雙色字：每格的背景色
+uniform bool u_bgOn;
 uniform ivec2 u_cell;
 uniform ivec2 u_size;
 uniform int u_acols;
@@ -96,11 +98,11 @@ void main() {
   ivec2 cell = p / u_cell;
   vec4 c = texelFetch(u_cells, cell, 0);
   int g = int(c.r * 255.0 + 0.5) + 256 * int(c.g * 255.0 + 0.5);
-  vec3 rgb = vec3(0.0);
+  // 提亮只乘在這格的顏色上（字的形狀、邊緣的抗鋸齒不變）；背景也提亮，跟字的亮度對得上
+  vec3 rgb = u_bgOn ? pow(texelFetch(u_bg, cell, 0).rgb, vec3(u_lift)) : vec3(0.0);
   if (g > 0) {
     ivec2 at = ivec2(g % u_acols, g / u_acols) * u_cell + (p - cell * u_cell);
-    // 提亮只乘在這格的顏色上（字的形狀、邊緣的抗鋸齒不變）
-    rgb = texelFetch(u_atlas, at, 0).a * pow(texelFetch(u_rgb, cell, 0).rgb, vec3(u_lift));
+    rgb = mix(rgb, pow(texelFetch(u_rgb, cell, 0).rgb, vec3(u_lift)), texelFetch(u_atlas, at, 0).a);
   }
   if (u_glowOn) rgb += texture(u_glow, (vec2(p) + 0.5) / vec2(u_size)).rgb;
   o = vec4(rgb, 1.0);
@@ -199,6 +201,7 @@ export class WebGLScreen {
   private hiCellTex: WebGLTexture | null = null
   private hiRgbTex: WebGLTexture | null = null
   private hiGlowTex: WebGLTexture | null = null
+  private hiBgTex: WebGLTexture | null = null
   private hiAtlasOf: HiAtlas | null = null
   private hiAtlasVer = -1
   private hiCells = new Uint8Array(0)
@@ -315,7 +318,7 @@ export class WebGLScreen {
     this.crt = this.program(CRT, ['u_tex', 'u_texel', 'u_out', 'u_lines', 'u_time', 'u_motion', 'u_curve'])
     if (!this.ascii || !this.crt) return false
     // 精緻模式編不過也沒關係（只是不能用精緻模式）
-    this.hifi = this.program(HIFI, ['u_atlas', 'u_cells', 'u_rgb', 'u_glow', 'u_cell', 'u_size', 'u_acols', 'u_flip', 'u_glowOn', 'u_lift'])
+    this.hifi = this.program(HIFI, ['u_atlas', 'u_cells', 'u_rgb', 'u_glow', 'u_bg', 'u_bgOn', 'u_cell', 'u_size', 'u_acols', 'u_flip', 'u_glowOn', 'u_lift'])
     gl.bindVertexArray(gl.createVertexArray()) // 沒有頂點資料，但有些瀏覽器要綁一個 VAO 才肯畫
     this.atlasTex = this.texture(gl.NEAREST)
     this.cellTex = this.texture(gl.NEAREST)
@@ -325,6 +328,7 @@ export class WebGLScreen {
     this.hiCellTex = this.texture(gl.NEAREST)
     this.hiRgbTex = this.texture(gl.NEAREST)
     this.hiGlowTex = this.texture(gl.LINEAR)
+    this.hiBgTex = this.texture(gl.NEAREST)
     this.fbo = gl.createFramebuffer()
     this.atlasOf = null
     this.packed = null
@@ -439,6 +443,10 @@ export class WebGLScreen {
         gl.bindTexture(gl.TEXTURE_2D, t)
         gl.texImage2D(gl.TEXTURE_2D, 0, unit === gl.TEXTURE6 ? gl.RGB8 : gl.RGBA8, W, H, 0, unit === gl.TEXTURE6 ? gl.RGB : gl.RGBA, gl.UNSIGNED_BYTE, null)
       }
+      // 雙色字的背景色：畫的時候綁在第 3 個單元（CRT 的貼圖在第 1 步不用，見 hiStep1）
+      gl.activeTexture(gl.TEXTURE3)
+      gl.bindTexture(gl.TEXTURE_2D, this.hiBgTex)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, W, H, 0, gl.RGB, gl.UNSIGNED_BYTE, null)
       this.hiW = W
       this.hiH = H
       this.hiPacked = null
@@ -463,9 +471,15 @@ export class WebGLScreen {
         gl.bindTexture(gl.TEXTURE_2D, this.hiGlowTex)
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, glow)
       }
+      if (frame.bgOn) {
+        gl.activeTexture(gl.TEXTURE3)
+        gl.bindTexture(gl.TEXTURE_2D, this.hiBgTex)
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGB, gl.UNSIGNED_BYTE, frame.bg)
+      }
       this.hiPacked = { frame, glow }
     }
-    return this.present(screen, W, H, crt, same, 'hi', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null, screen.dpr))
+    const bg = frame.bgOn ? this.hiBgTex : null
+    return this.present(screen, W, H, crt, same, 'hi', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null, screen.dpr, bg))
   }
 
   /** 精緻模式的圖集（第 4 個單元）：換了圖集、或圖集重畫了才上傳 */
@@ -481,8 +495,12 @@ export class WebGLScreen {
     }
   }
 
-  /** 精緻模式的第 1 步：字在第 4 個單元，每格的字、顏色、光暈在第 5、6、7 個 */
-  private hiStep1(cw: number, ch: number, sw: number, sh: number, crt: boolean, glow: boolean, dpr: number): void {
+  /**
+   * 精緻模式的第 1 步：字在第 4 個單元，每格的字、顏色、光暈在第 5、6、7 個。
+   * 雙色字的背景色（bg）綁在第 3 個：那是 CRT 第 2 步讀的貼圖，第 1 步正在畫進它，本來就不能綁著（present() 先解開了），
+   * 第 2 步會再綁回去
+   */
+  private hiStep1(cw: number, ch: number, sw: number, sh: number, crt: boolean, glow: boolean, dpr: number, bg: WebGLTexture | null): void {
     const gl = this.gl
     const a = this.hifi!
     gl.useProgram(a.prog)
@@ -490,6 +508,12 @@ export class WebGLScreen {
     gl.uniform1i(a.u.u_cells, 5)
     gl.uniform1i(a.u.u_rgb, 6)
     gl.uniform1i(a.u.u_glow, 7)
+    if (bg) {
+      gl.activeTexture(gl.TEXTURE3)
+      gl.bindTexture(gl.TEXTURE_2D, bg)
+    }
+    gl.uniform1i(a.u.u_bg, 3)
+    gl.uniform1i(a.u.u_bgOn, bg ? 1 : 0)
     gl.uniform2i(a.u.u_cell, cw, ch)
     gl.uniform2i(a.u.u_size, sw, sh)
     gl.uniform1i(a.u.u_acols, ATLAS_COLS)
@@ -501,10 +525,10 @@ export class WebGLScreen {
 
   /**
    * 精緻模式，每格的資料已經在 GPU 上了（platform/gpu/ 算好的貼圖：字的編號、顏色、模糊好的光暈），直接拿來畫。
-   * W × H 是格數；glow = null 是不要光暈
+   * W × H 是格數；glow = null 是不要光暈；bg = null 是背景黑的（雙色字以外的畫質）
    */
   drawHiTex(screen: AsciiScreen, atlas: HiAtlas, W: number, H: number,
-    cells: WebGLTexture, rgb: WebGLTexture, glow: WebGLTexture | null, crt: boolean): boolean {
+    cells: WebGLTexture, rgb: WebGLTexture, glow: WebGLTexture | null, bg: WebGLTexture | null, crt: boolean): boolean {
     if (this.lost || !this.hifi || !this.crt) return false
     const gl = this.gl
     const { cw, ch } = screen
@@ -523,7 +547,7 @@ export class WebGLScreen {
     // 第 5～7 個單元換成別的貼圖了：之後回到 CPU 挑字的話，那邊要重新綁、重新上傳
     this.hiPacked = null
     this.hiW = this.hiH = 0
-    return this.present(screen, W, H, crt, false, 'gpu', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null, screen.dpr))
+    return this.present(screen, W, H, crt, false, 'gpu', () => this.hiStep1(cw, ch, sw, sh, crt, glow !== null, screen.dpr, bg))
   }
 
   /**

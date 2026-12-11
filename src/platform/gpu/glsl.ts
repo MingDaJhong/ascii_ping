@@ -19,7 +19,7 @@
 import { EDGE_REL, EDGE_T, OBJ, SX, SY } from '../../core/field'
 import { MAT, MAT_COUNT } from '../../core/grid'
 import { TILE } from '../../core/ocean'
-import { BAYER, CONTRAST, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
+import { BAYER, CONTRAST, DUO_BG, DUO_BG_MAX, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
 import {
   BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
   CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, PL_BASE, PL_FAT, PL_FLICK, PL_HOT, PL_K,
@@ -2254,9 +2254,10 @@ uniform sampler2D u_codes;
 uniform sampler2D u_ramp;  // RES + 1：亮度字、亮度、墨水量曲線
 uniform sampler2D u_shape; // 形狀比對的字：第 0、1 列是 8 個區域的墨水，第 2 列是字的編號
 uniform sampler2D u_ink;   // 每個字的墨水量
-uniform sampler2D u_pat;   // 點字、方塊：圖樣 → 字
+uniform sampler2D u_pat;   // 點字、方塊：圖樣 → 字；雙色字：哪幾個取樣點亮 → 字
 uniform int u_nShape;
 uniform bool u_pattern;
+uniform bool u_duo;        // 雙色字：每格多一個背景色（oBg）
 uniform int u_firstInk;
 uniform int u_fixG[5];     // 指定的字（codes）→ 第幾個字
 uniform int u_look;        // 0 彩色、1 灰階、2 單色
@@ -2271,6 +2272,7 @@ uniform int u_emiK;        // 雪花擲到第幾次（floor(t × EMI_HZ)，CPU �
 layout(location = 0) out vec4 oCell; // 字的編號（低、高 8 位元）、材質
 layout(location = 1) out vec4 oRgb;
 layout(location = 2) out vec4 oGlow; // 這一格發的光（還沒模糊）
+layout(location = 3) out vec4 oBg;   // 雙色字的背景色（其他畫質不用）
 
 const int BAYER[16] = int[16](${BAYER.join(', ')});
 const float RES = ${f(RES)};
@@ -2331,6 +2333,7 @@ void put(int g, int mt, vec3 col, float k) {
 
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy);
+  oBg = vec4(0.0, 0.0, 0.0, 1.0);
   float sv[8];
   int sm[8];
   float sum = 0.0;
@@ -2404,6 +2407,61 @@ void main() {
   vec3 pc = u_pal[mt];
   bool edge = hi > 0.05 && (mixed || hi - lo > max(${f(EDGE_T)}, ${f(EDGE_REL)} * hi));
   int code = int(texelFetch(u_codes, c, 0).r * 255.0 + 0.5);
+  if (u_duo) {
+    // 雙色字（hifi.ts 的 paint，公式要一樣）：背景是暗的那群取樣點，字是亮的那群
+    int bits = 0;
+    float n = 0.0;
+    float vs = 0.0;
+    vec3 col = vec3(0.0);
+    float bk;
+    vec3 bc = pc;
+    if (!edge) {
+      // 整格差不多一樣：整格都是背景，顏色跟字一樣（最亮的取樣點的），亮度照平均
+      bk = min(${f(DUO_BG_MAX)}, ${f(DUO_BG)} * max(0.0, vq));
+    } else {
+      // 細分的格子：照最亮、最暗的中間切成亮、暗兩群；背景的顏色是暗的那群照亮度加權的平均
+      float th = 0.5 * (lo + hi);
+      float dv = 0.0;
+      float dn = 0.0;
+      vec3 dc = vec3(0.0);
+      for (int s = 0; s < 8; s++) {
+        if (sv[s] > th) {
+          bits |= 1 << s;
+          n += 1.0;
+          vs += sv[s];
+          col += u_pal[sm[s]];
+        } else {
+          float x = max(0.0, sv[s]);
+          dv += x;
+          dn += 1.0;
+          dc += u_pal[sm[s]] * x;
+        }
+      }
+      bk = min(${f(DUO_BG_MAX)}, ${f(DUO_BG)} * dv / dn);
+      bc = dv > 0.0 ? dc / dv : vec3(0.0);
+    }
+    vec3 bg = u_look == 2 ? vec3(229.0 * bk) : u_look == 1 ? vec3(255.0 * bk) : min(vec3(255.0), bc * bk);
+    oBg = vec4(floor(bg) / 255.0, 1.0);
+    if (code > 0) {
+      put(u_fixG[code], mt, pc, edgeTone(max(vq, max(0.0, hi) * 0.8)));
+      return;
+    }
+    // 亮的那群：哪幾個取樣點亮 → 查表挑字（墨水落在那幾個區域），顏色、亮度是那幾個的平均
+    if (bits > 0) {
+      put(int(texelFetch(u_pat, ivec2(bits, 0), 0).r + 0.5), mt, col / n, edgeTone(vs / n));
+      return;
+    }
+    // 整格差不多一樣（或亮、暗分不出來）：照亮度挑，跟 ASCII 70 階一樣，下面鋪著背景
+    vec4 R = texelFetch(u_ramp, ivec2(rampIdx(vq), 0), 0);
+    int g = int(R.r + 0.5);
+    float k = R.g;
+    if (g == 0 && solid && vq > 0.0) {
+      g = u_firstInk;
+      k = 0.3;
+    }
+    put(g, mt, pc, k);
+    return;
+  }
   if (code > 0 && !u_pattern) {
     put(u_fixG[code], mt, pc, edgeTone(max(vq, max(0.0, hi) * 0.8)));
     return;

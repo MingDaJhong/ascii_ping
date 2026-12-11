@@ -15,12 +15,13 @@
  *
  *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
  *         M 聲音 開／關（預設關，platform/audio.ts）、Tab 海圖、Esc 選單、
- *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT；只有 CRT 選單裡有按鈕，手機沒有）
+ *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT）；
+ *         畫質、密度、CRT 選單裡也有按鈕（手機也能換畫質、密度；CRT 手機沒有），顏色、光暈只有鍵盤
  *   觸控  左手搖桿、右手 PING／燈／自動（touch-ui.ts），左上的 ≡ 選單、右上的小地圖
  *
  * 畫質、密度跟 ../ascii_baseball 一樣：
  *   畫質  原本 = 16 個亮度字 + 描邊的字（core/classic.ts）；其他是精緻模式（core/hifi.ts，要 WebGL）：
- *         ASCII 70 階、擴充字元、點字、方塊，每格 2 × 4 個取樣點挑形狀最像的字。預設 ASCII 70 階（沒有 WebGL 就是原本的）
+ *         ASCII 70 階、雙色字（字＋背景色）、擴充字元、點字、方塊，每格 2 × 4 個取樣點挑形狀最像的字。預設 ASCII 70 階（沒有 WebGL 就是原本的）
  *   密度  格子的欄數、列數乘 1、1.5、2、2.5 倍：看到的範圍一樣，字變小、取樣點變小，
  *         所以波前、岩壁的輪廓變細，潛水艇的污漬、鉚釘畫得出來（core/render.ts、core/sub.ts 照取樣點大小決定畫多細）。
  *         預設 2.5×；沒有 WebGL（Canvas 2D 一格一格畫，格子多會很卡）預設 1×
@@ -29,7 +30,7 @@
  * CPU 只走世界、傳幾 KB 的資料；不能用（沒有 EXT_color_buffer_float、?gpu=0）就用 CPU 版（core/render.ts + core/hifi.ts）
  * 算好再上傳。原本的畫質一律是 CPU 版。
  *
- * 網址參數（除錯、截圖用）：?hi=ascii 畫質（orig ascii ext braille octant）、?dens=2 密度、?cols=100 最多幾欄、
+ * 網址參數（除錯、截圖用）：?hi=ascii 畫質（orig ascii duo ext braille octant；duo 是雙色字）、?dens=2 密度、?cols=100 最多幾欄、
  * ?seed=3 地形、?x=500 從哪裡出發、?t=12 先跑幾秒、?pause 暫停、?noping 不自動發聲納、?dark 關探照燈、?debug 顯示每格花多久、
  * ?gpu=0 精緻模式也用 CPU 算（比對、找問題用）。?debug 的時候按 K 把這一格 GPU、CPU 挑的字比一次（結果在畫面左下、console）。
  * 關卡：?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
@@ -81,6 +82,8 @@ const DENSITIES = [1, 1.5, 2, 2.5]
 const INTRO_HOME = '開到粉紅色的信標\n加到主畫面就能全螢幕：步驟在選單 ≡ 裡'
 type Quality = 'orig' | HiKey
 const QUALITIES: Quality[] = ['orig', ...PRESETS.map((p) => p.key)]
+/** 選單的畫質按鈕上寫的名字 */
+const qualityName = (q: Quality): string => (q === 'orig' ? '原本' : presetByKey(q)!.name)
 /** 畫面上的深度 = 這個減掉世界座標的 y（地形在 y = 0 附近上下起伏） */
 const DEPTH0 = 420
 /**
@@ -235,6 +238,11 @@ export class SonarScene {
   private newBtn = h('button', { class: 'mbtn' }, '換地形')
   private modeBtn = h('button', { class: 'mbtn' })
   private soundBtn = h('button', { class: 'mbtn' })
+  /**
+   * 畫質（鍵盤 Q）：跟密度一樣按了選單不關，後面的畫面馬上換，看得到差多少。
+   * 手機沒有鍵盤，只能靠這顆換；沒有 WebGL 的只有原本的畫質，沒有這顆
+   */
+  private qualBtn = h('button', { class: 'mbtn' })
   /** 密度（格子多密；鍵盤 D）：按了選單不關，後面的畫面馬上換，看得到差多少 */
   private densBtn = h('button', { class: 'mbtn' })
   /** CRT 濾鏡（鍵盤 V）：一樣按了選單不關，後面的畫面馬上看得到。手機、平板、沒有 WebGL 的沒有這顆（settings.ts） */
@@ -368,7 +376,8 @@ export class SonarScene {
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
-      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.densBtn, this.crtBtn, this.fullBtn, this.reloadBtn, this.homeBtn),
+      h('div', { class: 'mbtns' }, this.resumeBtn, this.restartBtn, this.newBtn, this.modeBtn, this.soundBtn, this.qualBtn, this.densBtn, this.crtBtn, this.fullBtn,
+        this.reloadBtn, this.homeBtn),
       this.menuKeys, this.guide.el)
     this.menuEl = h('div', { class: 'menu-ov empty', role: 'dialog', 'aria-label': '選單' }, this.mbox)
     this.chartView = new ChartView(this.chart, () => this.toggleChart(false))
@@ -413,6 +422,8 @@ export class SonarScene {
       this.toggleMode()
     })
     bindTap(this.soundBtn, () => this.toggleSound())
+    bindTap(this.qualBtn, () => this.cycleQuality())
+    if (!getWebGL()) this.qualBtn.classList.add('empty')
     bindTap(this.densBtn, () => this.cycleDensity())
     bindTap(this.crtBtn, () => toggleCrt())
     if (!crtAllowed() || !getWebGL()) this.crtBtn.classList.add('empty')
@@ -597,6 +608,7 @@ export class SonarScene {
     const lv = this.levelSeed !== null
     const kb = inputMode() === 'keyboard'
     setText(this.soundBtn, this.sound.on ? '聲音：開' : '聲音：關')
+    setText(this.qualBtn, `畫質：${qualityName(this.quality)}`)
     setText(this.densBtn, `密度 ${DENSITIES[this.density]}×`)
     setText(this.crtBtn, display.crt ? 'CRT：開' : 'CRT：關')
     setText(this.modeBtn, lv ? '切換到自由探索' : '切換到關卡')
@@ -943,6 +955,16 @@ export class SonarScene {
     }
     const n = g.length
     this.cmp = `GPU／CPU 挑的字 ${((100 * same) / n).toFixed(2)}% 一樣（${n - same} / ${n} 格不同，其中 ${blank} 格是一邊空白）`
+    if (hf.bgOn) {
+      // 雙色字：背景色差超過 2（8 位元）的格子（浮點數的精度會差 1）
+      const bg = new Uint8Array(n * 3)
+      gpu.readBg(bg)
+      let off = 0
+      for (let q = 0; q < n; q++) {
+        if (Math.max(Math.abs(bg[3 * q] - hf.bg[3 * q]), Math.abs(bg[3 * q + 1] - hf.bg[3 * q + 1]), Math.abs(bg[3 * q + 2] - hf.bg[3 * q + 2])) > 2) off++
+      }
+      this.cmp += `；背景色 ${((100 * (n - off)) / n).toFixed(2)}% 一樣`
+    }
     const mats = [...byMat].sort((a, b) => b[1] - a[1]).map(([m, c]) => `${MAT_NAME[m] ?? m} ${c}`).join('、')
     console.log(`${this.cmp}\n不同的格子（材質：格數）${mats}\n${where.join('\n')}`)
     this.stage.drawGpu(gpu.out)
