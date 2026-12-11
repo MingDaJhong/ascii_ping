@@ -170,9 +170,58 @@ export interface View {
 /** 這一格的關卡環境（CPU、GPU 版用同一份；自由探索的時候是空的）。混濁的水照離潛水艇（船身中間）多遠算看不看得到 */
 export function envOf(w: World, v: View, W: number, H: number, out: EnvFrame): EnvFrame {
   const p = w.pose()
-  return frameEnv(w.level?.plan ?? null, w.t, w.cam.x, w.cam.y, v.x0, v.x0 + W * SX * v.mps, v.y0 - H * SY * v.mps, v.y0, v.mps,
+  const E = frameEnv(w.level?.plan ?? null, w.t, w.cam.x, w.cam.y, v.x0, v.x0 + W * SX * v.mps, v.y0 - H * SY * v.mps, v.y0, v.mps,
     p.x - 1.6, p.y + BODY_MID, out, w.drift)
+  // 濁水開燈的反光（env.ts 的 GLARE_V）：探照燈的燈頭亮著就算（轉身轉到一半、光錐畫不出來的時候泥沙一樣被照亮）
+  E.glare = w.lampOn ? 1 : 0
+  E.dark = w.dark
+  return E
 }
+
+/**
+ * 發光的路標（關卡的 plan.lumes：轉角真正的路、隱藏通道、超大洞窟的出口）：岩壁表面 LUME_SKIN 公尺以內，一叢一叢會發冷光的菌落。
+ * 很淡：開著探照燈的時候眼睛適應了亮光，只剩 LUME_LIT 那麼一點點（仔細看才看得到，讓人想關燈看看）；
+ * 關燈以後眼睛慢慢適應黑暗（World.dark，DARK_IN 秒左右）才整個亮起來（lumeK）。
+ * 一叢一叢：雜訊（每公尺 LUME_K 格）大於 LUME_PATCH 的地方是菌落；菌落裡每個地形格（25 公分）照雜湊（0～1023）小於 LUME_DOT 的才亮，
+ * 亮的程度也照雜湊（一點一點的，跟礦石的金屬顆粒一樣跟著地形格走：密度、畫質換了還在同一個地方）。
+ * 慢慢地呼吸（LUME_PULSE 弧度／秒，相位照雜訊錯開）。圓的外面 LUME_EDGE 那一圈慢慢變少。GPU 版（glsl.ts 的 lumeAt）照抄
+ */
+export const LUME_SKIN = 1
+export const LUME_V = 0.9
+export const LUME_LIT = 0.08
+export const LUME_K = 0.45
+export const LUME_PATCH = 0.42
+export const LUME_DOT = 700
+export const LUME_PULSE = 1.1
+export const LUME_EDGE = 0.4
+
+/** 眼睛適應黑暗了 dark（0～1）的時候，發光的路標看得到幾成 */
+export function lumeK(dark: number): number {
+  return LUME_LIT + (1 - LUME_LIT) * smoothstep(0, 1, dark)
+}
+
+/**
+ * 岩石表面 (x, y)（離表面 ds，負的；地形格 ca、cb）發光的路標多亮。lk：lumeK(dark)
+ */
+export function lumeAt(E: EnvFrame, x: number, y: number, ds: number, ca: number, cb: number, t: number, lk: number): number {
+  let w = 0
+  for (let n = 0; n < E.nLume; n++) {
+    const L = E.lumes[n]
+    const dx = x - L.x
+    const dy = y - L.y
+    const q = dx * dx + dy * dy
+    if (q < L.r * L.r) w = Math.max(w, smoothstep(L.r, L.r * (1 - LUME_EDGE), Math.sqrt(q)))
+  }
+  if (w <= 0) return 0
+  const pn = vnoise2(x * LUME_K, y * LUME_K, 93)
+  const patch = smoothstep(LUME_PATCH, LUME_PATCH + 0.15, pn)
+  if (patch <= 0) return 0
+  const h = hashInt(ca, cb, 37) >>> 22
+  if (h >= LUME_DOT) return 0
+  const pulse = 0.7 + 0.3 * Math.sin(t * LUME_PULSE + pn * 13)
+  return LUME_V * lk * w * patch * (1 + ds / LUME_SKIN) * (0.45 + (0.55 * h) / LUME_DOT) * pulse
+}
+
 
 /**
  * 過載斷電的電波紋（World.emi：0～1）：整個畫面像被電磁波干擾的螢幕。照取樣點畫（畫質、密度跟著變），座標是畫面的比例（0～1，往下）：
@@ -298,6 +347,7 @@ export class Renderer {
   // 關卡的環境：這一格的狀態、每一格的霧
   readonly env = new EnvFrame()
   private envM = new Float32Array(1)
+  private envA = new Float32Array(1)
   private envV = new Float32Array(1)
   private envMat = new Uint8Array(1)
   private envShaft = new Float32Array(1)
@@ -308,7 +358,7 @@ export class Renderer {
   private acRow = new Uint8Array(1)
   /** 過載斷電的電波紋：每一欄每條波浪線的高度（emi 用；欄數變了才重配） */
   private emiY = new Float64Array(1)
-  private readonly ec: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
+  private readonly ec: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0, a: 0 }
   private readonly spot: Spot = { v: 0, mat: 0 }
   private readonly lava: Lava = { g: 0, l: 0 }
   private readonly fh: FloeHit = { a: 0, v: 0, m: 0 }
@@ -323,6 +373,7 @@ export class Renderer {
       this.beamRock = new Float32Array(W * H)
       this.haze = new Float32Array(W * H)
       this.envM = new Float32Array(W * H)
+      this.envA = new Float32Array(W * H)
       this.envV = new Float32Array(W * H)
       this.envMat = new Uint8Array(W * H)
       this.envShaft = new Float32Array(W * H)
@@ -479,6 +530,9 @@ export class Renderer {
     const plW = PL_LINE + PL_FAT * mps
     const plA = t * PL_DRIFT
     const clr = hd + 0.05 + Math.max(0, plR)
+    // 發光的路標：畫面附近有才算；眼睛適應黑暗了多少
+    const hasLume = E.nLume > 0
+    const lk = lumeK(E.dark)
     let ck = NaN
     let ch: ReturnType<typeof terrain.chunk> | null = null
     for (let j = 0; j < H; j++) {
@@ -642,12 +696,15 @@ export class Renderer {
                 cg = Math.max(cg, 0.95 * z)
               }
             }
-            sv[k] = ev + lit + lava.g + lava.l + cg
+            // 發光的路標（關燈、眼睛適應黑暗才看得清楚）
+            const lg = hasLume && ch && ds > -LUME_SKIN ? lumeAt(E, x, y, ds, ca, cb, t, lk) : 0
+            sv[k] = ev + lit + lava.g + lava.l + cg + lg
             // 顏色：探照燈照到的是岩石本來的顏色（光有回波的一半亮就算照到），只有聲納看到的才是綠色；
-            // 熔岩、被熔岩照紅的比較亮的話用熔岩的顏色；帶電礦石的光（火花）比回波、照到的岩石亮的話用它的顏色
+            // 熔岩、被熔岩照紅的比較亮的話用熔岩的顏色；帶電礦石的光（火花）、發光的路標比回波、照到的岩石亮的話用它的顏色
             if (lava.g > 0.05 && lava.g >= lava.l && lava.g > ev && lava.g > lit) sm[k] = MAT.LAVA
             else if (lava.l > 0.04 && lava.l > ev && lava.l > lit) sm[k] = MAT.LAVA_LIT
             else if (cg > 0.04 && (spark || (cg > ev && cg > lit * 0.6))) sm[k] = spark ? MAT.ZAP : MAT.CHARGE
+            else if (lg > 0.03 && lg > ev && lg > lit * 0.6) sm[k] = MAT.LUME
             else {
               sm[k] = lit * 2 >= ev
                 ? ice ? MAT.ICE : ore ? (glint ? MAT.ORE_GLINT : MAT.ORE) : layer ? MAT.ROCK_LAYER : MAT.ROCK
@@ -935,6 +992,7 @@ export class Renderer {
       for (let j = 0, q = i; j < H; j++, q += W) {
         envCell(E, x, this.y0 - (j * SY + SY / 2) * mps, haze[q], ec)
         this.envM[q] = ec.m
+        this.envA[q] = ec.a
         this.envV[q] = ec.v
         this.envMat[q] = ec.mat
         this.envShaft[q] = ec.shaft
@@ -1232,7 +1290,7 @@ export class Renderer {
   private overlay(): void {
     const { field: f, env: E } = this
     const { W, H, SW, sv, sm, so } = f
-    const { envM, envV, envMat, envShaft, cellFloe, cellVig, floeRow, acRow } = this
+    const { envM, envA, envV, envMat, envShaft, cellFloe, cellVig, floeRow, acRow } = this
     const mps = this.mps
     const cw = SX * mps
     const ch = SY * mps
@@ -1283,7 +1341,8 @@ export class Renderer {
               if (sh > 0.04 && sh > v * 0.7) mt = SHAFT
               v += sh
             }
-            const keep = 1 - m * (ac === 1 ? 0.35 : 1)
+            // 聲納看到的東西霧擋得比較少（envCell 的 a：平常 35%，濁水開燈的時候被反光蓋掉更多）
+            const keep = 1 - (ac === 1 ? envA[q] : m)
             if (fv > v * keep) mt = fm
             v = v * keep + fv
             sv[k] = v * vig

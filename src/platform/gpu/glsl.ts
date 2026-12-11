@@ -23,7 +23,7 @@ import { BAYER, CONTRAST, DUO_BG, DUO_BG_MAX, PATTERN_GAIN, RES, VMAX } from '..
 import {
   BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
   CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, PL_BASE, PL_FAT, PL_FLICK, PL_HOT, PL_K,
-  PL_LINE, PL_R, PL_V, ROCK_LIT, SKIN_FADE, VIGNETTE,
+  PL_LINE, PL_R, PL_V, ROCK_LIT, SKIN_FADE, VIGNETTE, LUME_DOT, LUME_EDGE, LUME_K, LUME_PATCH, LUME_PULSE, LUME_SKIN, LUME_V,
 } from '../../core/render'
 import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, ORE_ECHO, ORE_FADE, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
 import {
@@ -36,7 +36,7 @@ import {
 import { CHUNK, CHUNK_M, DMAX, ROWS, SKIN, STRIDE, TEX, Y0, Y1 } from '../../core/terrain'
 import {
   BOMB_G, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE, COLD_FOG, DOUBLE, EMBERS, FLOE_A, FOG_F, ICE_FOG, MURK, NCLIFF, NFLOE,
-  NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F,
+  NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F, GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
 } from '../../core/level/env'
 import { GOAL_R } from '../../core/level/plan'
 import { GLOW } from '../screen'
@@ -134,6 +134,17 @@ const float FOG_F = ${f(FOG_F)};
 const float SHAFT_F = ${f(SHAFT_F)};
 const float STREAK_F = ${f(STREAK_F)};
 const float GOAL_R = ${f(GOAL_R)};
+const float GLARE_V = ${f(GLARE_V)};
+const float GLARE_R = ${f(GLARE_R)};
+const float GLARE_HIDE = ${f(GLARE_HIDE)};
+const int NLUME = ${NLUME};
+const float LUME_SKIN = ${f(LUME_SKIN)};
+const float LUME_V = ${f(LUME_V)};
+const float LUME_K = ${f(LUME_K)};
+const float LUME_PATCH = ${f(LUME_PATCH)};
+const uint LUME_DOT = ${LUME_DOT}u;
+const float LUME_PULSE = ${f(LUME_PULSE)};
+const float LUME_EDGE = ${f(LUME_EDGE)};
 const float PI = 3.141592653589793;
 const float TAU = 6.283185307179586;
 
@@ -264,6 +275,7 @@ uniform bool u_envOn;
 uniform float u_et;
 uniform float u_emps;
 uniform vec2 u_eye;           // 潛水艇（船身中間）：混濁的水照離它多遠算看不看得到
+uniform float u_glare;        // 探照燈開著 = 1：濁水的反光（env.ts 的 GLARE_V）
 uniform int u_nVent;
 uniform vec4 u_vent[NVENT];   // x、y、a（噴多強）、pre（快要噴了）
 uniform vec4 u_vent2[NVENT];  // smoke（黑煙、冷霧）、seed、h（噴多遠）、dir × w（正的往上噴，絕對值是噴口多寬）
@@ -306,7 +318,9 @@ float zoneW(vec4 Z, vec4 Z2, float x, float y) {
   return sst(Z.x - 15.0, Z.x + 15.0, x) * sst(Z.y + 15.0, Z.y - 15.0, x) * sst(Z2.y - 10.0, Z2.y + 10.0, y) * sst(Z2.z + 10.0, Z2.z - 10.0, y);
 }
 
-/** 每一格的霧（env.ts 的 envCell）：回傳 霧多濃、霧多亮、材質、冰縫的光 */
+/**
+ * 每一格的霧（env.ts 的 envCell）：回傳 霧多濃、霧多亮、材質 + 聲納看到的東西被擋多少（a，0～0.95：整數是材質、小數是 a）、冰縫的光
+ */
 vec4 envCell(float x, float y, float haze) {
   if (!u_envOn) return vec4(0.0, 0.0, float(M_SILT), 0.0);
   float t = u_et;
@@ -413,9 +427,12 @@ vec4 envCell(float x, float y, float haze) {
   float smk = smoke * (0.35 + 0.8 * n1);
   float dt = dens + smk;
   float mz = 0.0;
+  float glr = 0.0;
   if (dt > 0.0) {
     float d = length(vec2(x - u_eye.x, y - u_eye.y));
     mz = min(0.985, 1.0 - exp(-dt * (0.35 + d / 12.0) * (1.0 + 0.4 * dt)));
+    // 濁水開燈的反光（env.ts 的 GLARE_V）
+    if (u_glare > 0.0 && dens > 0.0) glr = u_glare * GLARE_V * min(1.0, dens) * exp(-d / GLARE_R) * sst(1.5, 6.0, d) * (0.55 + 0.9 * n1);
   }
   float mi = 0.0;
   float shaft = 0.0;
@@ -454,8 +471,9 @@ vec4 envCell(float x, float y, float haze) {
   float grain = m * (0.035 + 0.07 * n1) + streak;
   float lit = m * haze * (0.9 + 0.8 * min(1.0, dt));
   float glow = mr * lava * 0.9;
-  if (glow > 0.03 && glow > 1.5 * (grain + lit)) mat = M_EMBER;
-  return vec4(m, grain + lit + glow, float(mat), shaft);
+  if (glow > 0.03 && glow > 1.5 * (grain + lit + glr)) mat = M_EMBER;
+  float ac = min(0.95, 0.35 * m + (u_glare > 0.0 && dt > 0.0 ? GLARE_HIDE * u_glare * mz * (dens / dt) : 0.0));
+  return vec4(m, grain + lit + glow + glr, float(mat) + ac, shaft);
 }
 
 /**
@@ -1708,7 +1726,36 @@ uniform int u_chgK;        // 火花擲到第幾次（floor(t × CHG_HZ)，CPU �
 uniform vec4 u_nbPl;       // 電漿的兩個雜訊的 x 座標（畫面左邊）：x × PL_K + t × PL_DRIFT、x × PL_K 的整數、小數部分（t 很大的時候 float 不夠準，CPU 先拆好）
 uniform vec2 u_plY;        // 電漿第二個雜訊往上滑了多少（-t × PL_DRIFT）的整數、小數部分
 uniform float u_wf;        // 波前多厚
+uniform int u_nLume;
+uniform vec4 u_lume[NLUME]; // 發光的路標：x（離畫面左邊幾公尺）、y、半徑
+uniform float u_lumeK;      // 看得到幾成（render.ts 的 lumeK：眼睛適應黑暗了多少）
+uniform vec2 u_nbLume;      // 路標雜訊的 x 座標（畫面左邊 × LUME_K）的整數、小數部分
 out vec4 o; // 亮度、材質 + 32 × 是什麼東西
+
+/** 岩石表面發光的路標（render.ts 的 lumeAt）：ca、cb 是地形格（雜湊用） */
+float lumeAt(float x, float y, float ds, int ca, int cb) {
+  float w = 0.0;
+  for (int n = 0; n < NLUME; n++) {
+    if (n >= u_nLume) break;
+    vec4 L = u_lume[n];
+    float dx = x - L.x;
+    float dy = y - L.y;
+    float q = dx * dx + dy * dy;
+    if (q < L.z * L.z) w = max(w, sst(L.z, L.z * (1.0 - LUME_EDGE), sqrt(q)));
+  }
+  if (w <= 0.0) return 0.0;
+  float a = u_nbLume.y + x * LUME_K;
+  float af = floor(a);
+  float yy = y * LUME_K;
+  float yf = floor(yy);
+  float pn = vnoiseI(int(u_nbLume.x) + int(af), a - af, int(yf), yy - yf, 93);
+  float pt = sst(LUME_PATCH, LUME_PATCH + 0.15, pn);
+  if (pt <= 0.0) return 0.0;
+  uint h = hashU(ca, cb, 37) >> 22u;
+  if (h >= LUME_DOT) return 0.0;
+  float pulse = 0.7 + 0.3 * sin(u_subT * LUME_PULSE + pn * 13.0);
+  return LUME_V * u_lumeK * w * pt * (1.0 + ds / LUME_SKIN) * (0.45 + 0.55 * float(h) / float(LUME_DOT)) * pulse;
+}
 
 /** 帶電的礦石離船身多近（render.ts 的 chgNear） */
 float chgNear(float dx, float dy) {
@@ -1864,10 +1911,14 @@ void main() {
         cg = max(cg, 0.95 * z);
       }
     }
-    v = ev + lit + lav.x + lav.y + cg;
+    // 發光的路標（render.ts 的 base）
+    float lg = 0.0;
+    if (u_nLume > 0 && ds > -LUME_SKIN && slotOf(kr) >= 0) lg = lumeAt(x, y, ds, u_gBase + g, b);
+    v = ev + lit + lav.x + lav.y + cg + lg;
     if (lav.x > 0.05 && lav.x >= lav.y && lav.x > ev && lav.x > lit) m = M_LAVA;
     else if (lav.y > 0.04 && lav.y > ev && lav.y > lit) m = M_LAVA_LIT;
     else if (cg > 0.04 && (spark || (cg > ev && cg > lit * 0.6))) m = spark ? M_ZAP : M_CHARGE;
+    else if (lg > 0.03 && lg > ev && lg > lit * 0.6) m = M_LUME;
     else m = lit * 2.0 >= ev ? (ice ? M_ICE : ore ? (glint ? M_ORE_GLINT : M_ORE) : layer ? M_ROCK_LAYER : M_ROCK) : age < 0.35 ? M_ECHO_HOT : M_ECHO;
     obj = OBJ_ROCK;
   }
@@ -2369,8 +2420,10 @@ void main() {
         if (sh > 0.04 && sh > v * 0.7) m = M_SHAFT;
         v += sh;
       }
-      float keep = 1.0 - EV.x * (ac ? 0.35 : 1.0);
-      if (EV.y > v * keep) m = int(EV.z + 0.5);
+      // 聲納看到的東西霧擋得比較少（envCell 的 a：平常 35%，濁水開燈的時候被反光蓋掉更多）
+      int em = int(EV.z);
+      float keep = 1.0 - (ac ? EV.z - float(em) : EV.x);
+      if (EV.y > v * keep) m = em;
       v = v * keep + EV.y;
       if (u_nFloe > 0) {
         vec3 fh = floeAt((float(p.x) + 0.5) * u_mps, u_y0 - (float(p.y) + 0.5) * u_mps,

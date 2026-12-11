@@ -254,6 +254,18 @@ export interface Snag {
   seed: number
 }
 
+/**
+ * 發光的路標（一個圓，中心 x、y，半徑 r）：圓裡面的岩壁表面長著一叢一叢會發冷光的菌落（render.ts 的 LUME_*）。
+ * 很淡，只有關了探照燈、眼睛適應黑暗以後才看得到：放在「該往哪裡走」的地方（轉角真正的那口井、隱藏通道、超大洞窟的出口）
+ */
+export interface Lume {
+  x: number
+  y: number
+  r: number
+}
+/** 路標一圈多大（公尺）：圓心放在岩壁上，照得到岩壁凹凸的地方 */
+export const LUME_R = 7
+
 /** 一團很濃的泥沙（橢圓）：遮住隱藏通道的入口、混濁的水裡一團一團的 */
 export interface Veil {
   x: number
@@ -373,6 +385,8 @@ export interface LevelPlan {
   legs: Leg[]
   /** 死路盡頭的小房間（之後放寶藏的地方） */
   caches: { x: number; y: number }[]
+  /** 發光的路標（只有關燈才看得到） */
+  lumes: Lume[]
 }
 
 /** 一種關卡的配方：路線大約多長、會出現哪些環境 */
@@ -424,6 +438,7 @@ class Builder {
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
       veils: [], snags: [], ores: [], charges: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
+      lumes: [],
     }
   }
 
@@ -1781,12 +1796,30 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
     }
   }
 
+  /**
+   * 發光的路標（Lume）：在 (x, y) 這一段通道兩邊的岩壁上各放一圈（vert：豎的通道，岩壁在左右；橫的在上下）。pad：這一段的寬（Seg.padX、padY）。
+   * 岩壁大概在核心（EL、ER、ED、EU）再往外 pad 的地方；看得到的洞穴比核心寬一點，所以圈要有 LUME_R 那麼大。
+   * 不用亂數（位置照路線算）：前面的地形、危險、之後的礦脈區、斷崖都不會因此改變
+   */
+  const lume = (x: number, y: number, vert: boolean, pad: number): void => {
+    if (vert) plan.lumes.push({ x: x - EL - pad, y, r: LUME_R }, { x: x + ER + pad, y, r: LUME_R })
+    else plan.lumes.push({ x, y: y + EU + pad, r: LUME_R }, { x, y: y - ED - pad, r: LUME_R })
+  }
+
   // 轉角直直往前的假路（跟進來的那一段一樣寬，看起來路還沒完）；隱藏通道：井口兩邊尖石夾著、一團泥沙遮著
   for (const [k, q] of decoyAt) {
     const inSeg = plan.segs.find((s) => Math.abs(s.bx - G.x[k]) < 0.01 && Math.abs(s.by - G.y[k]) < 0.01 && s.ax !== s.bx)
     const pad = clamp(inSeg?.padY ?? 4, 3.5, 6)
     deadEnd('decoy', k, q, pad, b.range(0.55, 0.85))
     lean(k, Math.sign(G.x[q] - G.x[k]))
+    // 真正的路（轉角正上方、正下方那口井）的井口往裡 6、16 公尺：關了燈看得到「路往這邊轉」（假路那邊沒有）
+    {
+      const st = steps[order[k]]
+      const dir = Math.sign(G.y[st.b] - G.y[st.a])
+      const sh = plan.segs.find((s) => s.kind === 'shaft' && Math.abs(s.ax - G.x[k]) < 0.01 && Math.abs(s.ay - G.y[k]) < 0.01)
+      const wall = dir > 0 ? G.y[k] + EU + pad : G.y[k] - ED - pad
+      for (const d of [6, 16]) lume(G.x[k], wall + dir * d, true, sh?.padX ?? 2)
+    }
     if (hiddenAt.has(k)) {
       const st = steps[order[k]]
       const dir = Math.sign(G.y[st.b] - G.y[st.a])
@@ -1800,6 +1833,26 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
       plan.veils.push({ x: G.x[k], y: wall - dir * 2, rx: b.range(10, 15), ry: b.range(6, 9), d: b.range(1.0, 1.4) })
     }
   }
+
+  // 超大洞窟的出口：牆在聲納範圍外面、出口在不一樣的高度，要發聲納找。下一段路線離洞窟的終點 20、32、44 公尺的地方
+  // （洞窟的牆大約在終點外面二十幾公尺）各放一對路標：關了燈，遠遠看得到出口那一圈岩壁在發光
+  plan.legs.forEach((lg, i) => {
+    const nx = plan.legs[i + 1]
+    if (lg.kind !== 'vast' || !nx) return
+    const at = [20, 32, 44]
+    let run = 0
+    let n = 0
+    for (let si = nx.seg0; si < nx.seg1 && n < at.length; si++) {
+      const s = plan.segs[si]
+      const len = Math.hypot(s.bx - s.ax, s.by - s.ay)
+      const vert = Math.abs(s.by - s.ay) > Math.abs(s.bx - s.ax)
+      for (; n < at.length && run + len >= at[n]; n++) {
+        const f = len > 0 ? (at[n] - run) / len : 0
+        lume(s.ax + (s.bx - s.ax) * f, s.ay + (s.by - s.ay) * f, vert, vert ? s.padX : s.padY)
+      }
+      run += len
+    }
+  })
 
   // 旁邊的死路：路線上的點往沒人用的格子岔出去（那個方向沒有別的東西）
   const want = 4 + Math.floor(b.rnd() * 4)

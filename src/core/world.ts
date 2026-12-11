@@ -18,7 +18,8 @@
  * - 撞岩壁會累積損傷（dent，不會自己消退），滿了破洞進水（fault.ts 的 BREACH），水到兩成半斷電、沉到底
  */
 import { Camera } from './camera'
-import { breachSev, CRACK_HL, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, propSev, SPOT_LEAK, SPOTS, type FaultKey } from './fault'
+import { breachSev, CRACK_HL, FAULT, Faults, FLIP_ANG, FLOOD_T, HOLE_R, impactFault, propSev, SPOT_LEAK, SPOTS, type FaultKey } from './fault'
+import { DAMP_U, hullSpin, K_HS, NSTRIP, planeK, planes } from './hydro'
 import { hash1 } from './noise'
 import { hazardAt, newHaz, newVentNow, newVolcNow, snagOn, snagPos, snagTouch, SNAG_LEAVE, ventNow, volcNow, type Haz } from './level/env'
 import { Level } from './level/level'
@@ -88,27 +89,31 @@ export const TURN_T = 1.3
 /** 船身加指揮塔、桅杆的上下中間（局部座標 v；龍骨 -4.6，桅杆頂 12.4） */
 const BODY_MID = 3.9
 /**
- * 船身的俯仰是一個鐘擺：潛在水裡的船，浮力的中心（浮心 B）在重心 G 的上面，整艘船像吊在 B 上的鐘擺，
- * 斜了 θ 的話被扳回來的力矩 = 重量 × BG × sin θ（造船學叫 pendulum stability；潛航的時候穩心就在浮心上）。
- * 角加速度 = TILT_G × 力矩 × cos θ（熱泉、噴發柱只噴到船的一頭：Haz.tq；冷泉不推斜；垂直的時候往上推的力沿著船身，不會再轉）
- *          - K × sin(θ - 平衡的角度)（鐘擺；翻覆的時候壓艙水衝到一頭，重心移過去，平衡的角度跟著變，見 tiltStep）
- *          - 線性阻尼 × 角速度 - TILT_Q × |角速度| × 角速度（水的阻力：船身兩頭橫著掃過水，轉得快的時候阻力是平方的）。
- * 被噴斜的話停在 tan θ = TILT_G × 力矩 / TILT_K：熱泉噴到一頭大約 60°～75°，噴發柱 80° 以上（接近垂直）。
+ * 船身的俯仰照真的潛艇算（數字在 hydro.ts）：潛在水裡的船，浮力的中心（浮心 B）在重心 G 上面 BG = 0.4 公尺，
+ * 整艘船像吊在 B 上的鐘擺，斜了 θ 的話被扳回來的力矩 = 重量 × BG × sin θ（造船學叫 pendulum stability）。
+ * 角加速度 = 水流的阻力讓船身轉（hullSpin：船身切成 8 段，每段照它那裡的水流、轉動算阻力 × 離重心多遠；
+ *            熱泉、噴發柱只噴到一頭那一頭翹起來，整艘泡在一樣快的水裡不轉，轉得快的時候水擋住它）
+ *          + 火山彈、衝擊波打在船頭船尾（Haz.tq）
+ *          - K_HS × sin(θ - 平衡的角度)（鐘擺；翻覆的時候壓艙水衝到一頭，重心移過去，平衡的角度跟著變，見 tiltStep）
+ *          - DAMP_U × 往前開多快 × 角速度（往前開的時候水平舵、尾翼擋住轉動；斜太多失速就沒了，見 PLANE_STALL）
+ *          + 水平舵（hydro.ts 的 planes：舵手把船身扳回平衡的角度，開得越快越有力，斜超過 35° 失速；沒電的時候不能動）。
+ * 潛艇的 BG 很小（船身 32 公尺長），光靠鐘擺很軟：停著的時候被噴斜了要十秒左右才回來，還會晃到另一邊；
+ * 開著船的話水平舵幾秒就扳平（真的潛艇也是這樣：停著的時候俯仰只能靠水櫃慢慢調）。
  * 熱泉只是推斜，不會故障（翻覆只有火山的撞擊才會）
  */
-const TILT_G = 2
-const TILT_K = 6
 /**
- * 阻尼比：1 = 臨界阻尼（剛好不會衝過頭）。船很重、又泡在水裡（加上帶著走的水，轉動慣量很大），
- * 轉到新的角度就停住，不會在那裡來回擺；小於 1 的話每次被推、每次翹起來都會晃好幾下
+ * 翻覆的時候壓艙水在一頭 = 重心順著船身移過去 e 公尺，平衡的角度 tan θ = e / BG，鐘擺變長（√(BG² + e²) = BG / cos θ）：
+ * 扳回平衡角度的力大 1 / cos θ 倍。照輕微的翻覆（70°）算是 2.9 倍：K 最多變成 (1 + FLIP_STIFF) 倍
+ * （95°、180° 光靠水移過去翹不了那麼多，是船身被撞翻了；一樣照 70° 的算）
  */
-const TILT_Z = 1
-const TILT_Q = 0.35
+const FLIP_STIFF = 1 / Math.cos(FLIP_ANG[1]) - 1
 /**
- * 翻覆的時候壓艙水全在一頭，重心離浮心遠很多（鐘擺變長），扳回平衡角度的力也大很多：K 最多變成 (1 + FLIP_STIFF) 倍。
- * 翹起來、放回來大約一秒半（太軟的話翹得很慢，像在慢動作）
+ * 火山撞擊擲到翻覆以後，FLIP_WIN 秒內船身被打得翹超過 FLIP_TRIG（弧度，30°）才真的翻覆：水櫃裡的水、沒綁好的東西滑到低的那一頭
+ * （真的潛艇很少斜超過 30°，再斜就是緊急狀況）。打在船身正中間的話兩頭一樣，船身不轉，整艘持平往上衝，不會翻覆；
+ * 打在一頭的那一頭翹起來，往那邊翻
  */
-const FLIP_STIFF = 2
+const FLIP_TRIG = 0.52
+const FLIP_WIN = 3
 /** 俯仰每一小步最多算多久（秒）：一格很久（掉幀）的話切成好幾步算，鐘擺才不會算爆 */
 const TILT_DT = 1 / 60
 /** 離平衡的角度、角速度都小於這個就直接停在平衡的角度上（整個翻過去剛好 ±π 才查得到翻過去的表） */
@@ -288,6 +293,20 @@ export const VOLT_NOPING = 0.3
  * （點火一起開機、留在 VOLT_KEEP 的話大約 16 秒看得到海圖、26 秒發得出 ping；碰一下 VOLT_HIT 不會叫不出來）
  */
 export const VOLT_NOMAP = 0.6
+/**
+ * 眼睛適應黑暗（World.dark，0～1）：關燈以後大約 DARK_IN 秒慢慢看得到很淡的光（發光的路標，render.ts 的 LUME_*），
+ * 一開燈 DARK_OUT 秒就看不到了（眼睛一下子適應亮光）。真的眼睛要好幾分鐘，遊戲等不了，只留「關燈要等一下」的感覺
+ */
+export const DARK_IN = 1.6
+export const DARK_OUT = 0.25
+/**
+ * 聲納要充電：發完一次 ping 要 PING_CHARGE 秒才能再發（以前隔 0.45 秒就能再發，一直按等於四面八方一直看得到，
+ * 探照燈就沒用了）。回波 3 秒左右就褪成模糊的輪廓，兩次 ping 之間「現在」前面長怎樣只有燈看得到；關燈的地方只剩每幾秒一張快照。
+ * 充電的時候船頭的聲納罩暗下來、慢慢亮回來（跟過載斷電開機以後重新啟動一樣，見 sonarReady）。
+ * 快充好的時候（剩 PING_BUF 秒以內）按下去先記著，充好了馬上發：不要讓人覺得按了沒反應、要一直按
+ */
+export const PING_CHARGE = 3
+export const PING_BUF = 0.4
 /** 過載斷電修好（開機）以後，聲納還要重新啟動這麼多秒才發得出 ping（使用者指定 15 秒：開機碼按完不能就沒事了） */
 export const SONAR_REBOOT = 15
 /** 碰到那一下船殼閃多久（秒，電弧）；過載的那一下畫面的電波紋多久退到斷電時的強度 */
@@ -321,6 +340,8 @@ export class World {
   readonly pastPings: Ping[] = []
   pingCount = 0
   lastPing = -Infinity
+  /** 聲納快充好的時候按了 ping（PING_BUF）：充好了馬上發 */
+  private pingQ = false
   autoPing = true
   autoEvery = 5
   nextPing = 0.8
@@ -392,6 +413,9 @@ export class World {
   private hullGrace = 0
   private hitT = -Infinity
   private hitN = 0
+  /** 撞擊擲到翻覆、還在等船身翹過 FLIP_TRIG：多嚴重（0 = 沒有）、等到什麼時候 */
+  private flipSev = 0
+  private flipBy = 0
   private currentT = 0
   private wasFrozen = false
   private snagT = -Infinity
@@ -412,6 +436,8 @@ export class World {
   private voltGrace = 0
   /** 過載斷電開機以後，聲納到這個時候才重新啟動好（SONAR_REBOOT） */
   private sonarT = -Infinity
+  /** 眼睛適應黑暗了多少（見 DARK_IN） */
+  dark = 0
   private wasShock = false
   private readonly hazBubble: Float64Array
   private readonly degasBubble: Float64Array
@@ -635,13 +661,14 @@ export class World {
   }
 
   /**
-   * 每一步：鐘擺（見 TILT_G）往平衡的角度轉、算畫面上的角度（被岩壁擋住的話停在那裡，不會一直往牆裡轉）。
+   * 每一步：鐘擺（見 K_HS 上面的說明）往平衡的角度轉、算畫面上的角度（被岩壁擋住的話停在那裡，不會一直往牆裡轉）。
    * 翻覆：壓艙水衝到一頭 = 重心移過去，平衡的角度變成 flipA（壓艙水慢慢流過去：flipE），船身照鐘擺慢慢轉過去，
    * 不是直接設角度：轉得過去要時間、停得下來不會衝過頭。扶正的時候每抽一次水往平的方向推一下（Faults.kick）
    */
   private tiltStep(dt: number): void {
     const H = this.haz
     const F = this.faults
+    const s = this.sub
     this.syncFlip()
     if (F.kick !== 0) {
       this.tiltW += F.kick
@@ -649,17 +676,30 @@ export class World {
     }
     const e = this.flipE()
     const eq = this.tiltEq()
-    const K = TILT_K * (1 + FLIP_STIFF * e)
-    const D = 2 * TILT_Z * Math.sqrt(K)
+    const K = K_HS * (1 + FLIP_STIFF * e)
+    // 往前開多快（相對海流）：水平舵擋住轉動、扳回來（沒電的時候舵不能動，只剩擋住轉動的那一點）
+    const u = Math.abs(s.vx - H.ux)
+    const pu = this.powerless || this.off ? 0 : u
+    const vy = s.vy - H.uy
+    let wet = H.tq !== 0
+    for (let i = 0; i < NSTRIP && !wet; i++) wet = H.wy[i] !== 0
     const n = Math.max(1, Math.ceil(dt / TILT_DT - 1e-9))
     const h = dt / n
     for (let i = 0; i < n; i++) {
-      const a = TILT_G * H.tq * Math.cos(this.tiltJ) - K * Math.sin(this.tiltJ - eq) - D * this.tiltW - TILT_Q * Math.abs(this.tiltW) * this.tiltW
+      const pk = planeK(this.tiltJ)
+      const a = hullSpin(H.wy, vy, this.tiltJ, this.tiltW, s.k) + H.tq - K * Math.sin(this.tiltJ - eq) - DAMP_U * u * pk * this.tiltW +
+        planes(this.tiltJ - eq, this.tiltW, pu, pk)
       this.tiltW += a * h
       this.tiltJ += this.tiltW * h
     }
+    // 翻過頭（轉超過半圈）：角度換回 ±π 以內（畫面一樣；打光、翻過去的表照 |角度| 查），畫面上的角度一起換，岩壁才不會一整圈慢慢試
+    if (Math.abs(this.tiltJ) > Math.PI + 1e-9) {
+      const turn = Math.sign(this.tiltJ) * 2 * Math.PI
+      this.tiltJ -= turn
+      this.tiltA -= turn
+    }
     // 差一點點就直接停在平衡的地方（沒在被推的時候）
-    if (H.tq === 0 && Math.abs(this.tiltJ - eq) < TILT_REST && Math.abs(this.tiltW) < TILT_REST) {
+    if (!wet && Math.abs(this.tiltJ - eq) < TILT_REST && Math.abs(this.tiltW) < TILT_REST) {
       this.tiltJ = eq
       this.tiltW = 0
     }
@@ -811,6 +851,7 @@ export class World {
     this.afterHeat = 0
     this.faults.clear()
     this.tiltJ = this.tiltW = this.tiltA = this.tiltRaw = 0
+    this.flipSev = 0
     this.nContact = 0
     this.snagLast = -1
     this.hullIce = 0
@@ -901,7 +942,13 @@ export class World {
 
   /** 發一個 ping（太密的話不發、系統當機、進水斷電的時候發不出去，回傳 false） */
   ping(): boolean {
-    if (this.t - this.lastPing < 0.45 || this.faults.has(FAULT.POWER) || this.powerless || this.jammed) return false
+    if (this.faults.has(FAULT.POWER) || this.powerless || this.jammed) return false
+    const wait = this.pingWait
+    if (wait > 0) {
+      if (wait <= PING_BUF) this.pingQ = true
+      return false
+    }
+    this.pingQ = false
     toWorld(this.pose(), DOME_U, 0, this.tmp)
     const p = new Ping(++this.pingCount, this.tmp.x, this.tmp.y, this.t)
     cast(p, this.terrain)
@@ -952,12 +999,19 @@ export class World {
 
   /**
    * 聲納能不能發（SubPose.sonar，船頭的聲納罩照這個暗）：1 可以；0 沒電、當機、電壓干擾；
-   * 過載斷電開機以後重新啟動的時候從 0 慢慢升到 1
+   * 過載斷電開機以後重新啟動、發完 ping 在充電（PING_CHARGE）的時候從 0 慢慢升到 1
    */
   get sonarReady(): number {
     if (this.powerless || this.faults.has(FAULT.POWER) || this.overVolt) return 0
     const s = this.sonarWait
-    return s > 0 ? 1 - s / SONAR_REBOOT : 1
+    if (s > 0) return 1 - s / SONAR_REBOOT
+    const c = this.pingWait
+    return c > 0 ? 1 - c / PING_CHARGE : 1
+  }
+
+  /** 聲納還要充幾秒電才發得出下一個 ping（0 = 充好了，PING_CHARGE） */
+  get pingWait(): number {
+    return Math.max(0, this.lastPing + PING_CHARGE - this.t)
   }
 
   /** 電壓高到干擾聲納（VOLT_NOPING 以上） */
@@ -1077,9 +1131,13 @@ export class World {
     this.collide(dt)
     this.unwedge(dt)
     this.tiltStep(dt)
-    // 往上的時候船頭抬起來（朝左的話船頭在左邊：逆時針的俯仰角是負的；轉身轉到一半是平的）。
+    // 自己用壓艙水往上的時候船頭抬起來（朝左的話船頭在左邊：逆時針的俯仰角是負的；轉身轉到一半是平的）。
+    // 只算「自己要升降多快」跟「真的在升降多快」同方向、比較小的那個：被噴發柱、海流推上推下的時候船身是平的（整艘一起被推，
+    // 沒有力矩），按著 ↑ 頂在洞頂上動不了的時候也是平的（碰撞照這個角度，不能把船頭頂進岩石）。
     // 翻覆的時候不抬：船身的角度由鐘擺決定（推力沿著船身，往下開是因為船頭朝下，不是潛下去）
-    const pitch = s.k * Math.max(-0.14, Math.min(0.14, s.vy * 0.06)) * (1 - this.flipE())
+    const own = lift * TOP_LIFT * this.liftK
+    const climb = s.vy * own > 0 ? (Math.abs(s.vy) < Math.abs(own) ? s.vy : own) : 0
+    const pitch = s.k * Math.max(-0.14, Math.min(0.14, climb * 0.06)) * (1 - this.flipE())
     s.pitch += (pitch - s.pitch) * Math.min(1, dt * 1.2)
     // 結冰、熄火的時候螺旋槳轉得慢（看得出來）；油門是往右的，朝左的時候往右 = 倒轉
     // 螺旋槳損壞：葉片打彎了，轉起來一頓一頓（雜湊決定每 0.12 秒卡不卡），油門越大整艘抖得越厲害
@@ -1090,6 +1148,8 @@ export class World {
       : (1.2 + 11 * s.throttle * s.face) * (1 - 0.7 * this.icing) * (this.stall > 0 ? 0.35 : 1) * (1 - 0.25 * F.sev[FAULT.TANGLE]) * stutter
     s.propSpeed += (spin - s.propSpeed) * Math.min(1, dt * 3)
     s.prop += s.propSpeed * dt
+    // 眼睛適應黑暗：燈（舷窗以外的燈都算在探照燈）關掉以後慢慢看得到很淡的光，一開燈馬上看不到
+    this.dark = this.lampOn ? Math.max(0, this.dark - dt / DARK_OUT) : Math.min(1, this.dark + dt / DARK_IN)
 
     // 螺旋槳的氣泡：轉得越快冒越多
     const pose = this.pose()
@@ -1109,7 +1169,10 @@ export class World {
     this.bubbles.step(dt, terrain)
 
     // 聲納
-    if (this.autoPing && t >= this.nextPing) this.ping()
+    if ((this.autoPing && t >= this.nextPing) || (this.pingQ && this.pingWait <= 0)) {
+      this.pingQ = false
+      this.ping()
+    }
     this.fishN = fishNear(terrain, s.x - RANGE, s.x + RANGE, t, this.fish)
     for (let k = 0; k < this.pings.length; k++) {
       const p = this.pings[k]
@@ -1221,7 +1284,8 @@ export class World {
   private environment(dt: number): void {
     const s = this.sub
     const t = this.t
-    const H = hazardAt(this.level!.plan, s.x, s.y, s.vx, s.vy, t, this.haz)
+    // 熱泉、噴發柱的水流照船身畫面上的位置量（斜起來的那一頭量它那裡的水）
+    const H = hazardAt(this.level!.plan, s.x, s.y, s.vx, s.vy, t, this.haz, false, this.tiltA, s.k)
     this.drift += H.flow * dt
     // 冷的水裡越轉越多冰（停著也會慢慢結），結到跟水一樣冷為止；熱的地方化得快，離開冷水慢慢化
     const grow = ICE_RATE * (0.35 + 0.65 * Math.abs(s.throttle)) * Math.max(0, Math.min(1, H.cold * ICE_COLD) - this.icing)
@@ -1307,18 +1371,23 @@ export class World {
       const n = ++this.hitN
       this.jolt = Math.min(1.5, this.jolt + 0.3 + 0.4 * H.hit)
       const f = impactFault(n, seed, H.hit)
-      if (f >= 0) {
-        const k = f % 10
-        const sev = Math.floor(f / 10)
-        if (F.start(k, sev, t)) {
-          this.burst(10 + 6 * sev, 1)
-          if (k === FAULT.FLIP) {
-            // 翹起來的那一下整艘被甩開
-            s.vx += (hash1(n, seed + 7019) - 0.5) * 12
-            s.vy += 3 + 3 * hash1(n, seed + 7027)
-            this.jolt = 1.5
-          }
+      const k = f % 10
+      const sev = Math.floor(f / 10)
+      if (f >= 0 && k === FAULT.FLIP) {
+        // 翻覆：等船身被打得翹起來（FLIP_TRIG）才算，往翹起來的那邊翻；一直平平的（打在正中間）就沒事
+        if (sev > this.flipSev || t > this.flipBy) this.flipSev = sev
+        this.flipBy = t + FLIP_WIN
+      } else if (f >= 0 && F.start(k, sev, t)) this.burst(10 + 6 * sev, 1)
+    }
+    if (this.flipSev > 0) {
+      // 撞到的時候還沒停機就算（之後過熱停機了，水照樣往低的那頭流）
+      if (t > this.flipBy) this.flipSev = 0
+      else if (Math.abs(this.tiltJ) > FLIP_TRIG) {
+        if (F.start(FAULT.FLIP, this.flipSev, t, Math.sign(this.tiltJ))) {
+          this.burst(10 + 6 * this.flipSev, 1)
+          this.jolt = 1.5
         }
+        this.flipSev = 0
       }
     }
     // 強烈的海流：全速頂著開的話，舵有機會被扳到卡住

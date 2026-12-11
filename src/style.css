@@ -1305,6 +1305,12 @@ html[data-input="touch"] .scene {
   border-style: dashed;
 }
 
+/* 聲納在充電：字淡一點，充好的那一份像圓餅一樣從上面順時針補滿（--wait：還差幾成） */
+.tbtn.ping.charge {
+  color: rgba(95, 255, 215, 0.45);
+  background: conic-gradient(rgba(95, 255, 215, 0.2) calc((1 - var(--wait)) * 360deg), rgba(0, 10, 12, 0.32) 0);
+}
+
 /* 開著（探照燈、自動聲納）：框亮起來 */
 .tbtn.on {
   border-color: rgba(95, 255, 215, 0.8);

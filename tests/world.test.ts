@@ -4,7 +4,7 @@ import { RANGE } from '../src/core/sonar'
 import { Camera } from '../src/core/camera'
 import { HITBOX, toWorld } from '../src/core/sub'
 import { CHUNK_M } from '../src/core/terrain'
-import { TOP_LIFT, TOP_SPEED, TURN_HOLD, TURN_T, TURN_V, World } from '../src/core/world'
+import { PING_BUF, PING_CHARGE, TOP_LIFT, TOP_SPEED, TURN_HOLD, TURN_T, TURN_V, World } from '../src/core/world'
 
 const run = (w: World, s: number): void => {
   const end = w.t + s
@@ -154,14 +154,25 @@ describe('世界', () => {
     }
   })
 
-  it('自動聲納每 autoEvery 秒一次；手動發太密會被擋掉', () => {
+  it('自動聲納每 autoEvery 秒一次；發完要充 PING_CHARGE 秒才能再發（聲納罩暗下來慢慢亮回來），快充好的時候按會等充好自動發', () => {
+    expect([PING_CHARGE, PING_BUF]).toEqual([3, 0.4]) // 下面的時間照這兩個排
     const w = new World(1, 0)
     run(w, 11)
     expect(w.pingCount).toBe(3) // 0.8、5.8、10.8 秒
-    expect(w.ping()).toBe(false) // 剛發過
-    run(w, 0.5)
-    expect(w.ping()).toBe(true)
+    expect(w.ping()).toBe(false) // 剛發過，還在充
+    expect(w.pose().sonar).toBeLessThan(0.15) // 聲納罩暗下來
+    run(w, 2.3) // 13.3 秒：還差 0.5 秒（比 PING_BUF 多）
+    expect(w.pose().sonar).toBeGreaterThan(0.8)
+    expect(w.ping()).toBe(false) // 不記
+    run(w, 0.6)
+    expect(w.pingCount).toBe(3) // 充好了也不會自己發
+    expect(w.pose().sonar).toBe(1)
+    expect(w.ping()).toBe(true) // 13.9 秒
+    run(w, 2.8) // 16.7 秒：還差 0.2 秒
+    expect(w.ping()).toBe(false) // 先記著
     expect(w.pingCount).toBe(4)
+    run(w, 0.3)
+    expect(w.pingCount).toBe(5) // 充好馬上發
   })
 
   it('ping 太舊就丟掉', () => {

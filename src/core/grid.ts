@@ -63,8 +63,9 @@ export const MAT = {
   CHARGE: 42, // 帶電的礦石自己發的光（一條條礦脈，藍紫色；不用探照燈也看得到）
   ZAP: 43, // 電：礦石上的火花、船殼上亂竄的電弧、過載斷電時畫面上的電波紋（白藍色）
   PLASMA: 44, // 帶電的礦石外面海水裡的電漿（一條條扭動的光絲、貼著岩壁的光暈；比礦脈偏紫）
+  LUME: 45, // 發光的路標：岩壁上一叢一叢的發光菌落（冷冷的青藍色；關了燈、眼睛適應黑暗才看得清楚）
 } as const
-export const MAT_COUNT = 45
+export const MAT_COUNT = 46
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */

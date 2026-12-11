@@ -8,7 +8,8 @@
  * 危險：噴發的時間、長短、強弱、種類不規則（但一定有安靜的空檔），而且真的會影響開船：推、甩、熄火、結冰、被水沖走、看不到
  */
 import { describe, expect, it } from 'vitest'
-import { NFAULT } from '../src/core/fault'
+import { FAULT, impactFault, NFAULT } from '../src/core/fault'
+import { hullSpin, U_G } from '../src/core/hydro'
 import { OBJ } from '../src/core/field'
 import { MAT } from '../src/core/grid'
 import { RouteBot } from '../src/core/level/level'
@@ -22,11 +23,11 @@ import {
   planLevel, PULSE, routeLength, STYLE, SUPER, type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
 import { CaveShape } from '../src/core/level/cave'
-import { chgNear, CHG_HULL, CHG_HULL_R, CHG_NEAR, PL_R, Renderer } from '../src/core/render'
+import { chgNear, CHG_HULL, CHG_HULL_R, CHG_NEAR, LUME_LIT, lumeK, PL_R, Renderer } from '../src/core/render'
 import { ORE_ECHO, RANGE, SPEED } from '../src/core/sonar'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TMAT } from '../src/core/terrain'
 import { BOB_MAX, HITBOX, PITCH_MAX, SubSprite, type SubPose } from '../src/core/sub'
-import { AFTER_T, GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../src/core/world'
+import { AFTER_T, DARK_IN, DARK_OUT, GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../src/core/world'
 
 /** 潛水艇原點在 (x, y)、俯仰 pitch、朝 k（1 右、-1 左，轉身的時候在中間）的時候，碰撞框離岩石最近多遠（負的 = 陷進岩石） */
 function clearance(w: World, x: number, y: number, pitch: number, k = 1): number {
@@ -1423,13 +1424,14 @@ function firstBurst(c: Volcano): number {
 }
 
 /** 一大片水、只有一座火山（火山口在 (0, 0)）：測過熱、氣泡、洞頂 */
-function volcWorld(o: Partial<Volcano> = {}): { w: World; c: Volcano } {
+function volcWorld(o: Partial<Volcano> = {}, seed?: number): { w: World; c: Volcano } {
   const p = planLevel(1)
   const c: Volcano = {
     x: 0, y: 0, floor: -12, h: 12, halfL: 20, halfR: 20, crater: 2, s: 1.5, period: 22, phase: 0, seed: 77,
     flowL: 0, flowR: 0, fume: 0.5, degas: 0, clock: 77, quiet: 0, lag: 0, lagMax: 0, top: 300, ...o,
   }
-  const plan: LevelPlan = { ...p, vents: [], volcanoes: [c], floes: [], veils: [], zones: [], snags: [] }
+  // seed：撞擊照關卡的種子擲會不會故障（換一個種子換一種結果）
+  const plan: LevelPlan = { ...p, vents: [], volcanoes: [c], floes: [], veils: [], zones: [], snags: [], seed: seed ?? p.seed }
   const w = new World(1, 0, plan)
   w.autoPing = false
   w.terrain.sdf = () => 100
@@ -1636,7 +1638,7 @@ describe('關卡：危險怎麼影響開船', () => {
   })
 
 
-  it('熱泉往上推、冷泉只往下帶一點點（不推斜，主要是冷）；熱泉噴的時候還會左右亂甩；往上衝到上限就不再推', () => {
+  it('熱泉往上推、冷泉只往下帶一點點（不推斜，主要是冷）；只噴到船的一頭那一頭被推起來；平平的船身不會被亂流左右甩；往上衝到上限就不再推', () => {
     const H = newHaz()
     const o = newVentNow()
     for (const seed of [1, 2, 3]) {
@@ -1654,31 +1656,138 @@ describe('關卡：危險怎麼影響開船', () => {
           expect(H.heat).toBeGreaterThan(0)
           // 往上衝得比每一個熱泉的上限都快：不再推
           expect(hazardAt(p, v.x, v.y + 5, 0, 20, t, H).ay).toBeCloseTo(0, 6)
-          // 只噴到一頭：那一頭被推起來（力矩；船在熱泉右邊的話左邊那一頭被推起來 = 順時針 = 負的），正對著噴左右抵消
-          const tr = hazardAt(p, v.x + 10, v.y + 5, 0, 0, t, H).tq
-          const tl = hazardAt(p, v.x - 10, v.y + 5, 0, 0, t, H).tq
-          expect(tr, `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeLessThan(-0.1)
-          expect(tl, `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(0.1)
-          expect(Math.abs(hazardAt(p, v.x, v.y + 5, 0, 0, t, H).tq)).toBeLessThan(0.5 * Math.max(-tr, tl))
-          // 亂流：噴的時候左右的力一直變（只看還在用力噴的時候：一下一下的那種很快就停了）
-          const ax: number[] = []
-          for (let k = 0; k < 40; k++) {
-            if (ventNow(v, t + k * 0.05, o).a < 0.4) continue
-            ax.push(hazardAt(p, v.x, v.y + 5, 0, 0, t + k * 0.05, H).ax)
+          // 只噴到一頭：那一頭被推起來（每一段船身照它那裡的水流算阻力，hydro.ts 的 hullSpin；
+          // 船在熱泉右邊的話左邊那一頭被推起來 = 順時針 = 負的），正對著噴的話兩頭差不多，轉得少很多
+          const spin = (dx: number): number => hullSpin(hazardAt(p, v.x + dx, v.y + 5, 0, 0, t, H).wy, 0, 0, 0, 1)
+          const sr = spin(10)
+          const sl = spin(-10)
+          expect(sr, `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeLessThan(0)
+          expect(sl, `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(0)
+          expect(Math.abs(spin(0)), `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeLessThan(0.5 * Math.max(-sr, sl))
+          // 亂流：平平的船身只有船頭擋到旁邊來的水，幾乎推不動（不會被左右甩）；斜起來才被橫著沖
+          // （只看還在用力噴的時候：一下一下的那種很快就停了）
+          const side = (ang: number): number => {
+            let m = 0
+            for (let k = 0; k < 40; k++) {
+              if (ventNow(v, t + k * 0.05, o).a < 0.4) continue
+              m = Math.max(m, Math.abs(hazardAt(p, v.x, v.y + 5, 0, 0, t + k * 0.05, H, false, ang).ax))
+            }
+            return m
           }
-          if (ax.length >= 12) expect(Math.max(...ax) - Math.min(...ax), `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(0.15 * up)
+          const flat = side(0)
+          expect(flat, `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeLessThan(0.01 * up)
+          if (flat > 1e-6) expect(side(1), `種子 ${seed} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(10 * flat)
         } else {
           // 冷泉：鹵水靠比較重慢慢往下沉，只往下帶一點點（BRINE_PUSH），主要是很冷（螺旋槳很快結冰）
           const ay = hazardAt(p, v.x, v.y - 8, 0, 0, t, H).ay
           expect(ay, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeLessThan(-0.1)
           expect(ay, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeGreaterThan(-1.5)
           expect(H.cold).toBeGreaterThan(0.15)
-          // 不推斜：只碰到船頭、船尾也沒有力矩（不會被鹵水弄翻）
-          expect(hazardAt(p, v.x + 10, v.y - 8, 0, 0, t, H).tq).toBe(0)
-          expect(hazardAt(p, v.x - 10, v.y - 8, 0, 0, t, H).tq).toBe(0)
+          // 不推斜：鹵水慢慢往下滴，只碰到船頭、船尾也不轉（不會被鹵水弄翻）
+          for (const dx of [10, -10]) {
+            hazardAt(p, v.x + dx, v.y - 8, 0, 0, t, H)
+            expect(H.tq).toBe(0)
+            expect(H.wy.every((q) => q === 0)).toBe(true)
+          }
         }
       }
     }
+  })
+
+  it('噴發柱照真的物理推船身（每一段的阻力）：正中間整艘持平往上衝，偏一邊的話那一頭翹起來，偏越多越斜', () => {
+    const { w, c } = volcWorld({ s: 5 })
+    const t0 = strong(c)
+    let up = 0
+    const most = (dx: number): number => {
+      w.teleport(c.x - dx, c.y + 10)
+      // 只看推斜（撞擊引起的翻覆在下面測；teleport 會清掉，所以放在後面）
+      w.faults.rearm.fill(Infinity)
+      w.t = t0 - 0.5
+      let m = 0
+      up = 0
+      run(w, 3, () => {
+        w.input.x = w.input.y = 1e-4
+        if (Math.abs(w.tilt) > Math.abs(m)) m = w.tilt
+        up = Math.max(up, w.sub.vy)
+      })
+      return m
+    }
+    // 噴發柱在船身正下方：兩頭的水流差不多，幾乎不轉，整艘往上衝
+    expect(Math.abs(most(0))).toBeLessThan(0.1)
+    expect(up).toBeGreaterThan(8)
+    // 噴在右邊（船頭那邊）右邊那一頭翹起來、噴在左邊（船尾）左邊那一頭翹起來
+    const r6 = most(6)
+    expect(r6).toBeGreaterThan(0.35)
+    expect(most(-6)).toBeLessThan(-0.35)
+    expect(most(10)).toBeGreaterThan(r6)
+  }, 60_000)
+
+  it('火山撞擊擲到翻覆：打在正中間不翻（船身持平往上衝），打在一頭等船身被打得翹起來才翻，往翹起來的那邊翻', () => {
+    const c = volcWorld({ s: 5 }).c
+    // 噴得正兇的時候才放進去：第一下撞擊就是全力（擲得到翻覆）
+    const t0 = strong(c) + 0.3
+    const flip = (dx: number): { w: World; most: number } => {
+      // 換關卡的種子，讓第一下撞擊（照它擲）是翻覆
+      const p = volcWorld({ s: 5 }).w.level!.plan
+      const at = (t: number): number => hazardAt(p, c.x - dx, c.y + 10, 0, 0, t, newHaz()).hit
+      let seed = 1
+      while (impactFault(1, seed, at(t0)) % 10 !== FAULT.FLIP || impactFault(1, seed, at(t0 + 1 / 30)) % 10 !== FAULT.FLIP) seed++
+      const { w } = volcWorld({ s: 5 }, seed)
+      w.teleport(c.x - dx, c.y + 10)
+      w.t = t0
+      let most = 0
+      run(w, 4, () => {
+        w.input.x = w.input.y = 1e-4
+        if (!w.faults.has(FAULT.FLIP) && Math.abs(w.tilt) > Math.abs(most)) most = w.tilt
+      })
+      return { w, most }
+    }
+    const mid = flip(0)
+    expect(mid.w.faults.has(FAULT.FLIP)).toBe(false)
+    expect(Math.abs(mid.most)).toBeLessThan(0.2)
+    for (const dx of [8, -8]) {
+      const { w, most } = flip(dx)
+      expect(w.faults.has(FAULT.FLIP), `${dx}`).toBe(true)
+      expect(w.faults.flipDir, `${dx}`).toBe(Math.sign(dx))
+      // 翻之前就已經被噴得翹過 30°（FLIP_TRIG）
+      expect(Math.abs(most), `${dx}`).toBeGreaterThan(0.5)
+    }
+  }, 60_000)
+
+  it('火山彈照真的動量：幾噸重的石頭推不太動一千噸的潛水艇；打在船頭讓船身轉，打在重心不轉', () => {
+    const c: Volcano = {
+      x: 0, y: 0, floor: -40, h: 40, halfL: 80, halfR: 80, crater: 5, s: 5, period: 50, phase: 0, seed: 3,
+      flowL: 0, flowR: 0, fume: 0, degas: 0, clock: 3, quiet: 0, lag: 0, lagMax: 0, top: 1e3,
+    }
+    const p: LevelPlan = { ...planLevel(1), vents: [], volcanoes: [c], zones: [], cliffs: [] }
+    const o = newVolcNow()
+    const b = { x: 0, y: 0, r: 0, v: 0, vx: 0, vy: 0 }
+    const b2 = { ...b }
+    const H = newHaz()
+    let n = 0
+    for (let t = 0; t < 600 && n < 5; t += 0.05) {
+      // 只看一顆火山彈（衝擊波也會推、讓船身轉；附近沒有別顆；不在噴發柱裡）
+      if (volcNow(c, t, o).sh > 0) continue
+      for (let k = 0; k < BOMBS; k++) {
+        if (!bombAt(o, k, b) || Math.abs(b.vy) < 3) continue
+        let alone = true
+        for (let j = 0; j < BOMBS; j++) if (j !== k && bombAt(o, j, b2) && Math.hypot(b2.x - b.x, b2.y - b.y) < 30) alone = false
+        if (!alone) continue
+        hazardAt(p, b.x - 10, b.y, 0, 0, t, H)
+        if (!H.bomb || H.wy.some((q) => q !== 0)) continue
+        n++
+        // 打在右邊那一頭（船頭）：往上飛的話右邊那一頭被推起來（逆時針，正的），往下掉的話被推下去
+        expect(Math.sign(H.tq)).toBe(Math.sign(b.vy))
+        expect(Math.hypot(H.ax, H.ay)).toBeGreaterThan(0)
+        expect(Math.hypot(H.ax, H.ay)).toBeLessThan(3)
+        const end = Math.abs(H.tq)
+        // 打在重心
+        hazardAt(p, b.x - U_G, b.y, 0, 0, t, H)
+        expect(H.bomb).toBe(1)
+        expect(Math.abs(H.tq)).toBeLessThan(0.05 * end)
+      }
+    }
+    expect(n).toBeGreaterThan(0)
   })
 
   it('大火山一下爆開：衝擊波把潛水艇推開好幾公尺、引擎熄火（推力剩三成）、探照燈一閃一閃', () => {
@@ -1838,7 +1947,7 @@ describe('關卡：危險怎麼影響開船', () => {
     const p = planLevel(1)
     const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0.8, smoke: 0, ice: 0, top: 0, cold: 0, fx: 2.5, fy: 0, gust: 0, surge: 0, seed: 3 }
     const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
-    const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
+    const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0, a: 0 }
     const E0 = frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, new EnvFrame(), 0)
     const d = 7.3
     const E1 = frameEnv(plan, 5, d, 0, -100 + d, 100 + d, -60, 60, 1, d, 0, new EnvFrame(), d)
@@ -1881,7 +1990,7 @@ describe('關卡：危險怎麼影響開船', () => {
   it('混濁的水：離潛水艇越遠越看不到（很濁的地方 30 公尺外暗掉一大半，但不會整片黑掉：MURK），清的水看得很遠', () => {
     const p = planLevel(1)
     const E = new EnvFrame()
-    const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0 }
+    const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0, a: 0 }
     const murk = (fog: number, d: number): number => {
       const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, smoke: 0, ice: 0, top: 0, cold: fog > 0 ? 0 : 0.001, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
       const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
@@ -1902,9 +2011,91 @@ describe('關卡：危險怎麼影響開船', () => {
     expect(murk(0.45, 30)).toBeLessThan(murk(1.3, 30))
     expect(murk(0, 30)).toBeLessThan(0.1)
   })
+
+  it('濁水開燈的反光：泥沙被照亮，船的四周一團白茫茫，聲納看到的東西也被蓋掉（開燈反而看不遠）；關燈、清的水不會', () => {
+    const p = planLevel(1)
+    const E = new EnvFrame()
+    const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0, a: 0 }
+    /** 離潛水艇 d 公尺那一圈平均：霧自己多亮（v）、聲納看到的被擋多少（a） */
+    const ring = (fog: number, glare: number, d: number): { v: number; a: number } => {
+      const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, smoke: 0, ice: 0, top: 0, cold: fog > 0 ? 0 : 0.001, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
+      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
+      frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, E)
+      E.glare = glare
+      let v = 0
+      let a = 0
+      for (let k = 0; k < 64; k++) {
+        const q = (k / 64) * Math.PI * 2
+        envCell(E, d * Math.cos(q), d * Math.sin(q), 1, c)
+        v += c.v
+        a += c.a
+      }
+      return { v: v / 64, a: a / 64 }
+    }
+    const off = ring(1, 0, 12)
+    const on = ring(1, 1, 12)
+    expect(on.v).toBeGreaterThan(off.v + 0.04)
+    // 聲納：平常霧只擋三成多（聲波穿得過去），開燈的時候泥沙那一份被反光蓋掉，二十幾公尺外大部分看不到
+    expect(off.a).toBeLessThan(0.35)
+    expect(on.a).toBeGreaterThan(Math.max(off.a + 0.2, 2 * off.a))
+    expect(ring(1, 1, 24).a).toBeGreaterThan(0.6)
+    expect(on.a).toBeLessThanOrEqual(0.95)
+    // 船身旁邊（1 公尺以內）不亮：看得到船；很遠的地方淡掉
+    expect(ring(1, 1, 0.5).v - ring(1, 0, 0.5).v).toBeLessThan(0.02)
+    expect(ring(1, 1, 90).v - ring(1, 0, 90).v).toBeLessThan(0.5 * (on.v - off.v))
+    // 清的水開燈不會反光
+    const c0 = ring(0, 0, 12)
+    const c1 = ring(0, 1, 12)
+    expect(c1.v).toBeCloseTo(c0.v, 6)
+    expect(c1.a).toBeCloseTo(c0.a, 6)
+  })
 })
 
 describe('關卡：到了就過關、畫面', () => {
+  it('發光的路標：每一關都有；很淡，關燈以後眼睛慢慢適應黑暗才整個亮起來，一開燈馬上看不到', () => {
+    for (const seed of [1, 2, 3]) expect(planLevel(seed).lumes.length, `種子 ${seed}`).toBeGreaterThan(0)
+    expect(lumeK(0)).toBeCloseTo(LUME_LIT, 9)
+    expect(lumeK(1)).toBe(1)
+    const w = level(1)
+    const L = w.level!
+    const lu = L.plan.lumes[0]
+    // 船停在離路標最近的路線上
+    const q = { x: 0, y: 0 }
+    let best = 0
+    let bd = Infinity
+    for (let s = 0; s < L.length; s += 2) {
+      L.pointAt(s, q)
+      const d = Math.hypot(q.x - lu.x, q.y - lu.y)
+      if (d < bd) {
+        bd = d
+        best = s
+      }
+    }
+    L.pointAt(best, q)
+    w.teleport(q.x, q.y, lu.x > q.x ? 1 : -1)
+    const r = new Renderer()
+    const glow = (): number => {
+      const f = r.render(w, 160, 48)
+      let sum = 0
+      for (let i = 0; i < f.sm.length; i++) if (f.sm[i] === MAT.LUME) sum += f.sv[i]
+      return sum
+    }
+    // 關燈：眼睛 DARK_IN 秒適應黑暗
+    w.sub.light = false
+    run(w, 0.4, () => (w.input.x = w.input.y = 1e-4))
+    expect(w.dark).toBeGreaterThan(0)
+    expect(w.dark).toBeLessThan(1)
+    run(w, DARK_IN, () => (w.input.x = w.input.y = 1e-4))
+    expect(w.dark).toBe(1)
+    const dark = glow()
+    expect(dark).toBeGreaterThan(5)
+    // 開燈：DARK_OUT 秒就看不太到了
+    w.sub.light = true
+    run(w, DARK_OUT + 0.05, () => (w.input.x = w.input.y = 1e-4))
+    expect(w.dark).toBe(0)
+    expect(glow()).toBeLessThan(0.2 * dark)
+  })
+
   it('潛水艇開進目的地那一圈就過關，時間停在那一刻', () => {
     const w = level(3)
     const L = w.level!

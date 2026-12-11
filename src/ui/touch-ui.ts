@@ -12,7 +12,7 @@
  * 按鈕都是字（跟儀表一樣的灰綠、青綠），半透明，不蓋住船：船在畫面中間，按鈕縮在兩個下角（避開瀏海、圓角、Home 條：safe-area）。
  */
 import { FAULT } from '../core/fault'
-import type { World } from '../core/world'
+import { PING_CHARGE, type World } from '../core/world'
 import { bindButton, eventTime } from '../platform/input'
 import { h } from './stage'
 import { draws, TouchRepair } from './touch-repair'
@@ -47,6 +47,9 @@ const capture = (el: HTMLElement, id: number): void => {
     // 不認得這個 pointer
   }
 }
+/** PING 鍵的充電分幾段畫（一段一段跳，不用每一格都動 DOM） */
+const CHARGE_STEPS = 12
+
 /** 每一軸的死區：中間那一段是 0，外面的從 0 重新拉到 1 */
 const dead = (v: number): number => (Math.abs(v) < DZ ? 0 : (Math.sign(v) * (Math.abs(v) - DZ)) / (1 - DZ))
 
@@ -56,6 +59,8 @@ export class TouchControls {
   readonly lightBtn = h('button', { class: 'tbtn light', 'aria-label': '探照燈' }, '燈')
   readonly autoBtn = h('button', { class: 'tbtn auto', 'aria-label': '自動聲納' }, '自動')
   private pingBtn = h('button', { class: 'tbtn ping', 'aria-label': '發聲納' }, 'PING')
+  /** PING 鍵上的充電還差幾段（CHARGE_STEPS 段，變了才動 DOM） */
+  private waitShown = 0
   private pad = h('div', { class: 'tpad' })
   private zone = h('div', { class: 'tzone' })
   private ring = h('div', { class: 'ring' })
@@ -121,6 +126,13 @@ export class TouchControls {
     // 電壓干擾、過載斷電，聲納發不出去：PING 鍵暗下來（按了不會有反應，先讓人知道）。
     // PING 鍵也拿來修破洞、冰封、螺旋槳、當機（空白鍵）：要修的時候不暗
     this.pingBtn.classList.toggle('dead', w.jammed && F.spaceFor < 0)
+    // 聲納在充電：PING 鍵像圓餅一樣一段一段補滿（發不出去、要拿來修東西的時候不畫）
+    const k = w.jammed || F.spaceFor >= 0 ? 0 : Math.ceil((w.pingWait / PING_CHARGE) * CHARGE_STEPS)
+    if (k !== this.waitShown) {
+      this.waitShown = k
+      this.pingBtn.style.setProperty('--wait', String(k / CHARGE_STEPS))
+      this.pingBtn.classList.toggle('charge', k > 0)
+    }
     if (F.fbT !== this.fbSeen) {
       this.fbSeen = F.fbT
       if (w.t - F.fbT < 0.1) navigator.vibrate?.(F.fbOk ? 8 : [25, 40, 25])

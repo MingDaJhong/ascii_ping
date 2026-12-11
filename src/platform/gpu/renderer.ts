@@ -22,8 +22,8 @@
 import { SX, SY } from '../../core/field'
 import { MAT_COUNT } from '../../core/grid'
 import { GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
-import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, makeAim, PL_DRIFT, PL_K, viewOf, type View } from '../../core/render'
-import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NFLOE, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
+import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, LUME_K, lumeK, makeAim, PL_DRIFT, PL_K, viewOf, type View } from '../../core/render'
+import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NFLOE, NLUME, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
 import { flippedFull, SubSprite, ZAP_HZ } from '../../core/sub'
@@ -196,6 +196,7 @@ export class GpuRenderer {
     veil: new Float32Array(NVEIL * 4), veil2: new Float32Array(NVEIL * 4),
     snag: new Float32Array(NSNAG * 4), snag2: new Float32Array(NSNAG * 4),
     cliff: new Float32Array(NCLIFF * 4), cliff2: new Float32Array(NCLIFF * 4),
+    lume: new Float32Array(NLUME * 4),
   }
   private maxTex = 0
   /** 一個取樣點幾公尺（儀表用） */
@@ -711,6 +712,9 @@ export class GpuRenderer {
     pf.f4('u_nbPl', Math.floor(p1), p1 - Math.floor(p1), Math.floor(p2), p2 - Math.floor(p2))
     pf.f2('u_plY', Math.floor(py), py - Math.floor(py))
     pf.f('u_wf', Math.max(0.2, 1.1 * mps))
+    // 發光的路標
+    const nl = x0 * LUME_K
+    pf.i('u_nLume', E.nLume).v4('u_lume', this.eu.lume).f('u_lumeK', lumeK(E.dark)).f2('u_nbLume', Math.floor(nl), nl - Math.floor(nl))
     const pose = w.pose()
     pf.f2('u_sub', pose.x - x0, pose.y)
     pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
@@ -919,6 +923,12 @@ export class GpuRenderer {
       u.cliff[4 * k + 3] = c.yt
       u.cliff2[4 * k] = c.ph
     }
+    for (let k = 0; k < E.nLume; k++) {
+      const L = E.lumes[k]
+      u.lume[4 * k] = L.x - x0
+      u.lume[4 * k + 1] = L.y
+      u.lume[4 * k + 2] = L.r
+    }
     return E
   }
 
@@ -942,6 +952,7 @@ export class GpuRenderer {
     p.i('u_nSnag', E.nSnag).v4('u_snag', u.snag).v4('u_snag2', u.snag2)
     p.i('u_nCliff', E.nCliff).v4('u_cliff', u.cliff).v4('u_cliff2', u.cliff2)
     p.f2('u_eye', E.ex - x0, E.ey)
+    p.f('u_glare', E.glare)
     p.f4('u_beacon', E.bx - x0, E.by, E.bFloor, E.beacon ? 1 : 0)
     p.f2('u_goal', E.gx - x0, E.gy)
     // 霧、光束的雜訊座標：大的數字先在 CPU 拆成整數、小數（float 才夠準）

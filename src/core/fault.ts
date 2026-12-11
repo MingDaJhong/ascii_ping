@@ -145,7 +145,7 @@ export const TANGLE_WORSEN = 5
 export const REARM = 8
 /** 同時最多幾種故障 */
 export const MAX_ACTIVE = 2
-/** 壓艙水衝到一頭、抽回來要幾秒（船身照鐘擺跟著轉，見 world.ts 的 TILT_G：比水慢一點才轉到） */
+/** 壓艙水衝到一頭、抽回來要幾秒（船身照鐘擺跟著轉，照真的潛艇算，見 world.ts 的 K_HS：水流過去以後船身要幾秒才轉到） */
 export const FLIP_T = 0.7
 /**
  * 翻覆翹多高（弧度，照嚴重程度）：輕微 70°、嚴重 95°（超過垂直）、危急整個翻過去（180°，上下顛倒）。
@@ -213,7 +213,7 @@ export class Faults {
   /**
    * 壓艙水衝到一頭多少（0 平的、1 全在一頭）、往哪邊翹（1 逆時針、-1 順時針：每次照雜湊，
    * 朝右的時候逆時針是船頭往上）、水全在一頭的話船身平衡在幾度（弧度，含方向；修好以後照這個角度放回來）。
-   * 船身不是直接擺到這個角度：World 照鐘擺慢慢轉過去（world.ts 的 TILT_G）。畫面用，碰撞一律照平的
+   * 船身不是直接擺到這個角度：World 照鐘擺慢慢轉過去（world.ts 的 tiltStep）。畫面用，碰撞一律照平的
    */
   flipE = 0
   flipDir = 1
@@ -350,9 +350,10 @@ export class Faults {
 
   /**
    * 發生故障 k（嚴重程度 sev）：已經有的話取比較嚴重的；剛修好還沒過 REARM 秒、同時已經有 MAX_ACTIVE 種的話不會發生。
+   * dir：翻覆往哪邊翻（1 右邊那一頭翹起來、-1 左邊；火山打在一頭、那一頭翹過 30° 才翻，往翹起來的那邊翻，見 world.ts 的 FLIP_TRIG）；0 = 照亂數（除錯）。
    * 回傳有沒有真的發生（或變嚴重）
    */
-  start(k: number, sev: number, t: number): boolean {
+  start(k: number, sev: number, t: number, dir = 0): boolean {
     sev = Math.max(1, Math.min(3, Math.round(sev)))
     if (this.sev[k] > 0) {
       if (sev <= this.sev[k]) return false
@@ -366,7 +367,9 @@ export class Faults {
     this.total++
     this.seen[k]++
     if (k === FAULT.FLIP) {
-      this.flipDir = this.rnd() < 0.5 ? 1 : -1
+      // 亂數照樣擲（有給方向也是）：後面的故障細節才不會因為有沒有給方向而變
+      const r = this.rnd()
+      this.flipDir = dir > 0 ? 1 : dir < 0 ? -1 : r < 0.5 ? 1 : -1
       this.flipA = FLIP_ANG[sev] * this.flipDir
     }
     if (k === FAULT.JAM) this.jam(sev)

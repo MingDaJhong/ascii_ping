@@ -585,6 +585,41 @@ describe('故障：在世界裡', () => {
     }
   })
 
+  it('翻覆照真的潛艇的鐘擺：壓艙水衝過去以後船身幾秒才翹到；修好以後停著只靠鐘擺慢慢晃回來，開著船水平舵扳得快很多', () => {
+    // 壓艙水衝到一頭（FLIP_T 秒）以後船身照鐘擺轉過去：不是一下子就到，幾秒內翹到七成以上
+    const w = sea({})
+    w.faults.start(FAULT.FLIP, 1, w.t, 1)
+    let at = NaN
+    run(w, 12, () => {
+      w.input.x = w.input.y = 1e-4
+      if (Number.isNaN(at) && w.tilt > 0.7 * FLIP_ANG[1]) at = w.t
+    })
+    expect(at).toBeGreaterThan(2)
+    expect(at).toBeLessThan(10)
+    // 修好：停著的話鐘擺很軟（自己擺一次 35 秒），晃過平的到另一邊；開著船的話水平舵扳平，不會晃過頭
+    // （斜 35° 以上舵失速，前幾秒一樣靠鐘擺擺回來）
+    const back = (go: number): { end: number; low: number } => {
+      const v = sea({})
+      v.faults.start(FAULT.FLIP, 1, v.t, 1)
+      run(v, 12, () => (v.input.x = v.input.y = 1e-4))
+      expect(v.tilt).toBeGreaterThan(0.7 * FLIP_ANG[1])
+      v.faults.clear()
+      let low = 0
+      run(v, 20, () => {
+        v.input.x = go || 1e-4
+        v.input.y = 1e-4
+        low = Math.min(low, v.tilt)
+      })
+      return { end: Math.abs(v.tilt), low }
+    }
+    const still = back(0)
+    expect(still.low).toBeLessThan(-0.3)
+    expect(still.end).toBeGreaterThan(0.3)
+    const go = back(1)
+    expect(go.low).toBeGreaterThan(-0.1)
+    expect(go.end).toBeLessThan(0.02)
+  })
+
   it('翻覆：狹窄的通道裡翹不起來（畫出來的船身不插進岩壁），也不會因為整個翻過去剛好放得下就一下子跳過去', () => {
     const w = sea({})
     // 上下各只留一點空間的水平通道（船身 v：龍骨 -4.6 到天線頂 12.4）
@@ -604,10 +639,11 @@ describe('故障：在世界裡', () => {
     expect(w.faults.flipE).toBe(1)
     expect(most).toBeGreaterThan(0.02)
     expect(most).toBeLessThan(0.5)
-    // 修好以後像鐘擺一樣擺回平的（壓艙水流回來，晃一下就停）
+    // 修好以後壓艙水流回來，船身照鐘擺擺回平的：真的潛艇的鐘擺很軟，停著要十幾秒，開著船的話水平舵幾秒就扳平
     w.faults.clear()
     let back = 0
-    run(w, 4, () => {
+    run(w, 6, () => {
+      w.input.x = 1
       back = Math.max(back, Math.abs(w.tilt))
     })
     expect(back).toBeLessThan(0.5)
@@ -924,8 +960,8 @@ describe('帶電的礦石、電壓、過載斷電（在世界裡）', () => {
       expect(w.ping()).toBe(false)
       run(w, 0.5)
     }
-    expect(w.ping()).toBe(true)
     expect(w.pose().sonar).toBe(1)
+    expect(w.ping()).toBe(true)
   })
 
   it('一直貼著磨也會充滿；滿了過載斷電：推進、燈、聲納全沒，畫面的電波紋、船殼的電弧；方向鍵只拿來輸入開機碼', () => {
@@ -981,9 +1017,9 @@ describe('帶電的礦石、電壓、過載斷電（在世界裡）', () => {
     expect(mid).toBeLessThan(1)
     expect(w.ping()).toBe(false)
     while (w.sonarWait > 0) run(w, 0.25)
+    expect(w.pose().sonar).toBe(1)
     expect(w.ping()).toBe(true)
     expect(w.zap).toBe(0)
-    expect(w.pose().sonar).toBe(1)
     // 過了 VOLT_GRACE 再碰：照樣充
     bump(w)
     expect(w.volt).toBeGreaterThanOrEqual(VOLT_HIT)
