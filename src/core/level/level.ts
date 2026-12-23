@@ -22,7 +22,10 @@ export class Level {
   /** 什麼時候到的（世界時間；還沒到是 NaN） */
   doneAt = NaN
 
-  constructor(readonly plan: LevelPlan) {
+  readonly plan: LevelPlan
+
+  constructor(plan: LevelPlan) {
+    this.plan = plan
     this.shape = new CaveShape(plan)
     this.length = routeLength(plan)
     this.cum = new Float64Array(plan.route.length)
@@ -207,7 +210,11 @@ export class RouteBot {
   private alt = 0
   repairing = 0
 
-  constructor(readonly level: Level) {}
+  readonly level: Level
+
+  constructor(level: Level) {
+    this.level = level
+  }
 
   /** (x, y) 在時間 t 危不危險（會被噴到、被濁流沖到、太燙）；volcOnly 只看火山 */
   private hot(x: number, y: number, t: number, volcOnly = false): boolean {

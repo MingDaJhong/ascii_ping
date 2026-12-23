@@ -10,6 +10,8 @@
 能用 WebGL2 的話，精緻模式（預設的 ASCII 70 階等四種）整個在 GPU 上算（`platform/gpu/`）：光、回波、波前、潛水艇、海雪、挑字、光暈都是 shader，
 CPU 每一格只要 0.5 毫秒左右（見「GPU 畫面」）。
 
+Node 用 26（`.nvmrc`：`nvm use` 會切過去，GitHub Actions 也讀這個檔，升版只改這裡）。
+
 ```bash
 pnpm install
 ```

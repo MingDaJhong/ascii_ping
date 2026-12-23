@@ -300,7 +300,11 @@ export class Faults {
   /** 雜湊用：第幾次 */
   private n = 0
 
-  constructor(readonly seed: number) {}
+  readonly seed: number
+
+  constructor(seed: number) {
+    this.seed = seed
+  }
 
   private rnd(): number {
     return hash1(++this.n, this.seed * 131 + 977)

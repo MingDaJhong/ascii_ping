@@ -114,8 +114,11 @@ export class Chunk implements ChunkData {
   readonly echoT: Float32Array
   readonly echoA: Float32Array
 
+  readonly k: number
+
   /** d：別的執行緒算好的資料（直接拿來用，不用再配置） */
-  constructor(readonly k: number, d?: ChunkData) {
+  constructor(k: number, d?: ChunkData) {
+    this.k = k
     this.sdf = d?.sdf ?? new Float32Array(STRIDE * ROWS)
     this.mat = d?.mat ?? new Uint8Array(STRIDE * ROWS)
     this.nx = d?.nx ?? new Float32Array(STRIDE * ROWS)
@@ -186,6 +189,8 @@ export class Terrain {
   /** 交出去、還沒收到的塊 */
   private asked = new Set<number>()
   readonly shape: Shape
+  readonly seed: number
+  readonly coarse: boolean
 
   /**
    * coarse（簡化的地形，手機用）：密度只在奇數欄、每隔一列算（四分之一的點），其他的點用旁邊的內插。
@@ -193,7 +198,9 @@ export class Terrain {
    * 岩壁少了最細的紋路（0.25 公尺的坑洞變平滑一點），形狀、路線、核心都一樣（核心照樣最後挖出來）。
    * 同一個裝置上主執行緒和背景執行緒要一樣（terrain-farm.ts 照這個傳給 Worker），算出來才會一模一樣
    */
-  constructor(readonly seed = 1, shape?: Shape, readonly coarse = false) {
+  constructor(seed = 1, shape?: Shape, coarse = false) {
+    this.seed = seed
+    this.coarse = coarse
     this.shape = shape ?? new CanyonShape(seed)
   }
 
@@ -631,7 +638,11 @@ export class CanyonShape implements Shape {
   private h = 0
   private p = 0
 
-  constructor(readonly seed: number) {}
+  readonly seed: number
+
+  constructor(seed: number) {
+    this.seed = seed
+  }
 
   /** 峽谷的中線高度 */
   centerY(x: number): number {

@@ -143,7 +143,12 @@ export class ChartView {
   private tap = false
   private ro: ResizeObserver | null = null
 
-  constructor(private chart: Chart, private onClose: () => void) {
+  private chart: Chart
+  private onClose: () => void
+
+  constructor(chart: Chart, onClose: () => void) {
+    this.chart = chart
+    this.onClose = onClose
     this.map.append(this.probe, this.walls.el, this.trail.el, this.startL.el, this.goalL.el, this.subL.el,
       this.startTag, this.goalTag, this.subTag)
     this.el = h('div', { class: 'chart empty', role: 'dialog', 'aria-label': '海圖' },

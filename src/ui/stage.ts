@@ -50,7 +50,10 @@ export class Stage {
   private hiGlowTurn = 0
   private hiLast: { frame: HiFrame; glow: Uint8ClampedArray | null } | null = null
 
-  constructor(glyphs: string, private fitOptions: () => FitOptions, opt: ScreenOptions = {}) {
+  private fitOptions: () => FitOptions
+
+  constructor(glyphs: string, fitOptions: () => FitOptions, opt: ScreenOptions = {}) {
+    this.fitOptions = fitOptions
     const canvas = h('canvas', { class: 'screen', 'aria-hidden': 'true' })
     this.el = h('div', { class: 'stage' }, canvas)
     this.screen = new AsciiScreen(canvas, glyphs, opt)

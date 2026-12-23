@@ -58,7 +58,12 @@ const BAND = 128
 /** 一組 shader：uniform 的位置先查好 */
 class Prog {
   readonly u = new Map<string, WebGLUniformLocation>()
-  constructor(readonly gl: WebGL2RenderingContext, readonly prog: WebGLProgram) {
+  readonly gl: WebGL2RenderingContext
+  readonly prog: WebGLProgram
+
+  constructor(gl: WebGL2RenderingContext, prog: WebGLProgram) {
+    this.gl = gl
+    this.prog = prog
     const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS) as number
     for (let k = 0; k < n; k++) {
       const info = gl.getActiveUniform(prog, k)!
@@ -208,12 +213,14 @@ export class GpuRenderer {
   measure = false
   /** GPU 畫一格花幾毫秒（量不到是 NaN） */
   gpuMs = NaN
+  private screen: WebGLScreen
 
   /**
    * staged = true：shader 先不編（分段載入：每一格叫 advance() 編一點，畫面上的進度條才會動；
    * 手機上一個大的 shader 要編好幾百毫秒，七個一起編會整個卡住好幾秒）
    */
-  constructor(private screen: WebGLScreen, staged = false) {
+  constructor(screen: WebGLScreen, staged = false) {
+    this.screen = screen
     this.gl = screen.gl
     if (staged) this.begin()
     else this.init()

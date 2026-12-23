@@ -47,12 +47,17 @@ export class Ping {
   /** 回波已經寫到多遠（每一格寫這一格波前新掃過的那一圈） */
   lastR = 0
 
-  constructor(
-    readonly id: number,
-    readonly ox: number,
-    readonly oy: number,
-    readonly t0: number,
-  ) {}
+  readonly id: number
+  readonly ox: number
+  readonly oy: number
+  readonly t0: number
+
+  constructor(id: number, ox: number, oy: number, t0: number) {
+    this.id = id
+    this.ox = ox
+    this.oy = oy
+    this.t0 = t0
+  }
 
   radius(t: number): number {
     return Math.max(0, (t - this.t0) * SPEED)

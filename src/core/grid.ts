@@ -77,11 +77,12 @@ export class Grid {
   /** 每一格畫的是什麼東西（MAT） */
   mat: Uint8Array
 
-  constructor(
-    public W: number,
-    public H: number,
-    tone: boolean,
-  ) {
+  W: number
+  H: number
+
+  constructor(W: number, H: number, tone: boolean) {
+    this.W = W
+    this.H = H
     this.chars = new Uint16Array(W * H).fill(32)
     this.tone = tone ? new Int16Array(W * H).fill(-1) : null
     this.mat = new Uint8Array(W * H)

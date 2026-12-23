@@ -1117,7 +1117,10 @@ export class FloeCells {
   readonly crack: Float64Array
   readonly a: Float64Array
   readonly v: Float64Array
-  constructor(readonly cells: number) {
+  readonly cells: number
+
+  constructor(cells: number) {
+    this.cells = cells
     const n = cells * NFLOE
     this.mode = new Uint8Array(n)
     this.thick = new Float64Array(n)

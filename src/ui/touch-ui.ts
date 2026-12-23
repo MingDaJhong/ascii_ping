@@ -94,7 +94,10 @@ export class TouchControls {
   /** 在搖桿的範圍裡、但是從潛水艇上開始的手指（要修的時候算手勢，不是搖桿） */
   private padIds = new Set<number>()
 
-  constructor(private host: TouchHost) {
+  private host: TouchHost
+
+  constructor(host: TouchHost) {
+    this.host = host
     this.joy = h('div', { class: 'joy' }, this.ring, this.knob, this.arrL, this.arrR)
     for (let i = 0; i < FX_N; i++) {
       const el = h('i', {})

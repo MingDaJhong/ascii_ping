@@ -433,8 +433,13 @@ class Builder {
   strongEnd = { x: NaN, y: NaN }
   readonly plan: LevelPlan
 
-  /** salt：同一個種子的第幾串亂數（planLevel 不合格的時候換下一串重產；0 跟以前一樣） */
-  constructor(readonly seed: number, name: string, readonly salt = 0) {
+  readonly seed: number
+  /** 同一個種子的第幾串亂數（planLevel 不合格的時候換下一串重產；0 跟以前一樣） */
+  readonly salt: number
+
+  constructor(seed: number, name: string, salt = 0) {
+    this.seed = seed
+    this.salt = salt
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
       veils: [], snags: [], ores: [], charges: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],

@@ -44,8 +44,10 @@ export class Sweep {
   private readonly hx: number
   private readonly hy: number
   private readonly v = new Float64Array(12)
+  readonly r: number
 
-  constructor(ax: number, ay: number, bx: number, by: number, l: number, rr: number, d: number, u: number, readonly r: number) {
+  constructor(ax: number, ay: number, bx: number, by: number, l: number, rr: number, d: number, u: number, r: number) {
+    this.r = r
     if (bx < ax) {
       ;[ax, bx] = [bx, ax]
       ;[ay, by] = [by, ay]
@@ -159,7 +161,10 @@ export class CaveShape implements Shape {
   /** 魚群用：每一欄有哪幾段路線、支線（隨便挑一段，魚會在每一層出現） */
   private readonly flat: Seg[]
 
-  constructor(readonly plan: LevelPlan) {
+  readonly plan: LevelPlan
+
+  constructor(plan: LevelPlan) {
+    this.plan = plan
     for (const s of allSegs(plan)) {
       const round = Math.min(1.2 + 2.2 * Math.min(s.padX, s.padY), 7)
       this.vis.push(new Sweep(s.ax, s.ay, s.bx, s.by, EL + s.padX, ER + s.padX, ED + s.padY, EU + s.padY, round))

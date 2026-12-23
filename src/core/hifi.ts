@@ -221,10 +221,12 @@ export class HiFrame {
   bg: Uint8Array
   bgOn = false
 
-  constructor(
-    readonly W: number,
-    readonly H: number,
-  ) {
+  readonly W: number
+  readonly H: number
+
+  constructor(W: number, H: number) {
+    this.W = W
+    this.H = H
     this.glyph = new Uint16Array(W * H)
     this.rgb = new Uint8Array(W * H * 3)
     this.mat = new Uint8Array(W * H)
