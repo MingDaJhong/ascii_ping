@@ -15,8 +15,11 @@ initInputMode()
 // 手機、平板：第一次手指放開進全螢幕、鎖成橫的（瀏覽器可以的話）、螢幕不要自己變暗、擋掉長按選單
 initImmersive(() => inputMode() === 'touch')
 // 部署了新版本就用新的（加到主畫面的網頁 App 很容易一直開到快取的舊版，見 platform/update.ts）
-watchUpdates()
+// 先開始檢查再建畫面：萬一部署了一版一打開就壞掉的，也還換得到修好的那一版
+let made: SonarScene | null = null
+watchUpdates(() => made?.busy ?? false)
 const scene = new SonarScene()
+made = scene
 app.append(scene.root)
 
 addEventListener('keydown', (e) => {

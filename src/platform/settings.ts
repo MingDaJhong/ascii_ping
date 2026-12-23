@@ -5,6 +5,9 @@
  * 灰階、單色就是終端機的兩種模式（Grid 的 tone）；彩色是灰階再依東西上色。
  * CRT 濾鏡預設關掉，想要的人自己打開（選單、鍵盤 V）：它要先把整個畫面畫到一張全螢幕的貼圖、再整張重畫一次，很吃 GPU。
  * 手機、平板（沒有滑鼠的觸控裝置）一律不開，選單也沒有這顆：螢幕小，掃描線、弧度看不出來，只是多耗電、變卡。
+ *
+ * 另外一份（prefs）是玩家選過的畫質、密度、聲音、模式：以前每次打開都還原，手機上每次都要重選一次。
+ * 跟上面分開記：沒選過的要照這台裝置的預設（手機的密度比較低），不能把預設值存進去。
  */
 import { isHandheld } from './immersive'
 
@@ -76,3 +79,36 @@ export function toggleCrt(): void {
 }
 
 load()
+
+// ── 玩家選過的東西 ─────────────────────────────────────────────────
+export interface Prefs {
+  /** 畫質（ui/sonar-scene.ts 的 Quality；認不得的就當成沒選過） */
+  quality: string
+  /** 密度乘幾倍（記倍數，不記第幾個：以後多一種密度也不會跑掉） */
+  density: number
+  sound: boolean
+  mode: 'level' | 'free'
+}
+
+const PREFS_KEY = 'ascii-ping.prefs'
+
+function loadPrefs(): Partial<Prefs> {
+  try {
+    const p: unknown = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}')
+    return p !== null && typeof p === 'object' ? (p as Partial<Prefs>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 選過的（沒選過的是 undefined） */
+export const prefs: Readonly<Partial<Prefs>> = loadPrefs()
+
+export function savePrefs(p: Partial<Prefs>): void {
+  Object.assign(prefs, p)
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
+  } catch {
+    // 寫不進去就算了，只是下次要重選
+  }
+}

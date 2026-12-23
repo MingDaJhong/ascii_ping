@@ -216,6 +216,8 @@ html[data-input="touch"] .menu-btn {
  */
 .minimap {
   position: relative;
+  /* 自由探索沒有信標那一格：不指定的話會往前補到中間 */
+  grid-column: 3;
   justify-self: end;
   display: flex;
   flex-direction: column;
@@ -1681,6 +1683,17 @@ html[data-input="touch"] .perf {
 
 .mbtn:active {
   background: #12302a;
+}
+
+/* 按了一次、等著再按一次確定（這一關的進度會不見）：琥珀色 */
+.mbtn.sure,
+.mbtn.sure:hover {
+  border-color: var(--warm);
+  color: var(--warm);
+}
+
+.msub.sure {
+  color: var(--warm);
 }
 
 /* 繼續：一整行、青綠色（最常按的） */
