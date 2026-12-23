@@ -1,0 +1,44 @@
+/**
+ * 過關的評分：三顆星，各看一件事，互相拉扯（繞路打撈就慢、趕時間就容易撞破），不用一次全拿。
+ * - 準時：照路線的長度，平均每秒走 LevelDef.pace 公尺以上（危險的空檔要停下來等，5 m/s 大約是照路線小心開、不繞路）
+ * - 船殼完好：一次破洞都沒有（鋼板補上的不算破洞）
+ * - 打撈：撿到一半以上的箱子
+ */
+import { FAULT } from '../fault'
+import type { World } from '../world'
+
+export const STAR_NAME = ['準時', '船殼', '打撈']
+
+export interface Result {
+  /** 哪一種關卡（LevelDef.id）、地形 */
+  id: string
+  seed: number
+  /** 幾秒到、幾秒以內準時 */
+  time: number
+  par: number
+  /** 故障幾次（新手關的演習不算）、其中破洞幾次 */
+  faults: number
+  breaches: number
+  loot: number
+  lootAll: number
+  /** 撿幾箱才有星 */
+  lootNeed: number
+  /** 三顆星（STAR_NAME 的順序） */
+  stars: [boolean, boolean, boolean]
+}
+
+export function resultOf(w: World): Result {
+  const lv = w.level!
+  const time = w.t
+  const par = lv.length / lv.def.pace
+  const breaches = w.faults.seen[FAULT.BREACH]
+  const loot = lv.salvage.taken
+  const lootAll = lv.salvage.items.length
+  const lootNeed = Math.max(1, Math.ceil(lootAll / 2))
+  return {
+    id: lv.def.id, seed: lv.plan.seed, time, par, faults: w.faults.total - (lv.coach?.drills ?? 0), breaches, loot, lootAll, lootNeed,
+    stars: [time <= par, breaches === 0, loot >= lootNeed],
+  }
+}
+
+export const starCount = (r: Result): number => r.stars.filter(Boolean).length

@@ -36,7 +36,7 @@ import {
 import { CHUNK, CHUNK_M, DMAX, ROWS, SKIN, STRIDE, TEX, Y0, Y1 } from '../../core/terrain'
 import {
   BOMB_G, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE, COLD_FOG, DOUBLE, EMBERS, FLOE_A, FOG_F, ICE_FOG, MURK, NCLIFF, NFLOE,
-  NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F, GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
+  CRATE_H, CRATE_LAMP, CRATE_R, CRATE_W, NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F, GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
 } from '../../core/level/env'
 import { GOAL_R } from '../../core/level/plan'
 import { GLOW } from '../screen'
@@ -659,6 +659,29 @@ float snagAt(float x, float y, out int m) {
           }
         }
       }
+    } else if (S.w > 1.5) {
+      // 打撈箱
+      float ax = abs(dx);
+      float ay = abs(dy);
+      float ly = dy - ${f(CRATE_LAMP)};
+      float d = sqrt(dx * dx + ly * ly);
+      float bl = blink(t, 1.8, 0.25, sd);
+      if (ax < ${f(CRATE_W)} && ay < ${f(CRATE_H)}) {
+        float e = max(0.16, 0.7 * u_emps);
+        bool rim = ax > ${f(CRATE_W)} - e || ay > ${f(CRATE_H)} - e || abs(ay * ${f(CRATE_W / CRATE_H)} - ax) < 0.8 * e;
+        v = rim ? 0.55 : 0.2;
+        mm = rim ? M_LOOT : M_HULL_RUST;
+      } else if (d < 0.3 + 0.4 * u_emps) {
+        v = 0.3 + 0.9 * bl;
+        mm = M_LOOT;
+      } else if (ax < lw && dy > 0.0 && dy < ${f(CRATE_LAMP)}) {
+        v = 0.35;
+        mm = M_HULL;
+      } else if (d < ${f(CRATE_R - CRATE_LAMP)}) {
+        float q = 1.0 - d / ${f(CRATE_R - CRATE_LAMP)};
+        v = 0.5 * bl * q * q;
+        mm = M_LOOT;
+      }
     } else {
       float pulse = 0.5 + 0.5 * sin(t * 1.7 + sd * 2.3);
       float ex = dx / (0.75 * r * (0.92 + 0.08 * pulse));
@@ -862,8 +885,7 @@ uniform vec2 u_sub;      // 位置（離畫面左邊幾公尺、y）
 uniform vec2 u_subCS;    // 俯仰角的 cos、sin
 uniform vec2 u_subK;     // 偏航角的 cos（k：1 朝右、-1 朝左）、sin（kz：船頭往鏡頭多少）
 uniform vec2 u_flipCS;   // 打光轉回來多少的 cos、sin（SubPose.flip：船身翹起來的時候打光照世界的方向）
-uniform bool u_flipped;  // 打光有沒有轉（SubPose.flip ≠ 0：翹起來的時候不查表，整個翻過去的時候查翻過去的表）
-uniform bool u_flipFull; // 整個翻過去了（查翻過去的表）
+uniform bool u_flipped;  // 打光有沒有轉（SubPose.flip ≠ 0：翹起來的時候不查表）
 uniform float u_subIce;  // 船殼的冰（0～1）
 uniform float u_subSnag; // 纏在螺旋槳上的東西（0～1）
 uniform vec4 u_subHole;  // 船殼的破洞：半徑（0 = 沒有）、局部座標 u、v、補好了沒（1 = 補丁）
@@ -1494,14 +1516,14 @@ bool sub3(float X, float V, float mps, out float val, out int m) {
 bool subBody(float X, float V, float mps, out float val, out int m) {
   val = 0.0;
   m = 0;
-  if (abs(u_subK.y) <= 1e-6 && (!u_flipped || u_flipFull)) {
+  if (abs(u_subK.y) <= 1e-6 && !u_flipped) {
     bool left = u_subK.x < 0.0;
     float u = left ? -X : X;
     if (u >= ${f(TU0)}) {
       int a = int(floor((u - ${f(TU0)}) / u_tabRes));
       int b = int(floor((V - ${f(TV0)}) / u_tabRes));
       if (a < 0 || b < 0 || a >= u_tabN.x || b >= u_tabN.y) return false;
-      vec2 e = texelFetch(u_tab, ivec2(a, b + (left ? u_tabN.y : 0) + (u_flipFull ? 2 * u_tabN.y : 0)), 0).rg;
+      vec2 e = texelFetch(u_tab, ivec2(a, b + (left ? u_tabN.y : 0)), 0).rg;
       m = int(e.y + 0.5);
       if (m == ${NOTHING}) return false;
       bool live = m == M_PORT || m == M_LAMP || m == M_NAV_R || m == M_NAV_G || m == M_STROBE || m == M_GLASS;

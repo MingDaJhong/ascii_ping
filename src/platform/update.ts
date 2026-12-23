@@ -15,6 +15,8 @@
  * 等玩家自己要從頭開始（重來、換地形、換模式）的時候再換，換完接著開他要的那個地形（keepLevel）
  */
 
+import { type Mode, MODES } from './settings'
+
 const BUNDLE = /assets\/index-[\w-]+\.js/
 /** 從背景切回來最多多久檢查一次（毫秒）：一直切來切去不用每次都問 */
 const RECHECK_MS = 60_000
@@ -25,23 +27,33 @@ const LEVEL_KEY = 'ascii-ping:level-after-reload'
 let ready: string | null = null
 export const updateReady = (): boolean => ready !== null
 
-/** 重新載入以後要開哪個地形（null = 自由探索）：重新載入之前記下來 */
-export function keepLevel(seed: number | null): void {
+/** 重新載入以後要開哪一種、哪個地形（地形只有正式關卡用得到） */
+export interface Kept {
+  mode: Mode
+  seed: number
+}
+
+/** 重新載入之前記下來 */
+export function keepLevel(k: Kept): void {
   try {
-    sessionStorage.setItem(LEVEL_KEY, JSON.stringify(seed))
+    sessionStorage.setItem(LEVEL_KEY, JSON.stringify(k))
   } catch {
     // 不能用 sessionStorage（隱私模式）：重新載入以後隨機抽一個
   }
 }
 
 /** 拿出 keepLevel() 記的（只算一次，之後玩家自己重新整理的不算）；沒記是 undefined */
-export function takeLevel(): number | null | undefined {
+export function takeLevel(): Kept | undefined {
   try {
     const s = sessionStorage.getItem(LEVEL_KEY)
     if (s === null) return undefined
     sessionStorage.removeItem(LEVEL_KEY)
     const v: unknown = JSON.parse(s)
-    return v === null || (typeof v === 'number' && v >= 1) ? v : undefined
+    // 舊版記的是地形的數字（null = 自由探索）：從舊版換過來的那一次也要接得上
+    if (v === null) return { mode: 'free', seed: 0 }
+    if (typeof v === 'number') return v >= 1 ? { mode: 'level', seed: v } : undefined
+    const k = v as Partial<Kept>
+    return k.mode && MODES.includes(k.mode) && typeof k.seed === 'number' ? { mode: k.mode, seed: k.seed } : undefined
   } catch {
     return undefined
   }

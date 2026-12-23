@@ -349,6 +349,10 @@ html[data-input="touch"] .menu-btn {
   color: #a5b6c8;
 }
 
+.scope .loot {
+  color: #ffe84a;
+}
+
 .scope .wave {
   color: var(--accent);
   text-shadow: 0 0 6px rgba(95, 255, 215, 0.7);
@@ -792,6 +796,37 @@ html[data-input="touch"] .menu-btn {
   --d: 0.6s;
 }
 
+/* 打撈的提示（ui/loot-mark.ts）：海流、掉深的圖標再下面，跟箱子的燈一樣黃 */
+.lootm {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font-size: 0.9em;
+}
+
+.lootm.off {
+  display: none;
+}
+
+.lootm > b {
+  position: absolute;
+  left: 0;
+  top: 3.6em;
+  transform: translateX(-50%);
+  padding: 0.05em 0.6em;
+  border-radius: 0.6em;
+  background: rgba(12, 10, 0, 0.6);
+  color: #ffe84a;
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.lootm.got > b {
+  color: #fff6b0;
+  text-shadow: 0 0 6px rgba(255, 232, 74, 0.9);
+}
+
 /*
  * 電壓的圖標（ui/volt-mark.ts）：船的左邊一個閃電 ϟ 加一條細的量表（━ 充上去的、暗的 ─ 還差的）。
  * 顏色跟帶電礦石的光一樣（screen.ts 的 CHARGE）：一看就知道是礦石充的。一半以上慢慢閃、八成以上快閃、
@@ -1087,12 +1122,6 @@ html[data-input="touch"] .menu-btn {
   line-height: 1.6;
 }
 
-.banner.done {
-  border-top-color: var(--accent);
-  color: var(--accent);
-  font-size: 1.15em;
-}
-
 .hint {
   position: absolute;
   left: var(--gap);
@@ -1201,52 +1230,6 @@ html[data-input="touch"] .scene {
   border: 1.5px solid rgba(95, 255, 215, 0.75);
   background: rgba(95, 255, 215, 0.2);
   box-shadow: 0 0 10px rgba(95, 255, 215, 0.25);
-}
-
-/* 翻覆：搖桿亮起來，兩邊的 ◀ ▶ 是要甩的方向（下一下要甩的那邊亮、一跳一跳） */
-.joy .arr {
-  display: none;
-  position: absolute;
-  top: 0;
-  translate: -50% -50%;
-  color: var(--dim);
-  font: bold 1.5em Menlo, "DejaVu Sans Mono", Consolas, monospace;
-}
-
-.joy .arr.l {
-  left: calc(-1 * var(--R) - 0.8em);
-}
-
-.joy .arr.r {
-  left: calc(var(--R) + 0.8em);
-}
-
-.joy.shake {
-  opacity: 0.95;
-}
-
-.joy.shake .arr {
-  display: block;
-  opacity: 0.45;
-}
-
-.joy.shake.wl .arr.l,
-.joy.shake.wr .arr.r {
-  opacity: 1;
-  color: var(--fg);
-  text-shadow: 0 0 8px var(--accent);
-  animation: arr-pulse 0.3s steps(2, jump-none) infinite alternate;
-}
-
-.joy.good .ring {
-  border-color: #7dffc0;
-  box-shadow: 0 0 18px rgba(125, 255, 192, 0.6);
-}
-
-@keyframes arr-pulse {
-  to {
-    scale: 1.25;
-  }
 }
 
 /* 右手的按鈕：PING 在拇指放著的右下角，探照燈在它左邊、自動聲納在它上面（拇指一轉就按得到） */
@@ -1405,14 +1388,10 @@ html[data-input="touch"] .scene {
   animation-duration: 0.9s;
 }
 
-/* 觸控的手勢提示（ui/gesture-prompt.ts）：跟鍵帽同一套樣子，一次只演一種；能做的卡片亮著，翻覆還沒翹到底的暗著等 */
+/* 觸控的手勢提示（ui/gesture-prompt.ts）：跟鍵帽同一套樣子，一次只演一種 */
 .keys .cap.live {
   color: var(--k-hi);
   text-shadow: 0 0 6px var(--k-glow);
-}
-
-.keys.gest .cap.wait {
-  opacity: 0.4;
 }
 
 /*
@@ -1447,11 +1426,6 @@ html[data-input="touch"] .scene {
 .keys.gest .cap.boot {
   font-size: clamp(18px, 6vmin, 40px);
   line-height: 1.2;
-}
-
-/* 還沒翹到底的翻覆：原本的大小 */
-.keys.gest .cap.wait {
-  font-size: 1em;
 }
 
 /* 舵卡死：現在要滑的那一個往那個方向一直滑出去 */
@@ -1794,6 +1768,505 @@ html[data-input="touch"] .perf {
   width: 100%;
 }
 
+/* ── 選關（ui/level-pick.ts）：跟加到主畫面的步驟一樣，在選單的框裡換一頁 ── */
+.mpick,
+.mbox.pick > :not(.mpick) {
+  display: none;
+}
+
+.mbox.pick > .mpick {
+  display: block;
+  width: min(30em, 80vw);
+}
+
+.lp-list {
+  display: grid;
+  gap: 0.5em;
+  margin: 0.7em 0;
+}
+
+.mbtn.lp {
+  display: block;
+  width: 100%;
+  padding: 0.5em 0.9em;
+  text-align: left;
+  touch-action: pan-y;
+}
+
+.mbtn.lp.now {
+  border-color: var(--accent);
+}
+
+.lp-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 1em;
+}
+
+.lp-best {
+  color: #ffe84a;
+  font-size: 0.85em;
+}
+
+.mbtn.sure .lp-best {
+  color: var(--warm);
+}
+
+.lp-lead {
+  display: block;
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.mpick > .mbtn {
+  display: block;
+  width: 100%;
+}
+
+/* ── 過關的成績（ui/result-card.ts）：畫面中間偏下，後面的海還看得到 ── */
+.result {
+  position: absolute;
+  left: 50%;
+  top: 54%;
+  z-index: 3;
+  transform: translate(-50%, -50%);
+  width: min(27em, 92%);
+  max-height: 86%;
+  overflow: auto;
+  touch-action: pan-y;
+  padding: 0.8em 1.3em 1em;
+  border: 1px solid var(--line);
+  border-top: 3px solid #ff60d6;
+  background: rgba(0, 8, 10, 0.9);
+  text-align: center;
+}
+
+.result .rstars {
+  color: #ffe84a;
+  font-size: 1.9em;
+  line-height: 1.3;
+  letter-spacing: 0.25em;
+  text-indent: 0.25em;
+  text-shadow: 0 0 10px rgba(255, 232, 74, 0.5);
+}
+
+.result .rlist {
+  margin: 0.3em 0 0.5em;
+  text-align: left;
+}
+
+.result .rrow {
+  display: flex;
+  gap: 0.7em;
+  color: var(--dim);
+}
+
+.result .rrow.on {
+  color: var(--fg);
+}
+
+.result .rrow.on .rs {
+  color: #ffe84a;
+}
+
+.result .rv {
+  margin-left: auto;
+  text-align: right;
+}
+
+.result .rfoot {
+  margin-bottom: 0.8em;
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+/*
+ * ── 說明（ui/manual.ts）：整個蓋住遊戲畫面（打開的時候暫停），上面一排標題、跳到哪一段、電腦／手機，下面可以捲。
+ * 電腦、手機不一樣的字兩份都在（.only-kb、.only-touch），照最外面的 data-dev 藏掉一份。
+ * 字比遊戲裡的儀表大（儀表要讓出畫面，這裡是拿來讀的），灰字也亮一點；大小照螢幕寬，手機最小 15px
+ */
+.manual {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  --note: #a9c0bb;
+  --side: clamp(var(--gap), 2.2vw, 3em);
+  background: #000606;
+  font-size: clamp(15px, 0.5vw + 11px, 21px);
+  line-height: 1.5;
+}
+
+.manual.empty,
+.manual[data-dev="kb"] .only-touch,
+.manual[data-dev="touch"] .only-kb {
+  display: none;
+}
+
+.mn-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5em 1em;
+  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--side), env(safe-area-inset-right)) var(--gap)
+    max(var(--side), env(safe-area-inset-left));
+  border-bottom: 1px solid var(--line);
+}
+
+.mn-title {
+  color: var(--accent);
+  font-size: 1.1em;
+  letter-spacing: 0.2em;
+}
+
+.mn-nav {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.mn-go,
+.mn-tab {
+  min-height: 36px;
+  padding: 0 0.8em;
+  border: 0;
+  background: transparent;
+  color: var(--note);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mn-go:hover,
+.mn-tab:hover {
+  color: var(--fg);
+}
+
+.mn-go {
+  touch-action: pan-x;
+}
+
+.mn-dev {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.mn-tab {
+  touch-action: manipulation;
+}
+
+.mn-tab.on {
+  background: #12302a;
+  color: var(--accent);
+}
+
+.manual .cclose {
+  flex: none;
+  width: 40px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: 1.1em/1 var(--font);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mn-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  outline: none;
+  /* 一排放幾張圖、幾塊字：照螢幕寬固定（不讓它自己塞），最後一排才不會剩一張掛在那裡 */
+  --cards: 3;
+  --tiles: 4;
+  --col: 1.1em;
+  padding: 0 max(var(--side), env(safe-area-inset-right)) max(2.5em, env(safe-area-inset-bottom)) max(var(--side), env(safe-area-inset-left));
+}
+
+@media (max-width: 639px) {
+  .mn-body { --cards: 2; --tiles: 2; --col: 0.8em; }
+  .mn-body .mn-three { grid-template-columns: 1fr; }
+}
+
+.mn-sec {
+  max-width: 92em;
+  margin: 0 auto;
+  padding-top: 1.6em;
+}
+
+.manual h2,
+.manual h3,
+.manual p,
+.manual ol,
+.manual dl,
+.manual dd,
+.manual figure {
+  margin: 0;
+  padding: 0;
+  font-weight: normal;
+}
+
+/* 段落的標題：右邊拉一條線，捲的時候一眼看得出換段了 */
+.manual h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  margin-bottom: 0.65em;
+  color: var(--accent);
+  font-size: 1.45em;
+  letter-spacing: 0.1em;
+}
+
+.manual h2::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+/* 每一塊：名字（白）→ 要做什麼（青色，最顯眼）→ 補充（灰） */
+.manual h3 {
+  color: #fff;
+  font-size: 1.15em;
+  font-weight: bold;
+  line-height: 1.35;
+}
+
+.mn-key {
+  color: var(--accent);
+  font-size: 1.1em;
+  line-height: 1.45;
+}
+
+.mn-note {
+  color: var(--note);
+  font-size: 0.9em;
+}
+
+.mn-grid,
+.mn-tiles {
+  display: grid;
+  grid-template-columns: repeat(var(--cards), minmax(0, 1fr));
+  /* 佔兩格的卡片放不下的時候，後面的先補上來，不留洞 */
+  grid-auto-flow: dense;
+  gap: 1.5em var(--col);
+}
+
+.mn-tiles {
+  grid-template-columns: repeat(var(--tiles), minmax(0, 1fr));
+  gap: var(--col);
+}
+
+.mn-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.mn-grid + .mn-tiles {
+  margin-top: 2em;
+}
+
+.mn-card h3 {
+  margin-top: 0.45em;
+}
+
+/* 圖、影片：先把位置留好，載入以後下面的字才不會跳 */
+.mn-shot {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #000;
+}
+
+.mn-shot img,
+.mn-shot video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  -webkit-user-drag: none;
+}
+
+/* 兩張比一比：佔兩格，每張跟旁邊的卡片一樣大 */
+.mn-two {
+  grid-column: span 2;
+}
+
+.mn-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--col);
+}
+
+.mn-pair figcaption {
+  position: absolute;
+  left: 0.4em;
+  top: 0.4em;
+  padding: 0.1em 0.6em;
+  border-radius: 4px;
+  background: rgba(0, 6, 6, 0.85);
+  color: #fff;
+}
+
+/* 修船：兩個一排。影片裡的按鍵、量表要看得清楚，太小的話不知道在按什麼。
+ * 字一律放在自己的影片下面：放在右邊的話，會跟上面那一張的字連在一起 */
+.mn-fixes {
+  --col: 1.6em;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  row-gap: 2em;
+  font-size: 1.1em;
+}
+
+/* 好幾步的（破洞）：一步一行，前面標數字 */
+.manual ol {
+  margin: 0.2em 0 0.3em;
+  list-style: none;
+  counter-reset: step;
+}
+
+.manual li {
+  position: relative;
+  padding-left: 1.7em;
+  margin-bottom: 0.3em;
+  counter-increment: step;
+}
+
+.manual li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0.12em;
+  width: 1.3em;
+  border-radius: 3px;
+  background: var(--accent);
+  color: #000606;
+  font-size: 0.85em;
+  font-weight: bold;
+  text-align: center;
+}
+
+.mn-clip {
+  align-self: start;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+/* 停著的時候（點了暫停、手機省電不讓自動播）：▶ 表示可以點 */
+.mn-clip.paused::after {
+  content: '▶\FE0E';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 6, 6, 0.35);
+  color: var(--accent);
+  font-size: 1.8em;
+}
+
+/* 沒有圖的一塊：左邊一條自己的顏色，圖標照遊戲裡的樣子放大在最上面 */
+.mn-tile {
+  padding: 0.7em 0.9em 0.8em;
+  border: 1px solid var(--line);
+  border-left: 3px solid currentcolor;
+  border-radius: 6px;
+  background: rgba(95, 255, 215, 0.04);
+  color: rgba(95, 255, 215, 0.5);
+}
+
+.mn-sign {
+  overflow: hidden;
+  margin-bottom: 0.15em;
+  font-size: 1.7em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+/* 量表：每一格連起來（跟遊戲裡一樣），亮的多少、暗的多少 */
+.mn-sign i,
+.mn-sign s {
+  margin-left: 0.15em;
+  font-size: 0.8em;
+  font-style: normal;
+  text-decoration: none;
+  vertical-align: 0.1em;
+}
+
+.mn-sign s {
+  margin-left: 0;
+  opacity: 0.4;
+}
+
+/* 操作：最常用的四個一人一塊，其他的小小的排在下面 */
+.mn-keys {
+  display: grid;
+  grid-template-columns: repeat(var(--tiles), minmax(0, 1fr));
+  gap: var(--col);
+}
+
+.mn-main > div {
+  padding: 0.7em 0.9em 0.8em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(95, 255, 215, 0.04);
+}
+
+.mn-main dt {
+  margin-bottom: 0.35em;
+  font-size: 1.15em;
+}
+
+.mn-main dd {
+  color: #fff;
+  font-size: 1.15em;
+  font-weight: bold;
+}
+
+.manual .mn-more {
+  padding-top: 0.9em;
+  gap: 0.5em var(--col);
+}
+
+.mn-more > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.6em;
+}
+
+.mn-more dd {
+  color: var(--note);
+}
+
+/* 圖標的顏色：跟遊戲裡那個東西一樣 */
+.mn-t-rock { color: #b9a88c; }
+.mn-t-loot { color: #ffe84a; }
+.mn-t-lava { color: #ff7628; }
+.mn-t-flow { color: #82b9ff; }
+.mn-t-charge { color: #8498ff; }
+.mn-t-warm { color: var(--warm); }
+
+.manual kbd {
+  padding: 0.05em 0.45em;
+  border: 1px solid rgba(95, 255, 215, 0.4);
+  border-radius: 4px;
+  color: var(--accent);
+  font: inherit;
+  white-space: nowrap;
+}
+
+.mn-key kbd {
+  margin: 0 0.15em;
+}
+
 /* 載入畫面的一行提示（第一次、手機、還沒加到主畫面） */
 .loading .ltip {
   margin-top: 0.5em;
@@ -1887,6 +2360,11 @@ html[data-input="touch"] .perf {
 .chart .c-goal {
   color: #ff60d6;
   text-shadow: 0 0 6px rgba(255, 96, 214, 0.8);
+}
+
+.chart .c-loot {
+  color: #ffe84a;
+  text-shadow: 0 0 6px rgba(255, 232, 74, 0.8);
 }
 
 .chart .c-sub {

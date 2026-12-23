@@ -16,7 +16,7 @@
  * 每一格（橫的一條、直的一條）照環境選一種做法（ACTS_H、vertical），在「往前」的方向（b.d，往左就是左右顛倒）蓋出來，
  * 最後一定接到下一個點。
  *
- * 路線蓋好以後再加支線：沒用到的格子變成死路（盡頭是塌掉的小房間：之後的寶藏可以放這裡，記在 caches）、
+ * 路線蓋好以後再加支線：沒用到的格子變成死路（盡頭是塌掉的小房間，裡面有打撈箱：記在 caches，見 loot.ts）、
  * 轉角直直往前的假路（有的是隱藏通道：真正的路是旁邊一條很窄的豎井，用泥沙、尖石遮著）、
  * 路線上兩個相鄰的點之間多一條路（繞一小圈）。
  *
@@ -383,7 +383,7 @@ export interface LevelPlan {
   acts: string[]
   /** 路線的每一格 */
   legs: Leg[]
-  /** 死路盡頭的小房間（之後放寶藏的地方） */
+  /** 死路盡頭的小房間（打撈箱放在這裡，loot.ts） */
   caches: { x: number; y: number }[]
   /** 發光的路標（只有關燈才看得到） */
   lumes: Lume[]
@@ -391,16 +391,38 @@ export interface LevelPlan {
 
 /** 一種關卡的配方：路線大約多長、會出現哪些環境 */
 export interface LevelDef {
+  /** 記錄、設定用的代號（改了的話玩家的最佳紀錄會不見） */
+  id: 'main' | 'train'
+  /** 名字也是亂數的一部分（同一個種子在不同的關卡長得不一樣）：改了名字地形會整個換掉 */
   name: string
   length: number
   biomes: Biome[]
+  /** 準時的那顆星（score.ts）：平均每秒走幾公尺 */
+  pace: number
 }
 
 export const LEVEL_1: LevelDef = {
+  id: 'main',
   name: '熱泉與冰層',
   length: 3800,
   biomes: ['cave', 'vent', 'volcano', 'ice', 'murk'],
+  pace: 5,
 }
+
+/**
+ * 新手關：短（四、五分鐘），只有洞穴和熱泉（不會過熱停機、不會打壞船殼），路上一句一句教（coach.ts）。
+ * 固定一個地形（TRAIN_SEED）：教學碰得到的東西（熱泉、路標、打撈箱）順序都挑過
+ */
+export const TRAINING: LevelDef = {
+  id: 'train',
+  name: '新手關',
+  length: 1500,
+  biomes: ['cave', 'vent'],
+  pace: 3.5,
+}
+export const TRAIN_SEED = 7
+
+export const LEVELS: readonly LevelDef[] = [TRAINING, LEVEL_1]
 
 /** 浮冰的視差：比世界移動得快一點（在鏡頭和潛水艇中間） */
 export const FLOE_PAR = 1.3
@@ -674,7 +696,7 @@ class Builder {
   }
 
   /**
-   * 死路的盡頭：一個小房間（之後放寶藏的地方）；rubble 的話最裡面（d 是死路往哪邊走，0 = 直的）堆著崩下來的石頭，
+   * 死路的盡頭：一個小房間（裡面有打撈箱）；rubble 的話最裡面（d 是死路往哪邊走，0 = 直的）堆著崩下來的石頭，
    * 看得出來是塌掉的，不是還沒畫到
    */
   pocket(x: number, y: number, rubble: boolean, ice = false, d = 0): void {

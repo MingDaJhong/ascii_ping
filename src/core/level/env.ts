@@ -23,6 +23,7 @@ import { MAT } from '../grid'
 import { AXIAL, M_HEAVE, MASS, NSTRIP, SPIN_K, STRIP_R, STRIP_U, STRIP_W, U_G } from '../hydro'
 import { fbm1, hash2, vnoise1, vnoise2, VNoise } from '../noise'
 import { blink } from '../sub'
+import type { Loot } from './loot'
 import { BODY_MID, CHATTER, type Cliff, FLOE_PAR, GEYSER, GOAL_R, type LevelPlan, type Lume, PULSE, type Snag, SUPER, type Vent, type Volcano, type Zone } from './plan'
 
 const mod = (a: number, b: number): number => ((a % b) + b) % b
@@ -596,7 +597,7 @@ export function zoneW(z: { x0: number; x1: number; y0: number; y1: number }, x: 
  * bomb 這一步有沒有被火山彈打到（0、1）
  */
 export interface Haz {
-  /** 火山打到多猛（噴發柱正面、衝擊波、火山彈；0 = 沒有）：World 照這個決定會不會故障（翻覆、當機、舵卡死） */
+  /** 火山打到多猛（噴發柱正面、衝擊波、火山彈；0 = 沒有）：World 照這個決定會不會故障（當機、舵卡死） */
   hit: number
   /**
    * 火山彈、衝擊波打在船身的哪裡讓船身轉（角加速度 rad/s²，逆時針 = 右邊那一頭往上）：推的力 × 離重心多遠 ÷ 轉動慣量（hydro.ts）。
@@ -1156,11 +1157,11 @@ function nearest(idx: Int32Array, dist: Float64Array, n: number, i: number, d: n
 
 /**
  * 這一格的環境：畫面（x0～x1、yb～yt，鏡頭在 camX、camY）附近的東西現在的狀態；潛水艇（船身中間）在 (ex, ey)。
- * drift：海流把水帶走了多遠（World.drift）。plan 是 null（自由探索）就全部清掉
+ * drift：海流把水帶走了多遠（World.drift）；loot：打撈箱（撿走的不畫）。plan 是 null（自由探索）就全部清掉
  */
 export function frameEnv(
   plan: LevelPlan | null, t: number, camX: number, camY: number, x0: number, x1: number, yb: number, yt: number, mps: number,
-  ex: number, ey: number, E: EnvFrame, drift = 0,
+  ex: number, ey: number, E: EnvFrame, drift = 0, loot: readonly Loot[] | null = null,
 ): EnvFrame {
   E.t = t
   E.mps = mps
@@ -1262,6 +1263,20 @@ export function frameEnv(
     o.r = n.r
     o.kind = n.kind
     o.seed = n.seed
+  }
+  // 打撈箱：跟漂流網用同一套（SnagNow 的 kind 2），畫法在 snagAt
+  if (loot) {
+    for (let i = 0; i < loot.length; i++) {
+      const l = loot[i]
+      if (l.taken || Number.isNaN(l.by) || E.nSnag >= NSNAG) continue
+      if (l.x + CRATE_R < x0 || l.x - CRATE_R > x1 || l.by - 1 > yt || l.by + CRATE_R < yb) continue
+      const o = E.snags[E.nSnag++]
+      o.x = l.x
+      o.y = l.by
+      o.r = CRATE_R
+      o.kind = 2
+      o.seed = l.seed
+    }
   }
   // 發光的路標：畫面裡的圈挑離潛水艇最近的（一個轉角、一個出口各好幾圈，很少同時在畫面上）
   let nl = 0
@@ -1762,11 +1777,17 @@ export interface SnagNow {
 /** 漂流網、纏絲水母畫的範圍（相對中心）：左右 ±(r + SNAG_PAD)、上 r + SNAG_PAD、下 SNAG_DOWN × r（垂下來的絲） */
 export const SNAG_PAD = 0.6
 export const SNAG_DOWN = 2.2
+/** 打撈箱：燈的光暈多大（也是 snagAt 的框，公尺）、箱子一半多寬、多高、燈在箱子中心上面多高 */
+export const CRATE_R = 5
+export const CRATE_W = 1.5
+export const CRATE_H = 0.9
+export const CRATE_LAMP = 2.1
 
 /**
  * 第 k 團漂流網、纏絲水母在 (x, y) 的樣子（GLSL 照抄）：
  * - 漂流網（kind 0）：扁扁的一團亂線（雜訊的等高線，中間密、外面疏），下面垂幾條纜線，跟著水慢慢擺。暗暗的土色（MAT.DEBRIS）
  * - 纏絲水母（kind 1）：上面一個半圓的傘（一縮一放地發光，邊緣亮一圈），下面垂六條很長的絲，越往下擺得越大（MAT.SNAG）
+ * - 打撈箱（kind 2，loot.ts）：一個箱子（邊框、斜的加強條）、頂上一根桿子、一閃一閃的燈和光暈（MAT.LOOT）
  * 細線至少半個取樣點寬（照 mps），密度低的時候也看得到
  */
 export function snagAt(E: EnvFrame, k: number, x: number, y: number, o: Spot): Spot {
@@ -1800,6 +1821,41 @@ export function snagAt(E: EnvFrame, k: number, x: number, y: number, o: Spot): S
           return o
         }
       }
+    }
+    return o
+  }
+  if (n.kind === 2) {
+    const ax = Math.abs(dx)
+    const ay = Math.abs(dy)
+    if (ax < CRATE_W && ay < CRATE_H) {
+      const e = Math.max(0.16, 0.7 * E.mps)
+      if (ax > CRATE_W - e || ay > CRATE_H - e || Math.abs(ay * (CRATE_W / CRATE_H) - ax) < 0.8 * e) {
+        o.v = 0.55
+        o.mat = MAT.LOOT
+      } else {
+        o.v = 0.2
+        o.mat = MAT.HULL_RUST
+      }
+      return o
+    }
+    const bl = blink(t, 1.8, 0.25, n.seed)
+    const ly = dy - CRATE_LAMP
+    const d = Math.sqrt(dx * dx + ly * ly)
+    if (d < 0.3 + 0.4 * E.mps) {
+      o.v = 0.3 + 0.9 * bl
+      o.mat = MAT.LOOT
+      return o
+    }
+    if (ax < lw && dy > 0 && dy < CRATE_LAMP) {
+      o.v = 0.35
+      o.mat = MAT.HULL
+      return o
+    }
+    const hr = CRATE_R - CRATE_LAMP
+    if (d < hr) {
+      const q = 1 - d / hr
+      o.v = 0.5 * bl * q * q
+      o.mat = MAT.LOOT
     }
     return o
   }

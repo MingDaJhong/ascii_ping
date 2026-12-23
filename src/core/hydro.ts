@@ -9,7 +9,7 @@
  * - 扳回來的力：浮心在重心上面 BG 公尺，斜 θ 的時候力矩 m g BG sin θ（鐘擺）
  *
  * 船身上下、前後怎麼動還是 world.ts 原本的手感（THRUST、LIFT、VDRAG…；碰撞、推力照平的），
- * 這裡只管畫面上的俯仰（被噴斜、翻覆）怎麼轉。指揮塔不算：水從下面往上沖的時候是沿著它的高度流過去，擋到的只有它的厚度
+ * 這裡只管畫面上的俯仰（被噴斜）怎麼轉。指揮塔不算：水從下面往上沖的時候是沿著它的高度流過去，擋到的只有它的厚度
  */
 import { BODY_MID } from './level/plan'
 import { HULL_R, hullHalf, U_BOW, U_STERN } from './sub'
@@ -51,7 +51,7 @@ export const PLANE_ARM = 14
  * 船身斜太多的話水平舵失速：船是平平地往前開的（遊戲裡斜了也照平的開），斜 θ 的話水從斜 θ 的方向打在舵上，
  * 舵打到底（25° 左右）再加上失速前的 10° 也擋不回來：斜 PLANE_STALL（弧度，35°）以上就沒有用，
  * 往前開擋住轉動的阻尼（M'q，大部分是舵跟尾翼的）也跟著沒了。所以小的晃動開著船就扳回來，
- * 斜很多的要先照鐘擺自己擺回來一點，翻覆（70° 以上）水平舵救不了
+ * 斜很多的水平舵救不了，要靠緊急吹除（blow）
  */
 export const PLANE_STALL = 0.6
 /** 舵手（自動駕駛）多快反應：照臨界阻尼把船身扳回來，大約一秒（舵的力不夠的時候就是打到底） */
@@ -123,10 +123,31 @@ export const PLANE_K = (0.5 * RHO * PLANE_A * PLANE_CL * PLANE_ARM) / I_PITCH
 export const planeK = (ang: number): number => Math.max(0, 1 - Math.abs(ang) / PLANE_STALL)
 /**
  * 水平舵這一下扳多少（rad/s²）：舵手照「離平衡的角度 err、角速度 om」打舵，最多 PLANE_K × u² × 還有幾成力（planeK）。
- * 平衡的角度是壓艙水決定的（翻覆、進水的時候船尾往下垂）：舵只擋水流、撞擊這些外來的
+ * 平衡的角度是船裡的水決定的（進水的時候船尾往下垂）：舵只擋水流、撞擊這些外來的
  */
 export function planes(err: number, om: number, u: number, k: number): number {
   const lim = PLANE_K * u * u * k
+  const want = -(PLANE_W * PLANE_W * err + 2 * PLANE_W * om)
+  return Math.max(-lim, Math.min(lim, want))
+}
+/**
+ * 緊急吹除：斜太多的時候，用高壓空氣把低的那一頭的主壓艙水櫃的水吹掉，那一頭變輕、浮起來，把船扳平
+ * （真的潛艇一頭栽下去的時候就是這樣救）。用的是氣瓶裡的高壓空氣，斷電、停機了一樣能吹；船員自己做，玩家不用按。
+ * 沒有這個的話，被火山打在一頭、斜過 35°（水平舵失速）就只剩很軟的鐘擺，有時候整艘翻過去，二十幾秒才慢慢擺回來。
+ * - 主壓艙水櫃大約是排水量的一成多，分前後兩組：一組 TANK_M，在離重心 TANK_ARM 公尺的地方（兩頭）
+ * - 扳回來的力矩 = 吹掉的水有多重 × TANK_ARM × cos θ（浮力往上，船越直立力臂越短）
+ * - 斜超過 BLOW_ON（弧度，30°：真的潛艇很少斜這麼多，再斜就是緊急狀況）才吹，扳到 BLOW_OFF 以內就停；
+ *   閥打開到吹滿、關掉都要 BLOW_T 秒
+ */
+export const TANK_M = 0.06
+export const TANK_ARM = 12
+export const TANK_K = (TANK_M * MASS * GRAV * TANK_ARM) / I_PITCH
+export const BLOW_ON = 0.52
+export const BLOW_OFF = 0.05
+export const BLOW_T = 1
+/** 緊急吹除這一下扳多少（rad/s²）：跟水平舵一樣照臨界阻尼打，最多 TANK_K × |cos θ|（ang：船身斜多少、err：離平衡的角度、om：角速度） */
+export function blow(ang: number, err: number, om: number): number {
+  const lim = TANK_K * Math.abs(Math.cos(ang))
   const want = -(PLANE_W * PLANE_W * err + 2 * PLANE_W * om)
   return Math.max(-lim, Math.min(lim, want))
 }

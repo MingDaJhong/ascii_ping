@@ -2,9 +2,6 @@
  * 故障與緊急搶修（關卡用；core 不碰 DOM，按鍵由畫面那一層轉成 press()）。
  *
  * 七種故障，每種有輕微、嚴重、危急三級（sev 1～3），各有自己的修法（都只用原本就有的鍵：方向鍵、空白鍵）：
- * - 翻覆（FLIP）：火山的衝擊波、噴發柱正面打到，壓艙水全衝到一頭：船頭（或船尾）整個翹起來，輕微的大約 70°、
- *   嚴重的超過垂直、危急的整個翻過去（上下顛倒）。推力剩一半不到；超過垂直的時候壓艙水反了（↑ 變往下），沒超過的話升降很弱。
- *   修法：← → 交替快按（前後輪流灌壓艙水，把船搖平）。不按的話進度慢慢退回去（水把船壓回去）
  * - 螺旋槳纏住（TANGLE）：混濁的水裡的漂流網、纏絲水母。推力剩五成～一成、阻力變大。
  *   修法：↑ ↓ 連按（螺旋槳一正一反地抖，把纏住的東西甩掉）。纏著還全速硬推的話會越纏越緊（變更嚴重）
  * - 船殼冰封（FREEZE）：在冰冷的鹵水、很冷的冰層裡待太久，冰結滿整艘船（World.hullIce 到 1）：推進、升降全部凍住，
@@ -13,7 +10,7 @@
  *   修法：照畫面上的順序按方向鍵（手動校正）；按錯從頭來。拖太久（JAM_WORSEN 秒）沒修好會更嚴重、順序更長
  * - 系統當機（POWER）：火山的衝擊、火山彈打到，電力系統跳掉：聲納、燈全暗，推進器時有時無。
  *   過幾秒會自己恢復（暫時的）；空白鍵抓時機重新開機可以快一點
- * - 船殼破洞（BREACH）：撞岩壁、被火山打到、翻覆了還頂著岩壁開的損傷累積到滿（World.dent，不會自己消退）就裂開，
+ * - 船殼破洞（BREACH）：撞岩壁、被火山打到的損傷累積到滿（World.dent，不會自己消退）就裂開，
  *   船殼上 SPOTS 處要補：一個洞加兩條橫向的裂縫（spotU、spotV；洞最先補：進水最多）。開始進水：越來越重、往下沉，
  *   補好一處進水就慢一點（SPOT_LEAK）；水到 World 的 FLOOD_OFF（兩成半）整艘斷電、沉到底。
  *   鍵盤一處焊幾道（洞 HOLE_PASS 道、裂縫 CRACK_PASS 道，加起來最少 5 道）：每一道軌道上 WELD_MIN～WELD_MAX 個焊點
@@ -24,13 +21,13 @@
  *   斷電了才補好的話最後還要點火（igniting）：先輸入兩組點火碼（跟過載斷電的開機碼同一套：鍵盤方向鍵、觸控一筆畫），
  *   再跟螺旋槳試轉一樣按住、轉速到綠色的時候放開；有電了抽水機才會抽水。點火是整艘重新開機：過載斷電、當機一起好
  *   （不用另外輸入開機碼；過載斷電的電壓不會放掉，World 照 shockKeep 留著慢慢退）
- * - 螺旋槳損壞（PROP）：螺旋槳轉著的時候打到、磨到岩石（倒車撞上去、翻覆了船尾頂著海底還催油門）：葉片打彎，推力剩一點、
+ * - 螺旋槳損壞（PROP）：螺旋槳轉著的時候打到、磨到岩石（倒車撞上去）：葉片打彎，推力剩一點、
  *   轉起來一頓一頓、整艘抖。修法：按住空白鍵試轉（轉速從 0 一直升），轉速到綠色那一段的時候放開（校正一次）；
  *   太早、太晚放開，或按著不放超轉，都算失敗。跟其他的都不一樣：要看著量表按住、抓放開的時機
  * - 過載斷電（SHOCK）：碰到帶電的礦石，船殼的電壓（World.volt）累積滿了，整艘跳電：推進、升降、燈、聲納全沒了，
  *   被水帶著走。修法：像重新開機一樣輸入兩組開機碼（BOOT_ROUNDS 組，每組 BOOT_N 個方向鍵，照順序按）：
  *   按錯這一組從頭來（同一組，看著再按一次），兩組都對才開機。斷電的時候方向鍵只拿來輸入開機碼
- *   （沒有電，壓艙水、螺旋槳都動不了：翻覆、纏住要等開機以後再修）。觸控是一筆畫出開機圖形（橫 3 直 2 的點，像手機的解鎖圖形）。
+ *   （沒有電，螺旋槳動不了：纏住要等開機以後再修）。觸控是一筆畫出開機圖形（橫 3 直 2 的點，像手機的解鎖圖形）。
  *   沒有分輕重：每次都是兩組、每組五個（太簡單的話不像重新開機，太長的話斷電漂太久）
  *
  * 公平：同時最多 MAX_ACTIVE 種；修好以後同一種至少隔 REARM 秒才會再來；每一種都修得好（不會卡死在故障裡）。
@@ -38,17 +35,15 @@
  */
 import { hash1 } from './noise'
 
-export const FAULT = { FLIP: 0, TANGLE: 1, FREEZE: 2, JAM: 3, POWER: 4, BREACH: 5, PROP: 6, SHOCK: 7 } as const
-export const NFAULT = 8
+export const FAULT = { TANGLE: 0, FREEZE: 1, JAM: 2, POWER: 3, BREACH: 4, PROP: 5, SHOCK: 6 } as const
+export const NFAULT = 7
 export type FaultKey = 'left' | 'right' | 'up' | 'down' | 'space'
 /** 舵卡死的順序：0 ←、1 →、2 ↑、3 ↓ */
 export const SEQ_KEYS: readonly FaultKey[] = ['left', 'right', 'up', 'down']
 
-export const FAULT_NAME = ['翻覆', '螺旋槳纏住', '船殼冰封', '舵卡死', '系統當機', '船殼破洞', '螺旋槳損壞', '過載斷電']
+export const FAULT_NAME = ['螺旋槳纏住', '船殼冰封', '舵卡死', '系統當機', '船殼破洞', '螺旋槳損壞', '過載斷電']
 export const SEV_NAME = ['', '輕微', '嚴重', '危急']
 
-/** 翻覆：← → 交替幾次才扶得正（照嚴重程度） */
-export const NEED_FLIP = [0, 6, 9, 13]
 /** 纏住：↑ ↓ 按幾下才甩得掉 */
 export const NEED_TANGLE = [0, 8, 12, 16]
 /** 冰封：空白鍵抓準幾次 */
@@ -112,7 +107,7 @@ export const HOLE_R = [0, 0.55, 0.8, 1.05]
  * 鍵盤一次修一種（focus）：照這個順序，前面的修好了才換下一種（提示一次只演一種，按鍵也只算這一種：看不到的那一種不會被按到）。
  * 破洞最先（一直在進水）；過載斷電整艘沒電，什麼都不能動；當機最後（會自己恢復）
  */
-export const KEY_ORDER: readonly number[] = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.PROP, FAULT.FLIP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
+export const KEY_ORDER: readonly number[] = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.PROP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
 /** 舵卡死：照順序按幾個方向鍵 */
 export const SEQ_N = [0, 3, 4, 5]
 /**
@@ -129,8 +124,8 @@ export const BOOT_LOCK = 0.35
 /** 系統當機：自己恢復要幾秒（空白鍵每抓準一次少 POWER_HIT 的比例） */
 export const POWER_T = [0, 4, 7, 10]
 const POWER_HIT = 0.4
-/** 翻覆、纏住：沒在修的時候進度每秒退多少 */
-const DECAY = 0.05
+/** 纏住：沒在修的時候進度每秒退多少 */
+const DECAY = 0.025
 /**
  * 抓時機（冰封、系統當機）：游標來回掃一趟幾秒、亮的那一格多寬（0～1 的比例，越嚴重越窄）、按錯以後幾秒不能再按。
  * 一趟 1.4 秒、最窄 0.15：游標在亮的那一格裡大約 0.2 秒，人來得及反應
@@ -145,26 +140,14 @@ export const TANGLE_WORSEN = 5
 export const REARM = 8
 /** 同時最多幾種故障 */
 export const MAX_ACTIVE = 2
-/** 壓艙水衝到一頭、抽回來要幾秒（船身照鐘擺跟著轉，照真的潛艇算，見 world.ts 的 K_HS：水流過去以後船身要幾秒才轉到） */
-export const FLIP_T = 0.7
-/**
- * 翻覆翹多高（弧度，照嚴重程度）：輕微 70°、嚴重 95°（超過垂直）、危急整個翻過去（180°，上下顛倒）。
- * 是在畫面上的俯仰（船頭或船尾往上翹），不是轉體：船頭一直朝原來那邊
- */
-export const FLIP_ANG = [0, 1.22, 1.66, Math.PI]
-/** 扶正的進度到滿的時候翹的角度剩幾成（每交替一次放低一點，修好才整個放平） */
-const FLIP_DOWN = 0.6
 /** 每種故障的推力剩幾成（照嚴重程度；冰封是 0） */
 const TANGLE_K = [1, 0.55, 0.3, 0.12]
 export const PROP_K = [1, 0.5, 0.3, 0.15]
-export const FLIP_K = 0.45
-/** 扶正的時候每抽一次水，船身往平的方向被推多快（弧度／秒）：一直快按的話船身會壓低一點，停手就慢慢回去 */
-const FLIP_KICK = 0.3
 
 /**
  * 第 n 次撞擊（火山：噴發柱正面、衝擊波、火山彈；猛的程度 st，HIT_MIN 以上）會造成什麼故障：
- * 回傳 FAULT 的種類 + 10 × 嚴重程度（沒事是 -1）。越猛越容易出事、越嚴重：大部分是輕微的，偶爾很慘；
- * 夠猛的（噴發柱正中間、大的衝擊波）才會翻覆，其他的是系統當機、舵卡死。照雜湊決定（同一次撞擊每次一樣）
+ * 回傳 FAULT 的種類 + 10 × 嚴重程度（沒事是 -1）。越猛越容易出事、越嚴重：大部分是輕微的，偶爾很慘。
+ * 不是系統當機就是舵卡死。照雜湊決定（同一次撞擊每次一樣）
  */
 export function impactFault(n: number, seed: number, st: number): number {
   const r1 = hash1(n * 3, seed + 7001)
@@ -174,9 +157,7 @@ export function impactFault(n: number, seed: number, st: number): number {
   const p3 = Math.max(0, Math.min(0.4, 0.35 * (st - 1)))
   const p2 = Math.max(0.1, Math.min(0.55, 0.2 + 0.35 * (st - 0.5)))
   const sev = r2 < p3 ? 3 : r2 < p3 + p2 ? 2 : 1
-  const flipP = st > 0.75 ? Math.min(0.45, 0.2 + 0.3 * (st - 0.75)) : 0
-  const k = r3 < flipP ? FAULT.FLIP : r3 < flipP + (1 - flipP) * 0.6 ? FAULT.POWER : FAULT.JAM
-  return k + 10 * sev
+  return (r3 < 0.6 ? FAULT.POWER : FAULT.JAM) + 10 * sev
 }
 
 /**
@@ -210,21 +191,6 @@ export class Faults {
   readonly prog = new Float64Array(NFAULT)
   readonly age = new Float64Array(NFAULT)
   readonly rearm = new Float64Array(NFAULT)
-  /**
-   * 壓艙水衝到一頭多少（0 平的、1 全在一頭）、往哪邊翹（1 逆時針、-1 順時針：每次照雜湊，
-   * 朝右的時候逆時針是船頭往上）、水全在一頭的話船身平衡在幾度（弧度，含方向；修好以後照這個角度放回來）。
-   * 船身不是直接擺到這個角度：World 照鐘擺慢慢轉過去（world.ts 的 tiltStep）。畫面用，碰撞一律照平的
-   */
-  flipE = 0
-  flipDir = 1
-  flipA = 0
-  /**
-   * 扶正的時候每抽一次水，船身往平的方向被推一下：要加在俯仰角速度上的（弧度／秒；World 拿去用完歸零）。
-   * 以前是每交替一次往另一邊晃（直接加一個角度），看起來一直來回擺、而且角度會跳，不像一艘很重的船
-   */
-  kick = 0
-  /** 上一次 step() 完的 flipE：不一樣的話是外面直接改的（除錯），World 把船身直接擺過去 */
-  private flipE0 = 0
   /** 舵卡在哪裡（升降 -1～1） */
   jamY = 0
   /** 舵卡死：要照順序按的方向鍵（SEQ_KEYS 的第幾個）、按到第幾個 */
@@ -292,8 +258,7 @@ export class Faults {
   total = 0
   repaired = 0
   readonly seen = new Uint16Array(NFAULT)
-  /** 交替：上一次按的是哪一邊（-1 ←、1 →；↑ 1、↓ -1） */
-  private lastLR = 0
+  /** 交替：上一次按的是哪一個（↑ 1、↓ -1） */
   private lastUD = 0
   /** 纏住的時候全速硬推了多久、舵卡死多久沒修好 */
   private strain = 0
@@ -327,10 +292,6 @@ export class Faults {
     this.prog.fill(0)
     this.age.fill(0)
     this.rearm.fill(0)
-    this.flipE = 0
-    this.flipE0 = 0
-    this.flipA = 0
-    this.kick = 0
     this.jamY = 0
     this.seqN = this.seqK = 0
     this.powerLeft = 0
@@ -354,10 +315,9 @@ export class Faults {
 
   /**
    * 發生故障 k（嚴重程度 sev）：已經有的話取比較嚴重的；剛修好還沒過 REARM 秒、同時已經有 MAX_ACTIVE 種的話不會發生。
-   * dir：翻覆往哪邊翻（1 右邊那一頭翹起來、-1 左邊；火山打在一頭、那一頭翹過 30° 才翻，往翹起來的那邊翻，見 world.ts 的 FLIP_TRIG）；0 = 照亂數（除錯）。
    * 回傳有沒有真的發生（或變嚴重）
    */
-  start(k: number, sev: number, t: number, dir = 0): boolean {
+  start(k: number, sev: number, t: number): boolean {
     sev = Math.max(1, Math.min(3, Math.round(sev)))
     if (this.sev[k] > 0) {
       if (sev <= this.sev[k]) return false
@@ -370,12 +330,6 @@ export class Faults {
     this.age[k] = 0
     this.total++
     this.seen[k]++
-    if (k === FAULT.FLIP) {
-      // 亂數照樣擲（有給方向也是）：後面的故障細節才不會因為有沒有給方向而變
-      const r = this.rnd()
-      this.flipDir = dir > 0 ? 1 : dir < 0 ? -1 : r < 0.5 ? 1 : -1
-      this.flipA = FLIP_ANG[sev] * this.flipDir
-    }
     if (k === FAULT.JAM) this.jam(sev)
     if (k === FAULT.POWER) this.powerLeft = POWER_T[sev]
     if (k === FAULT.BREACH) this.newSpots(sev)
@@ -711,11 +665,6 @@ export class Faults {
     return this.spinning && Math.abs(this.spinOf(t) - this.spinAt) <= this.spinW / 2
   }
 
-  /** 翻覆：下一下要按哪一邊才算（-1 ←、1 →；交替，同一邊連按不算；還沒按過是 0：哪一邊都可以）。按鍵提示用 */
-  get wantLR(): number {
-    return -this.lastLR
-  }
-
   /** 纏住：下一下按哪一個最快（1 ↑、-1 ↓；交替算一下、同一個連按只算半下；還沒按過是 0）。按鍵提示用 */
   get wantUD(): number {
     return -this.lastUD
@@ -753,17 +702,15 @@ export class Faults {
   /**
    * 按了一個鍵（剛按下去的那一下；按住不放的重複不算）。修故障用掉的話回傳 true：
    * 空白鍵沒用掉的話畫面那一層照常發聲納；方向鍵不管有沒有用掉都照常駕駛。
-   * 鍵盤用這個；觸控的手勢（ui/touch-repair.ts）直接叫下面每一種故障自己的動作（rockLR、jerk、nudge、hit），
+   * 鍵盤用這個；觸控的手勢（ui/touch-repair.ts）直接叫下面每一種故障自己的動作（jerk、nudge、hit），
    * 進度、修好、回饋都是同一套
    */
   press(key: FaultKey, t: number): boolean {
     let used = false
-    // 過載斷電、點火：方向鍵只拿來輸入開機碼、點火碼（沒有電：壓艙水、螺旋槳、舵都動不了，翻覆、纏住、舵卡死等有電以後再修）
+    // 過載斷電、點火：方向鍵只拿來輸入開機碼、點火碼（沒有電：螺旋槳、舵都動不了，纏住、舵卡死等有電以後再修）
     if (key !== 'space' && this.bootFor >= 0) return this.bootPress(key, t)
     // 一次修一種（focus）：別的等著，按了不算
     const fk = this.focus
-    // 翻覆：← → 交替（同一邊連按不算）
-    if (fk === FAULT.FLIP && (key === 'left' || key === 'right')) used = this.rockLR(key === 'left' ? -1 : 1, t)
     // 纏住：↑ ↓ 連按（交替比較快：同一個鍵連按只算一半）
     if (fk === FAULT.TANGLE && (key === 'up' || key === 'down')) used = this.jerk(key === 'up' ? 1 : -1, t)
     // 舵卡死：照順序按（按錯了也不算錯）
@@ -907,23 +854,6 @@ export class Faults {
   }
 
   /**
-   * 翻覆：往 d 那邊搖一下（-1 左、1 右；鍵盤的 ← →、觸控把搖桿左右甩）。要交替才算（同一邊連按不算），
-   * 翹到底了才搖得動。回傳有沒有用掉
-   */
-  rockLR(d: number, t: number): boolean {
-    if (this.sev[FAULT.FLIP] === 0 || this.flipE <= 0.8) return false
-    if (d !== this.lastLR) {
-      this.prog[FAULT.FLIP] += 1 / NEED_FLIP[this.sev[FAULT.FLIP]]
-      // 一團水從低的那頭抽回高的那頭：重心移回來一點（翹的角度放低一點，step()），水衝過去的那一下把船往平的方向推
-      this.kick -= FLIP_KICK * this.flipDir
-      this.feedback(true, t)
-      if (this.prog[FAULT.FLIP] >= 1 - 1e-9) this.fixed(FAULT.FLIP, t)
-    }
-    this.lastLR = d
-    return true
-  }
-
-  /**
    * 纏住：螺旋槳往 d 抖一下（1 正轉、-1 反轉；鍵盤的 ↑ ↓、觸控在畫面上來回刷一下）。
    * 一正一反交替算一下，同一個方向連著只算半下。回傳有沒有用掉
    */
@@ -996,24 +926,13 @@ export class Faults {
   }
 
   /**
-   * 每一步：翻轉的動畫、進度退回去、惡化（纏住還全速硬推、舵卡死拖太久）、系統當機自己恢復。
+   * 每一步：進度退回去、惡化（纏住還全速硬推、舵卡死拖太久）、系統當機自己恢復。
    * throttle：現在的油門（-1～1）
    */
   step(dt: number, t: number, throttle: number): void {
     for (let k = 0; k < NFAULT; k++) if (this.sev[k] > 0) this.age[k] += dt
-    // 翹起來、放回來（扶正的時候每按一下搖一下：rock，翹的角度放低一點；修好才整個放平）
-    const fl = this.sev[FAULT.FLIP] > 0
-    const want = fl ? 1 : 0
-    const r = dt / FLIP_T
-    this.flipE = this.flipE < want ? Math.min(want, this.flipE + r) : Math.max(want, this.flipE - r)
-    this.flipE0 = this.flipE
-    if (fl && this.flipE > 0.8) this.prog[FAULT.FLIP] = Math.max(0, this.prog[FAULT.FLIP] - DECAY * dt)
-    if (fl) {
-      const a = FLIP_ANG[this.sev[FAULT.FLIP]] * this.flipDir * (1 - FLIP_DOWN * this.prog[FAULT.FLIP])
-      this.flipA += (a - this.flipA) * Math.min(1, dt * 6)
-    }
     if (this.sev[FAULT.TANGLE] > 0) {
-      this.prog[FAULT.TANGLE] = Math.max(0, this.prog[FAULT.TANGLE] - DECAY * 0.5 * dt)
+      this.prog[FAULT.TANGLE] = Math.max(0, this.prog[FAULT.TANGLE] - DECAY * dt)
       this.strain = Math.abs(throttle) > 0.75 ? this.strain + dt : Math.max(0, this.strain - dt * 0.5)
       if (this.strain > TANGLE_WORSEN && this.sev[FAULT.TANGLE] < 3) this.worsen(FAULT.TANGLE, this.sev[FAULT.TANGLE] + 1)
     }
@@ -1033,20 +952,9 @@ export class Faults {
     }
   }
 
-  /** flipE 是不是被外面直接改了（除錯：?fault=flip、console、pnpm frame 的 FLIPE） */
-  get flipEdited(): boolean {
-    return this.flipE !== this.flipE0
-  }
-
-  /** World 照改過的 flipE 把船身擺好了 */
-  flipSeen(): void {
-    this.flipE0 = this.flipE
-  }
-
-  /** 推力剩幾成（翻覆、纏住、冰封、過載斷電；系統當機是一陣一陣的，另外在 World 算） */
+  /** 推力剩幾成（纏住、冰封、過載斷電；系統當機是一陣一陣的，另外在 World 算） */
   get thrustK(): number {
     let k = TANGLE_K[this.sev[FAULT.TANGLE]]
-    if (this.sev[FAULT.FLIP] > 0) k *= FLIP_K
     k *= PROP_K[this.sev[FAULT.PROP]]
     if (this.sev[FAULT.FREEZE] > 0 || this.sev[FAULT.SHOCK] > 0) k = 0
     return k

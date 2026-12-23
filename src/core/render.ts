@@ -171,7 +171,7 @@ export interface View {
 export function envOf(w: World, v: View, W: number, H: number, out: EnvFrame): EnvFrame {
   const p = w.pose()
   const E = frameEnv(w.level?.plan ?? null, w.t, w.cam.x, w.cam.y, v.x0, v.x0 + W * SX * v.mps, v.y0 - H * SY * v.mps, v.y0, v.mps,
-    p.x - 1.6, p.y + BODY_MID, out, w.drift)
+    p.x - 1.6, p.y + BODY_MID, out, w.drift, w.level?.salvage.items ?? null)
   // 濁水開燈的反光（env.ts 的 GLARE_V）：探照燈的燈頭亮著就算（轉身轉到一半、光錐畫不出來的時候泥沙一樣被照亮）
   E.glare = w.lampOn ? 1 : 0
   E.dark = w.dark

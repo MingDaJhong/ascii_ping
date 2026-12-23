@@ -1,12 +1,14 @@
 /**
  * 船身的流體力學（core/hydro.ts）：俯仰照真的潛艇算。質量、轉動慣量照船身的形狀積分，浮心在重心上面 BG，
- * 水流照每一段船身的阻力讓船身轉，水平舵開得越快越有力、斜太多失速
+ * 水流照每一段船身的阻力讓船身轉，水平舵開得越快越有力、斜太多失速，斜很多的時候緊急吹除壓艙水自己扶正
  */
 import { describe, expect, it } from 'vitest'
 import {
-  BG, GRAV, hullSpin, I_PITCH, K_HS, M_HEAVE, MASS, NSTRIP, PLANE_K, PLANE_STALL, planeK, planes, RHO, STRIP_R, STRIP_U, STRIP_W, U_G,
+  BG, blow, BLOW_ON, GRAV, hullSpin, I_PITCH, K_HS, M_HEAVE, MASS, NSTRIP, PLANE_K, PLANE_STALL, planeK, planes, RHO, STRIP_R, STRIP_U, STRIP_W, TANK_K, U_G,
 } from '../src/core/hydro'
+import { planLevel } from '../src/core/level/plan'
 import { U_BOW, U_STERN } from '../src/core/sub'
+import { World } from '../src/core/world'
 
 const L = U_BOW - U_STERN
 const flow = (f: (i: number) => number): Float64Array => Float64Array.from({ length: NSTRIP }, (_, i) => f(i))
@@ -95,5 +97,62 @@ describe('水平舵', () => {
     expect(planeK(PLANE_STALL)).toBe(0)
     expect(planeK(-1.2)).toBe(0)
     expect(Math.abs(planes(0.3, 0, 20, planeK(PLANE_STALL + 0.1)))).toBe(0)
+  })
+})
+
+describe('緊急吹除', () => {
+  /** 停在沒有水流、離岩壁很遠的地方，船身斜 ang */
+  const tilted = (ang: number): World => {
+    const p = planLevel(1)
+    const w = new World(1, 0, { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [], snags: [], charges: [], cliffs: [] })
+    w.terrain.sdf = () => 100
+    w.autoPing = false
+    w.teleport(0, 0, 1)
+    ;(w as unknown as { tiltJ: number }).tiltJ = ang
+    return w
+  }
+  const run = (w: World, s: number, each: () => void): void => {
+    const end = w.t + s
+    while (w.t < end - 1e-9) {
+      w.input.x = w.input.y = 1e-4
+      w.step(1 / 30)
+      each()
+    }
+  }
+
+  it('往平的扳，力道不超過水櫃吹得出來的浮力，越直立力臂越短（垂直的時候沒有力）', () => {
+    expect(blow(0.8, 0.8, 0)).toBeLessThan(0)
+    expect(blow(-0.8, -0.8, 0)).toBeCloseTo(-blow(0.8, 0.8, 0), 12)
+    for (const a of [0.6, 1.2, 2, 3]) expect(Math.abs(blow(a, a, 0))).toBeLessThanOrEqual(TANK_K * Math.abs(Math.cos(a)) + 1e-12)
+    expect(Math.abs(blow(Math.PI / 2, Math.PI / 2, 0))).toBeLessThan(1e-9)
+    // 已經很快地轉回來了：反過來煞住，不衝過頭
+    expect(blow(0.1, 0.1, -1)).toBeGreaterThan(0)
+    // 比鐘擺有力，但是沒有大到不像真的
+    expect(TANK_K / K_HS).toBeGreaterThan(1)
+    expect(TANK_K / K_HS).toBeLessThan(2.5)
+  })
+
+  it('停著、斜很多，不用按鍵也會自己扶正，之後只剩一點餘晃；連斷電都可以', () => {
+    for (const dead of [false, true]) {
+      const w = tilted(1)
+      if (dead) w.debugFault('shock')
+      // 十秒內扳到平的
+      let at = Infinity
+      run(w, 10, () => {
+        if (w.tilt < 0.05) at = Math.min(at, w.t)
+      })
+      expect(at).toBeLessThan(10)
+      // 之後只剩鐘擺的餘晃（十度出頭以內），不會衝過頭又斜很多
+      let most = 0
+      run(w, 25, () => (most = Math.max(most, Math.abs(w.tilt))))
+      expect(most).toBeLessThan(0.2)
+    }
+  })
+
+  it('小的晃動不吹（照鐘擺慢慢晃）', () => {
+    const w = tilted(BLOW_ON * 0.8)
+    let on = false
+    run(w, 10, () => (on ||= (w as unknown as { blowing: boolean }).blowing))
+    expect(on).toBe(false)
   })
 })

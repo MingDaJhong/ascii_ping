@@ -1,0 +1,22 @@
+/* 修船的影片（manual-media.mjs）：只留船、修法的提示、壞掉的圖標；修法的字寫在說明頁，這裡不用 */
+.topbar, .touch, .result, .banner, .hint, .perf, .lootm, .flow, .khow { display: none !important; }
+.stage canvas { filter: brightness(1.5); }
+
+/* 下面一排按鍵（電腦）、手指、搖桿（手機）：看得到什麼時候按、手怎麼動 */
+/* --x、--y、--b：影片只留中間一塊（manual-media.mjs 的 NEAR），左右、上面、下面各裁掉多少 */
+.mv { --x: 46px; --y: 14px; --b: 38px; position: fixed; inset: 0; z-index: 50; pointer-events: none; font: 13px/1 Menlo, monospace; }
+.mv-keys { position: absolute; left: 0; right: 0; bottom: calc(var(--b) + 7px); display: flex; justify-content: center; align-items: flex-end; gap: 14px; }
+.mv-arrows { display: grid; grid-template-columns: repeat(3, 28px); gap: 3px; }
+.mv-arrows .up { grid-column: 2; }
+.mv-arrows .left { grid-column: 1; grid-row: 2; }
+.mv-arrows .down { grid-column: 2; grid-row: 2; }
+.mv-arrows .right { grid-column: 3; grid-row: 2; }
+.mv-k { height: 22px; box-sizing: border-box; border: 1.5px solid #5b7a75; border-radius: 5px; background: rgba(4, 16, 16, 0.85); color: #a9c4bf; display: grid; place-items: center; }
+.mv-k.space { width: 150px; font-family: "PingFang TC", sans-serif; }
+.mv-k.on { background: #5fffd7; border-color: #5fffd7; color: #00110d; transform: translateY(2px); box-shadow: 0 0 14px rgba(95, 255, 215, 0.6); }
+.mv-finger { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.55); background: rgba(255, 255, 255, 0.12); }
+.mv-finger.on { background: rgba(255, 255, 255, 0.42); border-color: #fff; box-shadow: 0 0 18px rgba(255, 255, 255, 0.5); }
+.mv-stick { position: absolute; left: calc(var(--x) + 34px); bottom: calc(var(--b) + 22px); width: 92px; height: 92px; border-radius: 50%; border: 2px solid rgba(95, 255, 215, 0.5); background: rgba(4, 16, 16, 0.5); }
+.mv-stick i { position: absolute; left: 24px; top: 24px; width: 44px; height: 44px; border-radius: 50%; background: rgba(255, 255, 255, 0.45); border: 2px solid #fff; box-sizing: border-box; }
+.mv-cap { position: absolute; left: calc(var(--x) + 7px); top: calc(var(--y) + 6px); padding: 4px 7px; border-radius: 4px; background: rgba(4, 16, 16, 0.85); color: #d8e6e2; font: 12px/1.2 "PingFang TC", sans-serif; }
+.mv-ok { position: absolute; left: 50%; top: calc(var(--y) + 14px); transform: translateX(-50%); padding: 7px 16px; border-radius: 6px; background: #5fffd7; color: #00110d; font: 600 16px/1.2 "PingFang TC", sans-serif; }

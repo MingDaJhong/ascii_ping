@@ -579,6 +579,13 @@ export class Terrain {
     return k === this.lastK || this.chunks.has(k) ? this.sdf(x, y) : DMAX
   }
 
+  /** x 那裡的地形塊算好了沒（sdf() 要的那一塊：查了不會當場整塊算） */
+  loadedAt(x: number): boolean {
+    let k = Math.floor(x / CHUNK_M)
+    if ((x - k * CHUNK_M) / TEX - 0.5 < 0) k--
+    return this.chunks.has(k)
+  }
+
   /** 最近一格的岩石種類（TMAT；地形塊還沒算好就當一般的岩石） */
   matAt(x: number, y: number): number {
     if (y <= Y0 || y >= Y1) return TMAT.ROCK

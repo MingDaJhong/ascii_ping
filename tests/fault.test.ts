@@ -1,18 +1,17 @@
 /**
  * 故障與緊急搶修（core/fault.ts、World）：每一種都修得好、修法要真的照規則按、惡化、公平（同時最多兩種、修好隔一陣子才會再來）、
- * 翻覆（船頭或船尾翹起來，碰撞照平的，狹窄的地方翹不起來）、冰封、撞擊的嚴重程度分佈、漂流網、海流扳舵、
+ * 冰封、撞擊的嚴重程度分佈、漂流網、海流扳舵、
  * 撞岩壁的損傷（不會消退、滿了破洞）、破洞三處（焊點、進度）、進水往下沉、兩成半斷電沉到底以後一樣修得好（點火碼、發動）、
  * 一次只修一種、帶電的礦石充電壓（滿了過載斷電、輸入開機碼、開機以後聲納重新啟動；剛好破洞斷電的話跟點火合併）。
  */
 import { describe, expect, it } from 'vitest'
 import {
-  BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, CRACK_PASS, DONE_SHOW, FAULT, Faults, FLIP_ANG, FLIP_T, FLOOD_T, HOLE_PASS, IGN_T, impactFault, JAM_WORSEN, KEY_ORDER,
-  MAX_ACTIVE, NEED_FLIP, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T, NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, SPOT_LEAK, SPOTS, TANGLE_WORSEN,
+  BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, CRACK_PASS, DONE_SHOW, FAULT, Faults, FLOOD_T, HOLE_PASS, IGN_T, impactFault, JAM_WORSEN, KEY_ORDER,
+  MAX_ACTIVE, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T, NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, SPOT_LEAK, SPOTS, TANGLE_WORSEN,
   WELD_EARLY, WELD_LATE, WELD_MAX, WELD_MIN, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
 import { RouteBot } from '../src/core/level/level'
 import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/level/plan'
-import { flippedFull, HITBOX, toWorld } from '../src/core/sub'
 import { TMAT } from '../src/core/terrain'
 import {
   DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOMAP, VOLT_NOPING, World,
@@ -53,25 +52,6 @@ const ignite = (w: World): void => {
 }
 
 describe('故障：修法', () => {
-  it('翻覆：← → 交替才算（同一邊連按不算），按夠就扶正；不按的話進度慢慢退', () => {
-    const F = new Faults(1)
-    expect(F.start(FAULT.FLIP, 2, 0)).toBe(true)
-    let t = step(F, 0, FLIP_T + 0.1)
-    expect(F.flipE).toBeGreaterThan(0.95)
-    for (let k = 0; k < 6; k++) F.press('right', t)
-    expect(F.prog[FAULT.FLIP]).toBeCloseTo(1 / NEED_FLIP[2], 6)
-    // 不按：慢慢退
-    const p0 = F.prog[FAULT.FLIP]
-    t = step(F, t, 1)
-    expect(F.prog[FAULT.FLIP]).toBeLessThan(p0)
-    for (let k = 0; k < 2 * NEED_FLIP[2] && F.has(FAULT.FLIP); k++) F.press(k % 2 ? 'right' : 'left', t)
-    expect(F.has(FAULT.FLIP)).toBe(false)
-    expect(F.repaired).toBe(1)
-    // 修好以後翻回來
-    step(F, t, FLIP_T + 0.1)
-    expect(F.flipE).toBe(0)
-  })
-
   it('纏住：↑ ↓ 連按甩掉（交替比較快）；纏著還全速硬推會變嚴重', () => {
     const F = new Faults(2)
     F.start(FAULT.TANGLE, 1, 0)
@@ -394,25 +374,11 @@ describe('故障：修法', () => {
   it('一次只修一種（KEY_ORDER 排前面的先）：別種的按鍵不算、空白鍵不搶（照常發聲納）；修好了才換下一種', () => {
     expect(KEY_ORDER.length).toBe(new Set(KEY_ORDER).size)
     expect(KEY_ORDER[0]).toBe(FAULT.BREACH)
-    // 翻覆 + 纏住：先扶正，↑ ↓ 不算甩
-    const F = new Faults(2)
-    F.start(FAULT.TANGLE, 1, 0)
-    F.start(FAULT.FLIP, 1, 0)
-    expect(F.focus).toBe(FAULT.FLIP)
-    let t = step(F, 0, FLIP_T + 0.1)
-    expect(F.press('up', t)).toBe(false)
-    expect(F.press('down', (t += 0.05))).toBe(false)
-    expect(F.prog[FAULT.TANGLE]).toBe(0)
-    for (let i = 0; i < 4 * NEED_FLIP[1] && F.has(FAULT.FLIP); i++) F.press(i % 2 ? 'left' : 'right', (t += 0.05))
-    expect(F.has(FAULT.FLIP)).toBe(false)
-    expect(F.focus).toBe(FAULT.TANGLE)
-    F.press('up', (t += 0.05))
-    expect(F.prog[FAULT.TANGLE]).toBeGreaterThan(0)
-    // 翻覆 + 當機：空白鍵不是給當機的（不抓時機，回傳 false：畫面照常發聲納）
+    // 舵卡死 + 當機：空白鍵不是給當機的（不抓時機，回傳 false：畫面照常發聲納）
     const G = new Faults(3)
     G.start(FAULT.POWER, 1, 0)
-    G.start(FAULT.FLIP, 1, 0)
-    expect(G.focus).toBe(FAULT.FLIP)
+    G.start(FAULT.JAM, 1, 0)
+    expect(G.focus).toBe(FAULT.JAM)
     expect(G.qteFor).toBe(-1)
     expect(G.press('space', 0.5)).toBe(false)
     // 舵卡死 + 纏住：↑ ↓ 拿去照順序扳舵，不算甩
@@ -420,7 +386,7 @@ describe('故障：修法', () => {
     J.start(FAULT.TANGLE, 1, 0)
     J.start(FAULT.JAM, 1, 0)
     expect(J.focus).toBe(FAULT.JAM)
-    t = 0.1
+    let t = 0.1
     while (J.has(FAULT.JAM) && t < 10) J.press(SEQ_KEYS[J.seq[J.seqK]], (t += 0.1))
     expect(J.has(FAULT.JAM)).toBe(false)
     expect(J.prog[FAULT.TANGLE]).toBe(0)
@@ -505,27 +471,23 @@ describe('故障：修法', () => {
     expect(F.start(FAULT.JAM, 1, 1 + REARM + 0.1)).toBe(true)
   })
 
-  it('撞擊：越猛越容易出事、越嚴重；大部分輕微，猛的才會翻覆、危急', () => {
-    const stats = (st: number): { any: number; sev: number[]; flip: number } => {
+  it('撞擊：越猛越容易出事、越嚴重；大部分輕微，猛的才會危急', () => {
+    const stats = (st: number): { any: number; sev: number[] } => {
       const sev = [0, 0, 0, 0]
       let any = 0
-      let flip = 0
       for (let n = 1; n <= 2000; n++) {
         const f = impactFault(n, 11, st)
         if (f < 0) continue
         any++
         sev[Math.floor(f / 10)]++
-        if (f % 10 === FAULT.FLIP) flip++
       }
-      return { any, sev, flip }
+      return { any, sev }
     }
     const weak = stats(0.4)
     const hard = stats(1.6)
     expect(weak.any).toBeLessThan(hard.any)
-    expect(weak.flip).toBe(0)
     expect(weak.sev[3]).toBe(0)
     expect(weak.sev[1]).toBeGreaterThan(weak.sev[2] * 2)
-    expect(hard.flip).toBeGreaterThan(hard.any * 0.25)
     expect(hard.sev[3]).toBeGreaterThan(hard.any * 0.1)
     expect(hard.sev[1] + hard.sev[2]).toBeGreaterThan(hard.sev[3])
     // 決定性
@@ -555,101 +517,6 @@ const run = (w: World, s: number, each?: () => void): void => {
 }
 
 describe('故障：在世界裡', () => {
-  it('翻覆：船頭或船尾翹起來（畫面上的俯仰，不轉體），危急的整個翻過去；碰撞照平的；翹過垂直 ↑ 才變往下', () => {
-    for (const sev of [1, 2, 3]) {
-      const w = sea({})
-      const pitch0 = w.hitPose().pitch
-      w.debugFault('flip', sev)
-      const p = w.pose()
-      // 只有俯仰：船頭還是朝原來那邊、沒有轉向鏡頭
-      expect(p.k).toBe(1)
-      expect(p.kz).toBe(0)
-      expect(Math.abs(w.tilt)).toBeCloseTo(FLIP_ANG[sev], 6)
-      expect(Math.sign(w.tilt)).toBe(w.faults.flipDir)
-      expect(p.pitch - pitch0).toBeCloseTo(w.tilt, 1)
-      // 翹起來的時候打光轉回世界的方向；整個翻過去的時候剛好 ±π（查翻過去的表）
-      expect(p.flip).toBeCloseTo(w.tilt, 6)
-      if (sev === 3) expect(flippedFull(p)).toBe(true)
-      // 碰撞一律照平的
-      const hp = w.hitPose()
-      expect(hp.flip).toBe(0)
-      expect(hp.pitch).toBeCloseTo(pitch0, 1)
-      expect(w.thrustK).toBeLessThan(0.5)
-      run(w, 1, () => {
-        w.input.x = 1e-4
-        w.input.y = 1
-      })
-      // 翹過垂直（嚴重 95°、危急 180°）↑ 變往下；輕微的還是往上（比較弱）
-      if (sev === 1) expect(w.sub.vy).toBeGreaterThan(0.5)
-      else expect(w.sub.vy).toBeLessThan(-0.5)
-    }
-  })
-
-  it('翻覆照真的潛艇的鐘擺：壓艙水衝過去以後船身幾秒才翹到；修好以後停著只靠鐘擺慢慢晃回來，開著船水平舵扳得快很多', () => {
-    // 壓艙水衝到一頭（FLIP_T 秒）以後船身照鐘擺轉過去：不是一下子就到，幾秒內翹到七成以上
-    const w = sea({})
-    w.faults.start(FAULT.FLIP, 1, w.t, 1)
-    let at = NaN
-    run(w, 12, () => {
-      w.input.x = w.input.y = 1e-4
-      if (Number.isNaN(at) && w.tilt > 0.7 * FLIP_ANG[1]) at = w.t
-    })
-    expect(at).toBeGreaterThan(2)
-    expect(at).toBeLessThan(10)
-    // 修好：停著的話鐘擺很軟（自己擺一次 35 秒），晃過平的到另一邊；開著船的話水平舵扳平，不會晃過頭
-    // （斜 35° 以上舵失速，前幾秒一樣靠鐘擺擺回來）
-    const back = (go: number): { end: number; low: number } => {
-      const v = sea({})
-      v.faults.start(FAULT.FLIP, 1, v.t, 1)
-      run(v, 12, () => (v.input.x = v.input.y = 1e-4))
-      expect(v.tilt).toBeGreaterThan(0.7 * FLIP_ANG[1])
-      v.faults.clear()
-      let low = 0
-      run(v, 20, () => {
-        v.input.x = go || 1e-4
-        v.input.y = 1e-4
-        low = Math.min(low, v.tilt)
-      })
-      return { end: Math.abs(v.tilt), low }
-    }
-    const still = back(0)
-    expect(still.low).toBeLessThan(-0.3)
-    expect(still.end).toBeGreaterThan(0.3)
-    const go = back(1)
-    expect(go.low).toBeGreaterThan(-0.1)
-    expect(go.end).toBeLessThan(0.02)
-  })
-
-  it('翻覆：狹窄的通道裡翹不起來（畫出來的船身不插進岩壁），也不會因為整個翻過去剛好放得下就一下子跳過去', () => {
-    const w = sea({})
-    // 上下各只留一點空間的水平通道（船身 v：龍骨 -4.6 到天線頂 12.4）
-    w.terrain.sdf = (_x: number, y: number) => Math.min(y + 6.5, 14.5 - y)
-    w.debugFault('flip', 3)
-    w.faults.flipE = 0
-    const o = { x: 0, y: 0 }
-    let most = 0
-    run(w, 2, () => {
-      most = Math.max(most, Math.abs(w.tilt))
-      const p = w.pose()
-      for (const [u, v, r] of HITBOX) {
-        toWorld(p, u, v, o)
-        expect(w.terrain.sdf(o.x, o.y) - r).toBeGreaterThan(-0.35)
-      }
-    })
-    expect(w.faults.flipE).toBe(1)
-    expect(most).toBeGreaterThan(0.02)
-    expect(most).toBeLessThan(0.5)
-    // 修好以後壓艙水流回來，船身照鐘擺擺回平的：真的潛艇的鐘擺很軟，停著要十幾秒，開著船的話水平舵幾秒就扳平
-    w.faults.clear()
-    let back = 0
-    run(w, 6, () => {
-      w.input.x = 1
-      back = Math.max(back, Math.abs(w.tilt))
-    })
-    expect(back).toBeLessThan(0.5)
-    expect(Math.abs(w.tilt)).toBeLessThan(0.01)
-  })
-
   it('很冷的水（冷泉的鹵水）裡待太久整艘冰封：推不動、往上浮；抓時機修好以後冰剩一點，離開冷水慢慢化', () => {
     const w = sea({ cold: 1 })
     let t = 0

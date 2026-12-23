@@ -6,7 +6,10 @@ import { FAULT, SEQ_KEYS, type FaultKey } from '../fault'
 import type { World } from '../world'
 import { CaveShape } from './cave'
 import { hazardAt, newHaz, shakeAt, surgeNow, zoneW, type SurgeNow } from './env'
-import { BODY_MID, GOAL_R, LEVEL_1, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
+import { Coach } from './coach'
+import { Salvage } from './loot'
+import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
+import { type Result, resultOf } from './score'
 
 /** 過載斷電開機以後聲納重新啟動的倒數（「聲納重新啟動 12」）：每一秒的字串第一次用到才做，之後重複用 */
 const SONAR_WAIT: string[] = []
@@ -19,13 +22,23 @@ export class Level {
   /** 路線全長、每個點以前走了多遠 */
   readonly length: number
   private readonly cum: Float64Array
-  /** 什麼時候到的（世界時間；還沒到是 NaN） */
+  /** 什麼時候到的（世界時間；還沒到是 NaN）、過關那一刻的成績 */
   doneAt = NaN
+  result: Result | null = null
+  /** 打撈箱、撿到的鋼板 */
+  readonly salvage: Salvage
+  /** 新手關的教學（其他的關卡是 null） */
+  readonly coach: Coach | null
 
   readonly plan: LevelPlan
+  /** 這是哪一種關卡 */
+  readonly def: LevelDef
 
   constructor(plan: LevelPlan) {
     this.plan = plan
+    this.def = LEVELS.find((d) => d.name === plan.name) ?? LEVEL_1
+    this.salvage = new Salvage(plan)
+    this.coach = this.def.id === 'train' ? new Coach() : null
     this.shape = new CaveShape(plan)
     this.length = routeLength(plan)
     this.cum = new Float64Array(plan.route.length)
@@ -110,9 +123,15 @@ export class Level {
     return Math.hypot(x - g.x, y + BODY_MID - (g.y + BODY_MID))
   }
 
-  /** 每一步：到了沒 */
-  update(w: World): void {
-    if (!this.done && this.goalDist(w.sub.x, w.sub.y) < GOAL_R) this.doneAt = w.t
+  /** 每一步：打撈、教學、到了沒 */
+  update(w: World, dt: number): void {
+    if (this.done) return
+    this.salvage.step(w, dt)
+    this.coach?.step(w)
+    if (this.goalDist(w.sub.x, w.sub.y) < GOAL_R) {
+      this.doneAt = w.t
+      this.result = resultOf(w)
+    }
   }
 
   private readonly sn: SurgeNow = { x: 0, w: 20, a: 0, dir: 1 }
@@ -134,7 +153,6 @@ export class Level {
     // 故障：有按鍵提示（手勢）的時候這一行藏起來，船上的圖標已經標出來了
     if (F.has(FAULT.BREACH)) return '船殼破洞'
     if (F.has(FAULT.FREEZE)) return '冰封'
-    if (F.has(FAULT.FLIP)) return '翻覆'
     if (F.has(FAULT.JAM)) return '舵卡死'
     if (F.has(FAULT.PROP)) return '螺旋槳損壞'
     if (F.has(FAULT.TANGLE)) return '螺旋槳纏住'
@@ -178,7 +196,7 @@ export class Level {
  * 螺旋槳結冰超過 45%、旁邊沒有危險的時候，全速前進接全速倒車把冰震掉（4 秒一次）。
  * 船頭朝路線往的那一邊（input.face；往回退、等的時候不轉）。
  * 故障跟玩家一樣用按鍵修（World.press）：抓時機的（破洞、冰封、系統當機）游標到了就按空白鍵，邊修邊開；
- * 要用方向鍵的（翻覆 ← → 交替、纏住 ↑ ↓ 連按、舵卡死照順序）每 0.14 秒按一下（人大概一秒按七下），
+ * 要用方向鍵的（纏住 ↑ ↓ 連按、舵卡死照順序）每 0.14 秒按一下（人大概一秒按七下），
  * 修的時候方向鍵被拿去按了，船不太能開（放開就煞車），修好才繼續開
  */
 export class RouteBot {
@@ -279,13 +297,12 @@ export class RouteBot {
     }
     // 一次修一種（跟玩家一樣照 Faults.focus：別的按了不算）
     const fk = F.focus
-    const flip = fk === FAULT.FLIP && F.flipE > 0.8
-    if (!flip && fk !== FAULT.TANGLE && fk !== FAULT.JAM) return false
+    if (fk !== FAULT.TANGLE && fk !== FAULT.JAM) return false
     this.repairing += dt
     if (t - this.pressAt >= 0.14) {
       this.pressAt = t
       this.alt ^= 1
-      const key: FaultKey = fk === FAULT.JAM ? SEQ_KEYS[F.seq[F.seqK]] : flip ? (this.alt ? 'left' : 'right') : this.alt ? 'up' : 'down'
+      const key: FaultKey = fk === FAULT.JAM ? SEQ_KEYS[F.seq[F.seqK]] : this.alt ? 'up' : 'down'
       w.press(key)
       this.key = key
     }
@@ -397,8 +414,6 @@ export class RouteBot {
     const vyDes = Math.max(-9, Math.min(9, 0.6 * ey + 0.5 * Math.sign(ey) * Math.min(1, Math.abs(ey))))
     w.input.x = Math.max(-1, Math.min(1, (vxDes - vx) * 0.9 + vxDes * 0.145)) || 1e-4
     w.input.y = Math.max(-1, Math.min(1, (vyDes - vy) * 1.2 + vyDes * 0.14)) || 1e-4
-    // 翻覆翹過垂直的時候壓艙水反了（World 把 ↑ 變成往下）：照反的按，才會往想要的方向
-    if (w.faults.has(FAULT.FLIP) && Math.abs(w.tilt) > Math.PI / 2) w.input.y = -w.input.y
     if (!back && !retreat) w.input.face = L.faceAt(this.s, w.sub.face)
     // 震冰：0.35 秒全速前進、0.45 秒全速倒車
     if (w.icing > 0.45 && !rush && !this.waiting && t > this.shakeAt + 4) {

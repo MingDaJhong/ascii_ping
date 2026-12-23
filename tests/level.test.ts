@@ -8,7 +8,7 @@
  * 危險：噴發的時間、長短、強弱、種類不規則（但一定有安靜的空檔），而且真的會影響開船：推、甩、熄火、結冰、被水沖走、看不到
  */
 import { describe, expect, it } from 'vitest'
-import { FAULT, impactFault, NFAULT } from '../src/core/fault'
+import { NFAULT } from '../src/core/fault'
 import { hullSpin, U_G } from '../src/core/hydro'
 import { OBJ } from '../src/core/field'
 import { MAT } from '../src/core/grid'
@@ -42,7 +42,7 @@ function clearance(w: World, x: number, y: number, pitch: number, k = 1): number
 }
 
 const now = (w: World): number => {
-  // 碰撞用的姿勢（翻覆翻到一半的時候，畫面上的船又高又長，但碰撞照翻好的那一邊算）
+  // 碰撞用的姿勢（畫面上的船被推斜的時候，碰撞一樣照平的）
   const p = w.hitPose()
   return clearance(w, p.x, p.y, p.pitch, p.k)
 }
@@ -490,7 +490,8 @@ describe('關卡：開得過去', () => {
     }
   })
 
-  for (const seed of [1, 2, 3]) {
+  // 種子 5：窄的豎井裡被海流甩來甩去，岩壁以前會把船越扳越斜、最後整艘倒過來
+  for (const seed of [1, 2, 3, 5]) {
     it(`種子 ${seed}：照路線開（跟玩家一樣用方向鍵）從起點開到終點，危險照常，會停下來等、會震冰，不會卡住、不會撞進岩石`, () => {
       const w = level(seed)
       const L = w.level!
@@ -501,9 +502,11 @@ describe('關卡：開得過去', () => {
       let lastT = 0
       let stuck = 0
       let ice = 0
+      let steep = 0
       while (!L.done && w.t < 2000 && stuck < 40) {
         bot.drive(w, dt)
         w.step(dt)
+        steep = Math.max(steep, Math.abs(w.tilt))
         worst = Math.min(worst, now(w))
         ice = Math.max(ice, w.icing)
         if (bot.s > lastS + 2 || bot.waiting) {
@@ -517,6 +520,8 @@ describe('關卡：開得過去', () => {
       expect(stuck).toBeLessThan(30)
       // 被熱泉頂在天花板上的時候會陷進去一點點
       expect(worst).toBeGreaterThan(-0.3)
+      // 被火山噴斜會自己扶正，不會倒過來
+      expect(steep).toBeLessThan(1)
       // 危險真的有影響：要停下來等、螺旋槳會結冰
       expect(bot.waited).toBeGreaterThan(10)
       expect(ice).toBeGreaterThan(0.3)
@@ -527,7 +532,7 @@ describe('關卡：開得過去', () => {
     }, 90_000)
   }
 
-  it('三關開下來各種故障都遇過（翻覆、纏住、冰封、舵卡死、當機，至少四種）', () => {
+  it('這幾關開下來各種故障都遇過（纏住、冰封、舵卡死、當機…，至少四種）', () => {
     expect(seenFaults.filter((n) => n > 0).length).toBeGreaterThanOrEqual(4)
   })
 })
@@ -1700,7 +1705,7 @@ describe('關卡：危險怎麼影響開船', () => {
     let up = 0
     const most = (dx: number): number => {
       w.teleport(c.x - dx, c.y + 10)
-      // 只看推斜（撞擊引起的翻覆在下面測；teleport 會清掉，所以放在後面）
+      // 只看推斜（撞擊不要造成故障；teleport 會清掉，所以放在後面）
       w.faults.rearm.fill(Infinity)
       w.t = t0 - 0.5
       let m = 0
@@ -1720,38 +1725,6 @@ describe('關卡：危險怎麼影響開船', () => {
     expect(r6).toBeGreaterThan(0.35)
     expect(most(-6)).toBeLessThan(-0.35)
     expect(most(10)).toBeGreaterThan(r6)
-  }, 60_000)
-
-  it('火山撞擊擲到翻覆：打在正中間不翻（船身持平往上衝），打在一頭等船身被打得翹起來才翻，往翹起來的那邊翻', () => {
-    const c = volcWorld({ s: 5 }).c
-    // 噴得正兇的時候才放進去：第一下撞擊就是全力（擲得到翻覆）
-    const t0 = strong(c) + 0.3
-    const flip = (dx: number): { w: World; most: number } => {
-      // 換關卡的種子，讓第一下撞擊（照它擲）是翻覆
-      const p = volcWorld({ s: 5 }).w.level!.plan
-      const at = (t: number): number => hazardAt(p, c.x - dx, c.y + 10, 0, 0, t, newHaz()).hit
-      let seed = 1
-      while (impactFault(1, seed, at(t0)) % 10 !== FAULT.FLIP || impactFault(1, seed, at(t0 + 1 / 30)) % 10 !== FAULT.FLIP) seed++
-      const { w } = volcWorld({ s: 5 }, seed)
-      w.teleport(c.x - dx, c.y + 10)
-      w.t = t0
-      let most = 0
-      run(w, 4, () => {
-        w.input.x = w.input.y = 1e-4
-        if (!w.faults.has(FAULT.FLIP) && Math.abs(w.tilt) > Math.abs(most)) most = w.tilt
-      })
-      return { w, most }
-    }
-    const mid = flip(0)
-    expect(mid.w.faults.has(FAULT.FLIP)).toBe(false)
-    expect(Math.abs(mid.most)).toBeLessThan(0.2)
-    for (const dx of [8, -8]) {
-      const { w, most } = flip(dx)
-      expect(w.faults.has(FAULT.FLIP), `${dx}`).toBe(true)
-      expect(w.faults.flipDir, `${dx}`).toBe(Math.sign(dx))
-      // 翻之前就已經被噴得翹過 30°（FLIP_TRIG）
-      expect(Math.abs(most), `${dx}`).toBeGreaterThan(0.5)
-    }
   }, 60_000)
 
   it('火山彈照真的動量：幾噸重的石頭推不太動一千噸的潛水艇；打在船頭讓船身轉，打在重心不轉', () => {

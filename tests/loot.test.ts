@@ -1,0 +1,193 @@
+/**
+ * 打撈箱（core/level/loot.ts）、過關的評分（score.ts）、新手關的教學（coach.ts）、最佳紀錄（platform/records.ts）：
+ * 箱子撿得起來（停得夠慢、夠久、有電）、聲納掃到就標出來、鋼板擋掉一次破洞；三顆星各看一件事；
+ * 新手關從頭開到終點，該教的都教到、三次演習都修好而且不算進成績；紀錄只留最好的。
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { FAULT } from '../src/core/fault'
+import { TIP } from '../src/core/level/coach'
+import { RouteBot } from '../src/core/level/level'
+import { LOOT, LOOT_T, LOOT_V, PLATE_LEFT, Salvage } from '../src/core/level/loot'
+import { LEVEL_1, planLevel, TRAIN_SEED, TRAINING, type LevelPlan } from '../src/core/level/plan'
+import { type Result, resultOf, starCount } from '../src/core/level/score'
+import { World } from '../src/core/world'
+
+/** 地板在 y = -10 的一片海，只有指定的箱子（房間的中心），沒有別的危險 */
+function sea(caches: { x: number; y: number }[]): World {
+  const plan: LevelPlan = { ...planLevel(1), vents: [], volcanoes: [], floes: [], veils: [], zones: [], snags: [], charges: [], cliffs: [], caches }
+  const w = new World(1, 0, plan)
+  w.terrain.sdf = (_x, y) => y + 10
+  w.autoPing = false
+  w.teleport(0, 0, 1)
+  return w
+}
+
+const run = (w: World, s: number, each?: () => void): void => {
+  const end = w.t + s
+  while (w.t < end - 1e-9) {
+    // 很小的一點：不要讓自動駕駛接手
+    w.input.x = w.input.y = 1e-4
+    each?.()
+    w.step(1 / 30)
+  }
+}
+
+describe('打撈箱', () => {
+  it('死路的盡頭一間一箱，同一個種子每次一樣，有箱子的關卡至少一片鋼板', () => {
+    let boxes = 0
+    for (let seed = 1; seed <= 12; seed++) {
+      const p = planLevel(seed, LEVEL_1)
+      const a = new Salvage(p)
+      const b = new Salvage(planLevel(seed, LEVEL_1))
+      expect(a.items.length).toBe(p.caches.length)
+      expect(b.items.map((l) => l.kind)).toEqual(a.items.map((l) => l.kind))
+      if (a.items.length > 0) expect(a.items.some((l) => l.kind === LOOT.PLATE), `種子 ${seed}`).toBe(true)
+      boxes += a.items.length
+    }
+    expect(boxes).toBeGreaterThan(12)
+    expect(new Salvage(planLevel(TRAIN_SEED, TRAINING)).items.length).toBeGreaterThan(0)
+  })
+
+  it('停在上面 LOOT_T 秒撿得起來；開太快、斷電的時候撿不起來；箱子沉在地板上', () => {
+    const w = sea([{ x: 0, y: 0 }])
+    const S = w.level!.salvage
+    run(w, LOOT_T * 0.5)
+    expect(S.near).toBe(0)
+    expect(S.prog).toBeGreaterThan(0.3)
+    expect(S.taken).toBe(0)
+    expect(S.items[0].by).toBeGreaterThan(-10)
+    expect(S.items[0].by).toBeLessThan(-8)
+    // 經過得太快：撿到一半的退回去
+    const p0 = S.prog
+    run(w, 0.3, () => {
+      w.sub.x = 0
+      w.sub.vx = LOOT_V * 3
+    })
+    expect(S.fast).toBe(true)
+    expect(S.prog).toBeLessThan(p0)
+    // 斷電：打撈臂不能動
+    w.teleport(0, 0, 1)
+    w.debugFault('shock')
+    run(w, LOOT_T * 2)
+    expect(S.taken).toBe(0)
+
+    const v = sea([{ x: 0, y: 0 }])
+    run(v, LOOT_T + 0.3)
+    expect(v.level!.salvage.taken).toBe(1)
+    expect(v.level!.salvage.items[0].taken).toBe(true)
+    expect(v.level!.salvage.plates).toBe(1)
+  })
+
+  it('遠的箱子還沒標在海圖上，聲納掃到就標，留下回波', () => {
+    const w = sea([{ x: 60, y: 0 }])
+    const S = w.level!.salvage
+    run(w, 1)
+    expect(S.found).toBe(0)
+    w.ping()
+    run(w, 3)
+    expect(S.found).toBe(1)
+    expect(S.items[0].taken).toBe(false)
+  })
+
+  it('船殼撐不住的那一下用掉一片鋼板：不破洞，損傷退到 PLATE_LEFT；沒有鋼板就破洞', () => {
+    const w = sea([])
+    const hit = (d: number): void => (w as unknown as { damage(d: number, v: number): void }).damage(d, 10)
+    w.level!.salvage.plates = 1
+    w.dent = 0.95
+    hit(0.2)
+    expect(w.dent).toBe(PLATE_LEFT)
+    expect(w.level!.salvage.plates).toBe(0)
+    run(w, 0.5)
+    expect(w.faults.has(FAULT.BREACH)).toBe(false)
+    w.dent = 0.95
+    hit(0.2)
+    run(w, 0.5)
+    expect(w.faults.has(FAULT.BREACH)).toBe(true)
+  })
+})
+
+describe('評分', () => {
+  it('三顆星各看一件事：準時、沒破洞、撿到一半以上', () => {
+    const w = sea([{ x: 500, y: 0 }, { x: 540, y: 0 }, { x: 580, y: 0 }])
+    const L = w.level!
+    const par = L.length / L.def.pace
+    w.t = par
+    L.salvage.taken = 2
+    expect(resultOf(w).stars).toEqual([true, true, true])
+    w.t = par + 1
+    expect(resultOf(w).stars).toEqual([false, true, true])
+    L.salvage.taken = 1
+    expect(resultOf(w).stars).toEqual([false, true, false])
+    w.faults.seen[FAULT.BREACH] = 1
+    expect(starCount(resultOf(w))).toBe(0)
+  })
+})
+
+describe('新手關', () => {
+  it('從頭開到終點：開船、聲納先教，路上演習三次（輕微、都修好、不算進成績），快到了講終點', () => {
+    const w = new World(TRAIN_SEED, 0, planLevel(TRAIN_SEED, TRAINING))
+    const L = w.level!
+    const C = L.coach!
+    expect(L.def.id).toBe('train')
+    const bot = new RouteBot(L)
+    const said: number[] = []
+    let last: number = TIP.NONE
+    while (!L.done && w.t < 900) {
+      bot.drive(w, 1 / 30)
+      // 照著教的按一次聲納
+      if (C.tip === TIP.PING) w.pingNow()
+      w.step(1 / 30)
+      if (C.tip !== last && C.tip !== TIP.NONE) said.push(C.tip)
+      last = C.tip
+      for (let k = 0; k < w.faults.sev.length; k++) expect(w.faults.sev[k]).toBeLessThanOrEqual(2)
+    }
+    expect(L.done).toBe(true)
+    expect(said.slice(0, 3)).toEqual([TIP.MOVE, TIP.PING, TIP.BEACON])
+    expect(said.filter((t) => t === TIP.DRILL).length).toBe(3)
+    expect(said).toContain(TIP.DRILLED)
+    expect(said).toContain(TIP.VENT)
+    expect(said).toContain(TIP.GOAL)
+    expect(w.faults.active).toBe(0)
+    expect(C.drills).toBe(3)
+    const r = L.result!
+    expect(r.id).toBe('train')
+    expect(r.faults).toBe(w.faults.total - 3)
+  }, 60_000)
+
+  it('正式關卡沒有教學', () => {
+    expect(new World(1, 0, planLevel(1)).level!.coach).toBe(null)
+  })
+})
+
+describe('最佳紀錄', () => {
+  const store = new Map<string, string>()
+  const result = (time: number, stars: [boolean, boolean, boolean]): Result => ({
+    id: 'main', seed: 1, time, par: 700, faults: 0, breaches: 0, loot: 0, lootAll: 4, lootNeed: 2, stars,
+  })
+
+  beforeEach(() => {
+    store.clear()
+    vi.resetModules()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) })
+  })
+
+  it('最快、最多星分開記；第一次過關不算破紀錄；重新打開還在', async () => {
+    const R = await import('../src/platform/records')
+    expect(R.bestOf('main')).toBe(null)
+    expect(R.saveResult(result(800, [false, true, true]))).toEqual({ time: false, stars: false })
+    expect(R.saveResult(result(600, [true, false, false]))).toEqual({ time: true, stars: false })
+    expect(R.saveResult(result(900, [true, true, true]))).toEqual({ time: false, stars: true })
+    vi.resetModules()
+    const again = await import('../src/platform/records')
+    expect(again.bestOf('main')).toEqual({ time: 600, stars: 3, runs: 3 })
+    expect(again.bestOf('train')).toBe(null)
+  })
+
+  it('存的東西壞了、不能存：當成沒有紀錄，不會出錯', async () => {
+    store.set('ascii-ping.records', '{壞掉')
+    const R = await import('../src/platform/records')
+    expect(R.bestOf('main')).toBe(null)
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('滿了') } })
+    expect(() => R.saveResult(result(800, [false, false, false]))).not.toThrow()
+  })
+})

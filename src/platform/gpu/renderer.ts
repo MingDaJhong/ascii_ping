@@ -26,7 +26,7 @@ import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, LUME_K
 import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NFLOE, NLUME, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
-import { flippedFull, SubSprite, ZAP_HZ } from '../../core/sub'
+import { SubSprite, ZAP_HZ } from '../../core/sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, Y0, type Chunk } from '../../core/terrain'
 import { vnoise2 } from '../../core/noise'
 import type { World } from '../../core/world'
@@ -579,15 +579,15 @@ export class GpuRenderer {
     if (tab.version === this.tabVer) return
     this.tabVer = tab.version
     // 朝右、朝左、翻過去朝右、翻過去朝左四張表疊在一起（各 nv 列）
-    const n = 4 * tab.nu * tab.nv
+    const n = 2 * tab.nu * tab.nv
     if (this.tabBuf.length < n * 2) this.tabBuf = new Float32Array(n * 2)
     const buf = this.tabBuf
     for (let k = 0; k < n; k++) {
       buf[2 * k] = tab.val[k]
       buf[2 * k + 1] = tab.mat[k]
     }
-    this.makeTex('tab', tab.nu, 4 * tab.nv, this.gl.RG32F, this.gl.RG, this.gl.FLOAT)
-    this.upload('tab', 0, 0, tab.nu, 4 * tab.nv, buf.subarray(0, n * 2))
+    this.makeTex('tab', tab.nu, 2 * tab.nv, this.gl.RG32F, this.gl.RG, this.gl.FLOAT)
+    this.upload('tab', 0, 0, tab.nu, 2 * tab.nv, buf.subarray(0, n * 2))
   }
 
   // ── 一格 ────────────────────────────────────────────────────────
@@ -608,7 +608,7 @@ export class GpuRenderer {
     this.sprite.prepare(w.pose(), mps)
     const tab = this.sprite.table()
     const mt = this.maxTex
-    if (SW > mt || SH > mt || tab.nu > mt || 4 * tab.nv > mt) return false
+    if (SW > mt || SH > mt || tab.nu > mt || 2 * tab.nv > mt) return false
     const viewW = SW * mps
     const viewH = SH * mps
     const t = w.t
@@ -726,7 +726,7 @@ export class GpuRenderer {
     pf.f2('u_sub', pose.x - x0, pose.y)
     pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
     pf.f2('u_subK', pose.k, pose.kz)
-    pf.f2('u_flipCS', Math.cos(pose.flip), Math.sin(pose.flip)).i('u_flipped', pose.flip !== 0 ? 1 : 0).i('u_flipFull', flippedFull(pose) ? 1 : 0)
+    pf.f2('u_flipCS', Math.cos(pose.flip), Math.sin(pose.flip)).i('u_flipped', pose.flip !== 0 ? 1 : 0)
     pf.f('u_subIce', pose.ice).f('u_subSnag', pose.snag).f4('u_subHole', pose.hole, pose.holeU, pose.holeV, pose.holeFix ?? 0).f('u_subZap', pose.zap ?? 0).i('u_zapK', Math.floor(pose.t * ZAP_HZ))
     pf.v4('u_subCrack', pose.crack ?? NO_CRACK).f('u_subWear', pose.wear ?? 0)
     this.bind(pf, 'u_tab', 'tab')

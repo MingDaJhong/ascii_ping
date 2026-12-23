@@ -2,10 +2,10 @@
  * 觸控的搶修提示：浮在潛水艇正上方（跟鍵盤的按鍵提示 keys.ts 同一個位置、同一組顏色），用字畫的小卡片「演」要做的手勢，
  * 眼睛不用離開船，也不用讀字：
  *
- *   ╭───────╮  翻覆：搖桿頭在 ◀ ▶ 中間來回（左手的搖桿左右快甩；搖桿旁邊的 ◀ ▶ 亮的是下一下要甩的那邊）
- *   │◀──●──▶│
+ *   ╭───────╮  纏住：●≈≈ 在一條上面快速來回（來回刷）
+ *   │··●≈≈··│
  *   ╰───────╯
- *   纏住：●≈≈ 在一條上面快速來回（來回刷）   冰封：( ● ) 一圈一圈地點（連點）
+ *     冰封：( ● ) 一圈一圈地點（連點）
  *   當機：● 按著，裡面的格子充滿（按住）      破洞：一個點繞著洞 o 轉（畫圈），洞的四周一圈 · 照畫了多少變成 *（焊道）
  *   螺旋槳：細長的轉速表 ··········▒▒▒····，按著的時候 █ 從左邊長出來，長到綠色那一段（▒）整張卡片反白（現在放開！）
  *   舵卡死：照順序排的箭頭 ▶ ▲ …（滑的方向）：按過的變綠，現在要滑的那一個往那個方向一直滑出去
@@ -22,7 +22,6 @@
  * 下面一條進度條（冰封、破洞連正在裂、正在焊的那一塊也算進去，停下來會看到退回去；過載斷電、舵卡死看卡片就好）。
  * 一次只演一種：觸控板一次修一種（touch-repair.ts 的 PAD_ORDER），就只演觸控板正在修的那一種，修好了才換下一種；
  * 排在後面的也畫出來的話，手機橫拿很矮，整組會蓋到船身上，又亂又讀不出來（還有哪裡壞了看船上的 /!\，marks.ts）。
- * 翻覆用搖桿修，可以跟觸控板同時修，但搖桿旁邊的 ◀ ▶ 會亮（touch-ui.ts）：觸控板沒有要修的才演翻覆。
  * 修對一下整組變綠、滑錯變紅晃一下（跟鍵帽一樣）。
  * 卡片的每一格動畫都是先排好的字串，每一格只在換格的時候碰 DOM
  */
@@ -52,13 +51,6 @@ const CRACK_K = 0.15
 const IN_W = 7
 const card = (inner: string): string => `╭${'─'.repeat(IN_W)}╮\n│${inner}│\n╰${'─'.repeat(IN_W)}╯`
 
-/** 翻覆：搖桿頭在 ◀ ▶ 中間來回 */
-const SHAKE: string[] = []
-for (const p of [0, 1, 2, 3, 4, 3, 2, 1]) {
-  let s = ''
-  for (let i = 0; i < 5; i++) s += i === p ? '●' : '─'
-  SHAKE.push(card(`◀${s}▶`))
-}
 /** 纏住：手指快速來回，後面拖著兩格 ≈ */
 const SCRUB: string[] = []
 for (const [p, d] of [[0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [5, 1], [6, -1], [5, -1], [4, -1], [3, -1], [2, -1], [1, -1]]) {
@@ -202,7 +194,6 @@ export const HOW_TOUCH: Record<number, string> = {
   [FAULT.PROP]: '螺旋槳損壞：按住潛水艇試轉，轉速到綠色時放開',
   [FAULT.FREEZE]: '冰封：連點潛水艇，把冰殼敲裂',
   [FAULT.POWER]: '當機：按住潛水艇，重新開機',
-  [FAULT.FLIP]: '翻覆：左手的搖桿左右快甩，把船搖平',
   [FAULT.TANGLE]: '纏住：在潛水艇上快速來回滑動，扯掉網子',
   [FAULT.JAM]: '舵卡死：照箭頭的方向一個一個快速滑',
 }
@@ -256,7 +247,7 @@ export class GesturePrompt {
   private ry = NaN
   /**
    * 整組多高（像素）：放不下的時候往下移，不要超出畫面的上緣。
-   * 演哪一種、能不能做了（update 的 shape：翻覆還沒翹到底的卡片小）或畫面的大小（卡片照 vmin 縮放）變了才重量
+   * 演哪一種（update 的 shape）或畫面的大小（卡片照 vmin 縮放）變了才重量
    */
   private hPx = 0
   private shown = -1
@@ -289,14 +280,14 @@ export class GesturePrompt {
   }
 
   /**
-   * 每一格：演哪一種故障（一次一種：觸控板正在修的那一種，沒有的話翻覆）、現在演哪一格動畫、進度；
+   * 每一格：演哪一種故障（一次一種：觸控板正在修的那一種）、現在演哪一格動畫、進度；
    * 整組放在潛水艇的正上方，破洞的話洞的四周畫焊道。回傳有沒有顯示
    */
   update(w: World, box: Box, R: TouchRepair): boolean {
     const F = w.faults
     const lv = w.level
     const on = !!lv && !lv.done && box.w > 0
-    const k = !on ? -1 : R.pad >= 0 ? R.pad : F.sev[FAULT.FLIP] > 0 ? FAULT.FLIP : -1
+    const k = !on ? -1 : R.pad
     this.el.classList.toggle('empty', k < 0)
     this.weldRing(w, box, R, on && R.pad === FAULT.BREACH)
     if (k < 0) {
@@ -305,8 +296,6 @@ export class GesturePrompt {
     }
     const t = w.t
     const row = this.row
-    // 翻覆用搖桿，翹到底了才甩得動（還沒的話卡片暗著、小小的）；觸控板正在修的那一種一定能做
-    const live = k !== FAULT.FLIP || F.flipE > 0.8
     // 破洞剛全部焊好：焊好的樣子（滿的進度條）先留一下才換成點火圖形
     const done = k === FAULT.BREACH && F.justWelded(t)
     let used = 0
@@ -321,7 +310,7 @@ export class GesturePrompt {
       const pat = bootPattern(F, prev ? F.bootR - 1 : F.bootR, prev ? BOOT_N : F.bootK, Math.floor(t / 0.3) % 2 === 1)
       this.cell(row.cells[used++], pat, t < F.bootLock ? BOOT_LOCK : BOOT_LIVE)
     } else if (k === F.spinFor && !done) this.cell(row.cells[used++], this.spinCard(w), F.spinIn(t) ? SPIN_HOT : SPIN_LIVE)
-    else this.cell(row.cells[used++], this.icon(w, k, R), live ? 'live' : 'wait')
+    else this.cell(row.cells[used++], this.icon(w, k, R), 'live')
     for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
     const br = Math.min(BOOT_ROUNDS - 1, F.bootR)
     setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[br]
@@ -330,7 +319,7 @@ export class GesturePrompt {
     // 開機圖形、點火圖形、舵卡死不畫進度條：卡片上看得到畫到哪裡、按到哪一個（說明寫第幾組），矮的手機上省一行
     this.progress(row, k === FAULT.JAM || (k === F.bootFor && !done) ? -1 : this.progOf(w, k, R))
     // 破洞換到點火（圖形、轉速表）：卡片的大小變了，要重量
-    const shape = k * 2 + (live ? 1 : 0) + 1 + (k === FAULT.BREACH && F.igniting && !done ? (F.ignBoot ? 100 : 200) : 0)
+    const shape = k + 1 + (k === FAULT.BREACH && F.igniting && !done ? (F.ignBoot ? 100 : 200) : 0)
     const fb = w.t - F.fbT < FB
     this.el.classList.toggle('good', fb && F.fbOk)
     this.el.classList.toggle('bad', fb && !F.fbOk)
@@ -357,7 +346,6 @@ export class GesturePrompt {
     const t = w.t
     const f = (frames: string[], dt: number): string => frames[Math.floor(t / dt) % frames.length]
     switch (k) {
-      case FAULT.FLIP: return f(SHAKE, 0.06)
       case FAULT.TANGLE: return f(SCRUB, 0.05)
       case FAULT.FREEZE: return f(TAP, 0.1)
       case FAULT.BREACH: return w.faults.spotK === 0 ? f(WELD, 0.1) : f(RUB, 0.07)

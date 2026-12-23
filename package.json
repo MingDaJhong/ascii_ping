@@ -12,7 +12,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "frame": "node --import ./scripts/ts-resolve.mjs scripts/frame.ts",
-    "bench": "node --import ./scripts/ts-resolve.mjs scripts/bench.ts"
+    "bench": "node --import ./scripts/ts-resolve.mjs scripts/bench.ts",
+    "manual": "node scripts/manual-media.mjs"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

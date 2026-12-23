@@ -8,7 +8,7 @@
  * - 岩壁的回波：每個 ping 發出去的時候往四周量過「最先碰到岩石有多遠」（Ping.hit），波前掃過那個距離才出現，
  *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）；
  *   礦石（Ping.ore）的回波消散得快很多（ORE_FADE 倍），波前掃過那一下才看得到
- * - 魚群的回波、中間一個小小的潛水艇
+ * - 魚群的回波、中間一個小小的潛水艇、發現的打撈箱（黃色）
  * - 關卡：目的地的信標（粉紅色，一閃一閃）；在 RANGE 外面的話畫在外圈上、指出方向
  *
  * 點字一個字只有一種顏色：所以疊好幾層一樣大的 <pre>（外框、潛水艇、波前、回波、魚），每層一種顏色。
@@ -85,6 +85,7 @@ export class Scope {
   private readonly wave = new Layer('wave')
   private readonly echo = new Layer('echo')
   private readonly fish = new Layer('fish')
+  private readonly loot = new Layer('loot')
   private readonly goal = new Layer('goal')
   private readonly codes: number[] = new Array<number>(COLS * ROWS + ROWS - 1).fill(0x2800)
   /** 外圈的半徑（橫的、直的各幾個點）；0 = 還沒量到（還沒顯示、藏起來了） */
@@ -102,7 +103,7 @@ export class Scope {
     this.el.setAttribute('aria-hidden', 'true')
     for (let j = 0; j < ROWS - 1; j++) this.codes[j * (COLS + 1) + COLS] = 10
     // 先放空白的點字（量大小用；空白的點字跟其他點字一樣寬）
-    for (const l of [this.base, this.sub, this.wave, this.echo, this.fish, this.goal]) {
+    for (const l of [this.base, this.sub, this.wave, this.echo, this.fish, this.loot, this.goal]) {
       this.el.append(l.el)
       l.el.textContent = String.fromCharCode(...this.codes)
     }
@@ -211,6 +212,20 @@ export class Scope {
       if (age < 0 || age > 2.5) continue
       plot(fish, CX + (b.x[i] - at.x) * kx, CY - (b.y[i] - at.y) * ky)
     }
+    // 發現的打撈箱（撿走就不見）：兩個點寬，跟回波的細點分得出來
+    const lo = this.loot.dots
+    lo.fill(0)
+    const items = w.level?.salvage.items
+    if (items) {
+      for (let i = 0; i < items.length; i++) {
+        const l = items[i]
+        const dx = l.x - at.x
+        const dy = l.y - at.y
+        if (!l.found || l.taken || Math.hypot(dx, dy) > RANGE * 0.95) continue
+        plot(lo, CX + dx * kx, CY - dy * ky)
+        plot(lo, CX + dx * kx + 1, CY - dy * ky)
+      }
+    }
     // 關卡的信標：近的畫一個十字，遠的畫在外圈上（指方向）
     const g = this.goal.dots
     g.fill(0)
@@ -240,6 +255,7 @@ export class Scope {
     this.wave.flush(this.codes)
     this.echo.flush(this.codes)
     this.fish.flush(this.codes)
+    this.loot.flush(this.codes)
     this.goal.flush(this.codes)
   }
 

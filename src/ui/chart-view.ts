@@ -1,7 +1,7 @@
 /**
  * 全螢幕的海圖：點右上的小地圖（鍵盤 Tab）打開，打開的時候遊戲暫停。資料在 core/chart.ts。
  *
- * 畫的東西：聲納掃過的岩壁（綠點）、走過的路（藍點）、潛水艇（白，閃）、信標（粉紅，一圈一圈往外，跟遊戲裡的信標一樣）、起點。
+ * 畫的東西：聲納掃過的岩壁（綠點）、走過的路（藍點）、發現的打撈箱（黃，撿走就不見）、潛水艇（白，閃）、信標（粉紅，一圈一圈往外，跟遊戲裡的信標一樣）、起點。
  * 字只留最少：標題、信標還有多遠、怎麼縮放和關掉（圖例拿掉了：綠的是岩壁、白的是船，看就知道）。
  * 最要緊的是「信標在哪裡」：一打開就把看過的地方、潛水艇、信標整個放進畫面；移開了的話信標的標籤貼在邊上、箭頭指著它。
  *
@@ -109,6 +109,7 @@ export class ChartView {
   private readonly walls = new Layer('c-walls')
   private readonly trail = new Layer('c-trail')
   private readonly startL = new Layer('c-start')
+  private readonly lootL = new Layer('c-loot')
   private readonly goalL = new Layer('c-goal')
   private readonly subL = new Layer('c-sub')
   private readonly goalTag = h('span', { class: 'tag c-goal' })
@@ -149,7 +150,7 @@ export class ChartView {
   constructor(chart: Chart, onClose: () => void) {
     this.chart = chart
     this.onClose = onClose
-    this.map.append(this.probe, this.walls.el, this.trail.el, this.startL.el, this.goalL.el, this.subL.el,
+    this.map.append(this.probe, this.walls.el, this.trail.el, this.startL.el, this.lootL.el, this.goalL.el, this.subL.el,
       this.startTag, this.goalTag, this.subTag)
     this.el = h('div', { class: 'chart empty', role: 'dialog', 'aria-label': '海圖' },
       h('div', { class: 'chead' }, this.title, this.closeBtn),
@@ -172,6 +173,8 @@ export class ChartView {
     setText(this.title, info.title)
     setText(this.foot, info.foot)
     setText(this.help, touch ? '兩指縮放　點一下關閉' : '滾輪縮放　Esc 關閉')
+    // 上次開過以後可能撿走了打撈箱（岩壁沒變的話不會重畫）
+    this.dirty = true
     this.measure()
     this.fit(w)
     this.update(w, performance.now() / 1000)
@@ -223,7 +226,7 @@ export class ChartView {
     this.ch = p.height
     this.cols = Math.max(1, Math.floor(W / this.cw))
     this.rows = Math.max(1, Math.floor(H / this.ch))
-    for (const l of [this.walls, this.trail, this.startL, this.goalL, this.subL]) l.resize(this.cols, this.rows)
+    for (const l of [this.walls, this.trail, this.startL, this.lootL, this.goalL, this.subL]) l.resize(this.cols, this.rows)
     this.dirty = true
   }
 
@@ -311,6 +314,19 @@ export class ChartView {
       this.place(this.startTag, X, Y, false)
     }
     st.flush()
+    // 發現的打撈箱：一個實心的小方塊（跟岩壁的細點、起點的圈分得出來）
+    const lo = this.lootL
+    lo.dots.fill(0)
+    const items = w.level?.salvage.items
+    if (items) {
+      for (const l of items) {
+        if (!l.found || l.taken) continue
+        const X = this.px(l.x) / dw
+        const Y = this.py(l.y) / dh
+        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) lo.plot(X + a, Y + b)
+      }
+    }
+    lo.flush()
     this.startTag.classList.toggle('empty', !plan)
   }
 

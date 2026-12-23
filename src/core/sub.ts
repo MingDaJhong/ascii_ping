@@ -62,9 +62,8 @@ export interface SubPose {
   /** 最近一次 ping 過了多久（秒；聲納罩亮一下） */
   pingAge: number
   /**
-   * 打光要轉回來多少（弧度，已經算在 pitch 裡；0 = 不轉）：船身翹起來（翻覆、被噴發柱推斜）的時候打光照世界的方向
-   * （光從上面來），不然翹到垂直的時候從旁邊打光、翻過去的時候從下面打光。不是 0 的時候不查表（表是平的打光），
-   * 剛好 ±π（整個翻過去）的時候查翻過去的表
+   * 打光要轉回來多少（弧度，已經算在 pitch 裡；0 = 不轉）：船身翹起來（被噴發柱推斜）的時候打光照世界的方向
+   * （光從上面來），不然翹到垂直的時候從旁邊打光。不是 0 的時候不查表（表是平的打光）
    */
   flip: number
   /** 船殼的冰（0～1：冰殼蓋住多少船身）、纏在螺旋槳上的東西（0～1：纏得多嚴重） */
@@ -297,13 +296,8 @@ const STILL_R: SubPose = {
   hole: 0, holeU: 0, holeV: 0, zap: 0,
 }
 const STILL_L: SubPose = { ...STILL_R, k: -1 }
-// 翻過去（上下顛倒，危急的翻覆）的表：打光轉回世界的方向，跟正的不一樣，所以另外兩張
-const STILLS: SubPose[] = [STILL_R, STILL_L, { ...STILL_R, flip: Math.PI }, { ...STILL_L, flip: Math.PI }]
+const STILLS: SubPose[] = [STILL_R, STILL_L]
 
-/** 整個翻過去了（SubPose.flip = ±π）：可以查翻過去的表 */
-export function flippedFull(p: SubPose): boolean {
-  return p.flip !== 0 && Math.cos(p.flip) < -1 + 1e-9
-}
 // 表的範圍（局部座標；船尾後面的螺旋槳會轉，不放進表裡）
 export const TU0 = U_STERN + 0.05
 const TU1 = BU1
@@ -324,7 +318,7 @@ export class SubSprite {
   private val = new Float32Array(0)
   private mat = new Uint8Array(0)
   /** 兩張表各算好幾列（朝右、朝左）：一張算一次要二、三十毫秒，所以只先算現在朝的那邊，另一邊轉身的時候分幾格慢慢算 */
-  private readonly rows = [0, 0, 0, 0]
+  private readonly rows = [0, 0]
 
   /** 密度、視窗大小變了（mps 變了）：重新配表，兩邊都還沒算 */
   private alloc(mps: number): void {
@@ -332,14 +326,14 @@ export class SubSprite {
     const res = (this.res = mps / 2)
     const nu = (this.nu = Math.ceil((TU1 - TU0) / res))
     const nv = (this.nv = Math.ceil((TV1 - TV0) / res))
-    if (this.val.length < 4 * nu * nv) {
-      this.val = new Float32Array(4 * nu * nv)
-      this.mat = new Uint8Array(4 * nu * nv)
+    if (this.val.length < 2 * nu * nv) {
+      this.val = new Float32Array(2 * nu * nv)
+      this.mat = new Uint8Array(2 * nu * nv)
     }
     this.rows.fill(0)
   }
 
-  /** 第 side 張表（0 朝右、1 朝左、2 翻過去朝右、3 翻過去朝左）再算最多 n 列；算完的時候 version 加 1（GPU 版重傳） */
+  /** 第 side 張表（0 朝右、1 朝左）再算最多 n 列；算完的時候 version 加 1（GPU 版重傳） */
   private fill(side: number, n: number): void {
     let b = this.rows[side]
     const { nu, nv, res, mps } = this
@@ -366,25 +360,21 @@ export class SubSprite {
   /**
    * 每一格畫潛水艇之前叫一次：現在朝的那一邊的表要算好；轉身的時候（不查表）每格算一點兩邊的表，
    * 大約 12 格算完一張（2.5× 每格 2 毫秒左右），轉完就有得查。船身翹起來的時候（不查表）每格算一點這一邊平的表
-   * （放平以後要查），翹過垂直的話也算翻過去的表（危急的翻覆整個翻過去、可能要好幾秒才修好，那時候查翻過去的表）
+   * （放平以後要查）
    */
   prepare(p: SubPose, mps: number): void {
     if (mps !== this.mps) this.alloc(mps)
-    const full = flippedFull(p)
     const n = Math.ceil(this.nv / 12)
-    if (p.flip !== 0 && !full) {
-      const side = p.k < 0 ? 1 : 0
-      this.fill(side, n)
-      if (Math.cos(p.flip) < 0) this.fill(side + 2, n)
-    } else if (p.kz > 1e-6 || p.kz < -1e-6) {
+    if (p.flip !== 0) this.fill(p.k < 0 ? 1 : 0, n)
+    else if (p.kz > 1e-6 || p.kz < -1e-6) {
       this.fill(0, n)
       this.fill(1, n)
-    } else this.fill((p.k < 0 ? 1 : 0) + (full ? 2 : 0), Infinity)
+    } else this.fill(p.k < 0 ? 1 : 0, Infinity)
   }
 
   /**
    * 表本身（GPU 版上傳成貼圖，查一樣的表；先叫 prepare）：每張 nu × nv 格、每 res 公尺一格，從 (TU0, TV0) 開始，
-   * 四張疊在一起：朝右、朝左、翻過去朝右、翻過去朝左各 nv 列（還沒算好的不會被查到）；mat 是 NOTHING 的不是潛水艇。
+   * 兩張疊在一起：朝右、朝左各 nv 列（還沒算好的不會被查到）；mat 是 NOTHING 的不是潛水艇。
    * version：算好一張就加 1
    */
   table(): Readonly<SubTable> {
@@ -413,10 +403,9 @@ export class SubSprite {
   private shadeBody(X: number, V: number, p: SubPose, mps: number): boolean {
     if (mps !== this.mps) this.alloc(mps)
     // 轉身中、翹起來（打光要轉回來）：整艘現算
-    const full = flippedFull(p)
-    if (p.kz > 1e-6 || p.kz < -1e-6 || (p.flip !== 0 && !full)) return shadeSub(X, V, p, mps)
+    if (p.kz > 1e-6 || p.kz < -1e-6 || p.flip !== 0) return shadeSub(X, V, p, mps)
     const left = p.k < 0
-    const side = (left ? 1 : 0) + (full ? 2 : 0)
+    const side = left ? 1 : 0
     if (this.rows[side] < this.nv) this.fill(side, Infinity)
     const u = left ? -X : X
     if (u < TU0) return shadeSub(X, V, p, mps)
@@ -599,7 +588,7 @@ function hole(u: number, v: number, p: SubPose, mps: number): void {
   }
   const d = Math.sqrt(du * du + dv * dv)
   if (d > R * CRACK_R) return
-  // 方向（單位向量）：洞口、裂縫都照方向的雜訊，轉身、翻覆的時候形狀不會變
+  // 方向（單位向量）：洞口、裂縫都照方向的雜訊，轉身、翹起來的時候形狀不會變
   const id = 1 / (d + 1e-6)
   const ex = du * id
   const ey = dv * id

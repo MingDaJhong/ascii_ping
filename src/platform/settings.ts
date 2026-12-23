@@ -81,13 +81,17 @@ export function toggleCrt(): void {
 load()
 
 // ── 玩家選過的東西 ─────────────────────────────────────────────────
+/** 玩哪一種：新手關、正式關卡、自由探索 */
+export type Mode = 'train' | 'level' | 'free'
+export const MODES: readonly Mode[] = ['train', 'level', 'free']
+
 export interface Prefs {
   /** 畫質（ui/sonar-scene.ts 的 Quality；認不得的就當成沒選過） */
   quality: string
   /** 密度乘幾倍（記倍數，不記第幾個：以後多一種密度也不會跑掉） */
   density: number
   sound: boolean
-  mode: 'level' | 'free'
+  mode: Mode
 }
 
 const PREFS_KEY = 'ascii-ping.prefs'

@@ -64,8 +64,9 @@ export const MAT = {
   ZAP: 43, // 電：礦石上的火花、船殼上亂竄的電弧、過載斷電時畫面上的電波紋（白藍色）
   PLASMA: 44, // 帶電的礦石外面海水裡的電漿（一條條扭動的光絲、貼著岩壁的光暈；比礦脈偏紫）
   LUME: 45, // 發光的路標：岩壁上一叢一叢的發光菌落（冷冷的青藍色；關了燈、眼睛適應黑暗才看得清楚）
+  LOOT: 46, // 打撈箱：箱子的邊框、頂上一閃一閃的燈（黃色）
 } as const
-export const MAT_COUNT = 46
+export const MAT_COUNT = 47
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */

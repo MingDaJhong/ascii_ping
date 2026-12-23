@@ -9,8 +9,7 @@
  *   └───┘ ┗━━━┛      └───────┘
  *
  * 每一種要按鍵修的故障一列（同時最多 MAX_ACTIVE 種）：
- *   翻覆  ◀ ▶，下一下要按的那一顆換成粗框、亮起來、一跳一跳（交替：同一邊連按不算）
- *   纏住  ▲ ▼，一樣亮下一顆（交替最快）
+ *   纏住  ▲ ▼，下一下要按的那一顆換成粗框、亮起來、一跳一跳（交替最快）
  *   舵卡死  照順序的方向鍵：按過的變綠、現在要按的那一顆粗框
  *   冰封、當機  SPACE（觸控是 PING）加一條抓時機的軌道：游標掃進亮的那一段時鍵帽變成雙線框、反白（現在按！）
  *   破洞  一樣，但軌道上有好幾個焊點（▒），每個都要按到：焊上的變成實心的綠色 █（一直記著，不用同一趟）
@@ -105,7 +104,6 @@ export const HOW_KEYS: Record<number, string> = {
   [FAULT.PROP]: '螺旋槳損壞：按住空白鍵試轉，轉速到亮的那一段時放開',
   [FAULT.FREEZE]: '冰封：游標掃進亮的那一段時按空白鍵，震裂冰殼',
   [FAULT.POWER]: '當機：游標掃進亮的那一段時按空白鍵重新開機',
-  [FAULT.FLIP]: '翻覆：← → 交替快按，把船搖平',
   [FAULT.TANGLE]: '纏住：↑ ↓ 交替連按，甩掉纏住的東西',
   [FAULT.JAM]: '舵卡死：照順序按方向鍵（按錯從頭來）',
 }
@@ -167,7 +165,7 @@ const scr = { x: 0, y: 0 }
 
 /**
  * 潛水艇正上方的那一點（畫面區裡的 CSS 像素，寫到 out）：對著指揮塔，在天線頂再高一點。高度照船身的中間算（不照天線頂轉）：
- * 平常的俯仰、搖晃不會讓提示上上下下；翹起來（翻覆、被噴斜）的時候照翹了多少往上移（翹到垂直的時候在翹起來的那一頭上面）。
+ * 平常的俯仰、搖晃不會讓提示上上下下；翹起來（被噴斜）的時候照翹了多少往上移（翹到垂直的時候在翹起來的那一頭上面）。
  * 鍵盤的按鍵提示、觸控的手勢提示（gesture-prompt.ts）都放在這裡
  */
 export function anchorAbove(w: World, box: Box, out: { x: number; y: number }): void {
@@ -264,15 +262,9 @@ export class KeyPrompt {
           }
         } else {
           row.track.classList.add('empty')
-          // 過載斷電、點火的時候方向鍵只拿來輸入開機碼、點火碼：翻覆、纏住、舵卡死的鍵帽暗著等
+          // 過載斷電、點火的時候方向鍵只拿來輸入開機碼、點火碼：纏住、舵卡死的鍵帽暗著等
           const mute = F.bootFor >= 0
-          if (k === FAULT.FLIP) {
-            // 還在翹起來（flipE ≤ 0.8）的時候按了不算：鍵帽先暗著
-            const ready = F.flipE > 0.8 && !mute
-            const want = F.wantLR
-            this.cap(row.caps[used++], LABEL.left, !ready ? 'idle' : want <= 0 ? 'next' : 'idle')
-            this.cap(row.caps[used++], LABEL.right, !ready ? 'idle' : want >= 0 ? 'next' : 'idle')
-          } else if (k === FAULT.TANGLE) {
+          if (k === FAULT.TANGLE) {
             const want = F.wantUD
             this.cap(row.caps[used++], LABEL.up, !mute && want >= 0 ? 'next' : 'idle')
             this.cap(row.caps[used++], LABEL.down, !mute && want <= 0 ? 'next' : 'idle')
@@ -412,7 +404,7 @@ export class KeyPrompt {
 
   /**
    * 放在潛水艇的正上方：對著指揮塔，底在天線頂再高一點。高度照船身的中間算（不照天線頂轉）：
-   * 平常的俯仰、搖晃不會讓提示上上下下；翹起來（翻覆、被噴斜）的時候照翹了多少往上移（翹到垂直的時候在翹起來的那一頭上面）
+   * 平常的俯仰、搖晃不會讓提示上上下下；翹起來（被噴斜）的時候照翹了多少往上移（翹到垂直的時候在翹起來的那一頭上面）
    */
   private place(w: World, box: Box): void {
     anchorAbove(w, box, scr)

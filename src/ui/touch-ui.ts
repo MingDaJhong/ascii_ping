@@ -65,8 +65,6 @@ export class TouchControls {
   private zone = h('div', { class: 'tzone' })
   private ring = h('div', { class: 'ring' })
   private knob = h('div', { class: 'knob' })
-  private arrL = h('b', { class: 'arr l' }, '◀')
-  private arrR = h('b', { class: 'arr r' }, '▶')
   private joy: HTMLElement
   private fxLayer = h('div', { class: 'tfx' })
   private fx: HTMLElement[] = []
@@ -89,8 +87,6 @@ export class TouchControls {
   private vh = 1
   /** 上一次的回饋（修對、修錯；震動只震一次） */
   private fbSeen = -Infinity
-  /** 寫進 DOM 的狀態（沒變就不寫） */
-  private shown = ''
   /** 在搖桿的範圍裡、但是從潛水艇上開始的手指（要修的時候算手勢，不是搖桿） */
   private padIds = new Set<number>()
 
@@ -98,7 +94,7 @@ export class TouchControls {
 
   constructor(host: TouchHost) {
     this.host = host
-    this.joy = h('div', { class: 'joy' }, this.ring, this.knob, this.arrL, this.arrR)
+    this.joy = h('div', { class: 'joy' }, this.ring, this.knob)
     for (let i = 0; i < FX_N; i++) {
       const el = h('i', {})
       this.fx.push(el)
@@ -115,17 +111,9 @@ export class TouchControls {
     this.bindPad()
   }
 
-  /** 每一格：翻覆的時候搖桿旁邊的 ◀ ▶ 亮下一下要甩的那一邊；修對、修錯閃一下、震一下 */
+  /** 每一格：PING 鍵的樣子（發不出去、在充電）；修對、修錯震一下 */
   update(w: World): void {
     const F = w.faults
-    const flip = !!w.level && !w.level.done && F.has(FAULT.FLIP) && F.flipE > 0.8
-    const want = F.wantLR
-    const fb = w.t - F.fbT < 0.18
-    const st = !flip ? '' : `shake${want <= 0 ? ' wl' : ''}${want >= 0 ? ' wr' : ''}${fb && F.fbOk ? ' good' : ''}`
-    if (st !== this.shown) {
-      this.shown = st
-      this.joy.className = `joy${this.joyId >= 0 ? ' held' : ''}${st ? ' ' + st : ''}`
-    }
     // 電壓干擾、過載斷電，聲納發不出去：PING 鍵暗下來（按了不會有反應，先讓人知道）。
     // PING 鍵也拿來修破洞、冰封、螺旋槳、當機（空白鍵）：要修的時候不暗
     this.pingBtn.classList.toggle('dead', w.jammed && F.spaceFor < 0)
@@ -243,7 +231,6 @@ export class TouchControls {
     this.sx = x
     this.sy = y
     this.host.stick(x, y)
-    if (this.host.live()) this.repair.stick(this.host.world(), x)
   }
 
   private bindPad(): void {
