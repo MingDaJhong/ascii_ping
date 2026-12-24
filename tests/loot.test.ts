@@ -14,7 +14,7 @@ import { World } from '../src/core/world'
 
 /** 地板在 y = -10 的一片海，只有指定的箱子（房間的中心），沒有別的危險 */
 function sea(caches: { x: number; y: number }[]): World {
-  const plan: LevelPlan = { ...planLevel(1), vents: [], volcanoes: [], floes: [], veils: [], zones: [], snags: [], charges: [], cliffs: [], caches }
+  const plan: LevelPlan = { ...planLevel(1), vents: [], volcanoes: [], floes: [], veils: [], zones: [], charges: [], cliffs: [], caches }
   const w = new World(1, 0, plan)
   w.terrain.sdf = (_x, y) => y + 10
   w.autoPing = false

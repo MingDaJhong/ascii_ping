@@ -194,7 +194,7 @@ export const HOW_TOUCH: Record<number, string> = {
   [FAULT.PROP]: '螺旋槳損壞：按住潛水艇試轉，轉速到綠色時放開',
   [FAULT.FREEZE]: '冰封：連點潛水艇，把冰殼敲裂',
   [FAULT.POWER]: '當機：按住潛水艇，重新開機',
-  [FAULT.TANGLE]: '纏住：在潛水艇上快速來回滑動，扯掉網子',
+  [FAULT.TANGLE]: '纏住：在潛水艇上快速來回滑動，扯掉纏住的東西',
   [FAULT.JAM]: '舵卡死：照箭頭的方向一個一個快速滑',
 }
 /** 破洞的說明：補第幾處（洞畫圈、裂縫左右來回）、斷電了才補好的話最後點火 */

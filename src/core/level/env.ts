@@ -8,7 +8,7 @@
  *
  * 分兩層：
  * - 每一格開始先算 EnvFrame（frameEnv）：畫面附近每個熱泉、火山「現在」的狀態（噴多強、火山灰飄到哪裡、衝擊波到哪裡）、
- *   霧的區域（濁流的前緣在哪裡）、浮冰飄到哪裡、一團團的泥沙。CPU、GPU 用同一份（GPU 版當成 uniform 傳上去）
+ *   霧的區域（濁流的前緣在哪裡）、碎屑飄到哪裡、一團團的泥沙。CPU、GPU 用同一份（GPU 版當成 uniform 傳上去）
  * - 每個取樣點、每一格的公式（下面的 jetAt、lavaAt、envCell、floeAt…），GLSL 照抄
  *
  * 對潛水艇的影響（hazardAt）在 world.ts 每一步算：熱泉、噴發柱往上推（冷泉只往下帶一點點，主要是冷）、亂流左右甩、噴發的衝擊波一圈往外推、
@@ -21,10 +21,11 @@
  */
 import { MAT } from '../grid'
 import { AXIAL, M_HEAVE, MASS, NSTRIP, SPIN_K, STRIP_R, STRIP_U, STRIP_W, U_G } from '../hydro'
-import { fbm1, hash2, vnoise1, vnoise2, VNoise } from '../noise'
+import { fbm1, hash2, vnoise1, VNoise } from '../noise'
 import { blink } from '../sub'
+import { wallFrame, type WallMap } from './icewall'
 import type { Loot } from './loot'
-import { BODY_MID, CHATTER, type Cliff, FLOE_PAR, GEYSER, GOAL_R, type LevelPlan, type Lume, PULSE, type Snag, SUPER, type Vent, type Volcano, type Zone } from './plan'
+import { BODY_MID, CHATTER, type Cliff, FLOE_PAR, GEYSER, GOAL_R, iceAreas, type LevelPlan, type Lume, PULSE, STYLE, SUPER, type Vent, type Volcano, type Zone } from './plan'
 
 const mod = (a: number, b: number): number => ((a % b) + b) % b
 const ramp = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x)
@@ -281,6 +282,8 @@ export interface VolcNow {
   degas: number
   /** 火山口到洞頂多高（噴發柱、煙、氣泡最高到這裡） */
   room: number
+  /** 煙升上去的那一段，海流平均往右多快（公尺／秒） */
+  cur: number
   /** 火山灰：多濃、多大、飄多高；噴發柱現在多高 */
   ashD: number
   ashR: number
@@ -298,7 +301,7 @@ export interface VolcNow {
 
 export const newVolcNow = (): VolcNow => ({
   x: 0, y: 0, erupt: 0, warn: 0, glow: 0, te: 0, cycle: 0, D: 0, I: 0, type: 0, t2: -1, chain: false, flowA: 0, flowL: 0, flowR: 0, floor: 0, h: 1, halfL: 1, halfR: 1,
-  fume: 0, degas: 0, room: 1e3, ashD: 0, ashR: 0, rise: 0, H: 0, shR: 0, sh: 0, s: 1, s6: 1, s7: 1, seed: 0,
+  fume: 0, degas: 0, room: 1e3, cur: 0, ashD: 0, ashR: 0, rise: 0, H: 0, shR: 0, sh: 0, s: 1, s6: 1, s7: 1, seed: 0,
 })
 
 interface CEv {
@@ -519,18 +522,25 @@ export interface Bomb {
   vy: number
 }
 
+/** 火山 c 的第 k 顆火山彈噴出來幾秒了（現在沒有的話 -1）：在水裡 5 秒左右，大的火山久一點 */
+export function bombAge(c: VolcNow, k: number): number {
+  if (c.type !== BURST && c.type !== DOUBLE) return -1
+  const second = c.t2 > 0 && k % 2 === 1
+  const tau = c.te - (second ? c.t2 : 0) - (k / BOMBS) * 0.5
+  return tau < 0 || tau > 5 * Math.sqrt(c.s6) ? -1 : tau
+}
+
 /**
  * 火山 c 的第 k 顆火山彈（0 ≤ k < BOMBS）：一下爆開的時候（連噴兩次的話兩次都有）一次噴出來，又大又重，
  * 飛得比熔岩碎塊快、高，燒得紅紅的慢慢變暗。大的火山顆比較大、飛比較遠。現在看不到回傳 false
  */
-export function bombAt(c: VolcNow, k: number, o: Bomb): boolean {
-  if (c.type !== BURST && c.type !== DOUBLE) return false
-  const second = c.t2 > 0 && k % 2 === 1
-  const tau = c.te - (second ? c.t2 : 0) - (k / BOMBS) * 0.5
+export function bombAt(c: VolcNow, k: number, o: Bomb, at = -1): boolean {
+  const now = bombAge(c, k)
+  if (now < 0) return false
+  // at：它噴出來 at 秒的時候在哪裡（後面拖的氣泡用）
+  const tau = at < 0 ? now : at
   // 重重的石頭在水裡掉得快（重力 BOMB_G）：超級火山的火山彈飛五、六十公尺高、左右四、五十公尺遠
   const sq = Math.sqrt(c.s6)
-  const life = 5 * sq
-  if (tau < 0 || tau > life) return false
   const hx = hash2(k + 100, c.cycle, c.seed)
   const hy = hash2(k + 100, c.cycle, c.seed + 1)
   const hr = hash2(k + 100, c.cycle, c.seed + 2)
@@ -600,6 +610,13 @@ export interface Haz {
   /** 火山打到多猛（噴發柱正面、衝擊波、火山彈；0 = 沒有）：World 照這個決定會不會故障（當機、舵卡死） */
   hit: number
   /**
+   * 被超級火山（SUPER 以上）的噴發柱罩住多強：噴多猛 × 罩住幾成（0 = 沒有）。擦到邊是 0.2～0.8，整艘在柱子裡、
+   * 正在猛噴的時候超過 1：World 照這個決定是不是正面噴到，直接噴穿（WRECK_JET）
+   */
+  jet: number
+  /** 火山這一步有沒有推到船（噴發柱碰到船身任何一段、火山彈、衝擊波；0、1）：World 靠這個分得出船倒過來是不是火山噴的 */
+  volc: number
+  /**
    * 火山彈、衝擊波打在船身的哪裡讓船身轉（角加速度 rad/s²，逆時針 = 右邊那一頭往上）：推的力 × 離重心多遠 ÷ 轉動慣量（hydro.ts）。
    * 打在船頭（船尾）那一頭翹起來，打在重心正下面不會轉
    */
@@ -628,7 +645,7 @@ export interface Haz {
   cliff: number
 }
 
-export const newHaz = (): Haz => ({ hit: 0, tq: 0, wy: new Float64Array(NSTRIP), ax: 0, ay: 0, ux: 0, uy: 0, flow: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0, cliff: 0 })
+export const newHaz = (): Haz => ({ hit: 0, jet: 0, volc: 0, tq: 0, wy: new Float64Array(NSTRIP), ax: 0, ay: 0, ux: 0, uy: 0, flow: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0, cliff: 0 })
 
 const vTmp = newVentNow()
 const cTmp = newVolcNow()
@@ -661,7 +678,7 @@ const turbN = (t: number, seed: number): number => vnoise1(t * 3.1, seed)
 export function hazardAt(
   plan: LevelPlan, x: number, y: number, vx: number, vy: number, t: number, o: Haz, volcOnly = false, ang = 0, kk = 1,
 ): Haz {
-  o.ax = o.ay = o.ux = o.uy = o.flow = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = o.tq = o.cliff = 0
+  o.ax = o.ay = o.ux = o.uy = o.flow = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = o.jet = o.volc = o.tq = o.cliff = 0
   o.wy.fill(0)
   // 船身每一段在哪裡：跟畫面一樣繞 BODY_MID 轉（world.ts 的 poseInto），朝左的話船頭在左邊
   const ca = Math.cos(ang)
@@ -757,7 +774,9 @@ export function hazardAt(
         if (h < 0 || h > s.H) continue
         const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
         const dx = Math.abs(SX[i] - c.x)
-        if (dx < wd) o.wy[i] += vmax * s.erupt * (1 - dx / wd) * (1 - h / s.H)
+        if (dx >= wd) continue
+        o.wy[i] += vmax * s.erupt * (1 - dx / wd) * (1 - h / s.H)
+        o.volc = 1
       }
       let k = 0
       for (let ip = 0; ip < NPT; ip++) {
@@ -781,6 +800,7 @@ export function hazardAt(
         o.turb = Math.max(o.turb, Math.min(1, s.erupt * k))
         // 正面被噴到（大的火山更猛）
         o.hit = Math.max(o.hit, s.erupt * k * (0.6 + 0.4 * Math.sqrt(c.s)))
+        if (c.s >= SUPER) o.jet = Math.max(o.jet, s.erupt * k)
       }
     }
     // 火山口附近：熔岩很亮（快要噴、噴的時候）的時候很燙
@@ -853,6 +873,7 @@ export function hazardAt(
           const rb = Math.max(-16, Math.min(16, (bTmp.x - gx) * ca + (bTmp.y - gy) * sa))
           o.tq += (SPIN_K * rb * fn) / M_HEAVE
           o.hit = Math.max(o.hit, 0.9)
+          o.volc = 1
           break
         }
       }
@@ -869,6 +890,7 @@ export function hazardAt(
         o.ax += (a * cx) / d
         o.ay += (a * cy) / d
         o.shock = Math.max(o.shock, s.sh * f)
+        if (f > 0.1) o.volc = 1
         // 讓船身轉：一圈壓力波掃過船身，每一段照它那裡的壓力往外推（靠火山那一頭先被打到），垂直船身的那一份 × 離重心多遠。
         // 斜斜地從下面來的話靠火山那一頭被推上去、翹起來；正下方來的整艘一起往上推（兩頭一樣，不轉）
         for (let i = 0; i < NSTRIP; i++) {
@@ -913,51 +935,6 @@ export function hazardAt(
   return o
 }
 
-// ── 漂流網、纏絲水母 ───────────────────────────────────────────────
-/** 漂流網、纏絲水母現在在哪裡（在原本的位置附近慢慢漂，跟著時間：決定性的） */
-export function snagPos(n: Snag, t: number, o: { x: number; y: number }): void {
-  o.x = n.x + n.amp * Math.sin(t * 0.11 + n.seed * 0.37)
-  o.y = n.y + 0.45 * n.amp * Math.sin(t * 0.17 + n.seed * 1.91)
-}
-
-const snTmp = { x: 0, y: 0 }
-
-/**
- * 潛水艇（原點 x, y，船頭朝 k）有沒有碰到這一團漂流網、纏絲水母（pad：範圍再放大幾公尺）。
- * 船身當成從船尾（螺旋槳）到船頭的一條線、粗 SNAG_HULL 公尺（大部分是被螺旋槳吸進去纏住）
- */
-export function snagOn(n: Snag, x: number, y: number, k: number, t: number, pad = 0): boolean {
-  if (Math.abs(n.x - x) > 40 + pad) return false
-  const sx = x - 17 * (k < 0 ? -1 : 1)
-  const ex = x + 16 * (k < 0 ? -1 : 1)
-  snagPos(n, t, snTmp)
-  const cx = Math.max(Math.min(sx, ex), Math.min(Math.max(sx, ex), snTmp.x))
-  return Math.hypot(snTmp.x - cx, snTmp.y - y) < n.r + SNAG_HULL + pad
-}
-
-/**
- * 剛甩掉的那一團漂流網要離開多遠（比碰到的範圍再多幾公尺）才會再被它纏上：
- * 濁水的海流很強，修的時候船被沖得在網子邊上前前後後，只差一點點就算離開的話，一被沖回來又纏上
- */
-export const SNAG_LEAVE = 8
-
-/**
- * 潛水艇碰到哪一團漂流網、纏絲水母（plan.snags 的第幾個；碰到好幾團的話取最嚴重的，沒碰到是 -1）。
- * skip 那一團不算（剛甩掉的那一團：還沒離開它以前不會再纏上）
- */
-export function snagTouch(plan: LevelPlan, x: number, y: number, k: number, t: number, skip = -1): number {
-  let hit = -1
-  for (let i = 0; i < plan.snags.length; i++) {
-    const n = plan.snags[i]
-    if (i === skip || (hit >= 0 && n.sev <= plan.snags[hit].sev)) continue
-    if (snagOn(n, x, y, k, t)) hit = i
-  }
-  return hit
-}
-
-/** 碰到漂流網的船身粗細（半徑，公尺）：比船身細一些（擦過邊邊不算；太粗的話濁水裡纏住的機會太高） */
-export const SNAG_HULL = 2.3
-
 /** 畫面晃多少（公尺）：附近的火山快要噴、正在噴、衝擊波經過。小小的就好（提示用；晃太大會頭暈），最多 0.35 */
 export function shakeAt(plan: LevelPlan, x: number, t: number): number {
   let a = 0
@@ -974,7 +951,7 @@ export function shakeAt(plan: LevelPlan, x: number, t: number): number {
 
 // ── 每一格的環境 ───────────────────────────────────────────────────
 /**
- * 畫面上最多幾個熱泉、火山、水域、浮冰、一團團的泥沙（GPU 版的 uniform 陣列一樣大）。
+ * 畫面上最多幾個熱泉、火山、水域、碎屑、一團團的泥沙（GPU 版的 uniform 陣列一樣大）。
  * 熱泉、火山比這個多的時候挑離潛水艇最近的（一整片地熱的地方畫面上常常有十幾個）
  */
 export const NVENT = 16
@@ -984,8 +961,8 @@ export const NFLOE = 6
 export const NVEIL = 4
 /** 畫面附近最多畫幾個海中斷崖（一關最多 2 個） */
 export const NCLIFF = 2
-/** 畫面附近最多畫幾團漂流網、纏絲水母（GPU 版的 uniform 陣列大小） */
-export const NSNAG = 12
+/** 畫面附近最多畫幾個打撈箱（200 關裡最擠的地方畫面上 3 個。GPU 版的 uniform 陣列大小） */
+export const NCRATE = 4
 /** 畫面附近最多畫幾圈發光的路標（plan.lumes；一個轉角 4 圈、一個出口 6 圈。GPU 版的 uniform 陣列大小） */
 export const NLUME = 8
 /** 霧、光束、泥沙紋路的雜訊多密（每公尺） */
@@ -1007,11 +984,20 @@ export const MURK = 0.35
 export const GLARE_V = 0.42
 export const GLARE_R = 24
 export const GLARE_HIDE = 0.85
-/** 冰層底下的冷霧、冷水裡的霧多濃 */
-export const ICE_FOG = 0.18
-export const COLD_FOG = 0.1
-/** 前面飄過的浮冰擋住多少：BASE + THICK × 厚薄，亮邊 RIM；碎屑 DEBRIS + DEBRIS_THICK × 厚薄（看得穿，後面的東西還看得到） */
-export const FLOE_A = { BASE: 0.42, THICK: 0.25, RIM: 0.7, DEBRIS: 0.3, DEBRIS_THICK: 0.25 }
+/**
+ * 火山盆地的濃煙（Zone.smoke）讓遠的地方變暗多少：乘在濃煙的濃度上。煙本身是一球一球的黑煙（smoke.ts），
+ * 這裡只管「遠的岩壁看不清楚」：只變暗、不發亮（以前這一層自己會亮，整片灰灰的，跟濁水一樣）
+ */
+export const SOOT = 0.6
+/** ZoneNow.chim：不是盆地上面的豎井（多高都沒有煙鑽進來） */
+export const NO_CHIM = 1e6
+/** 冰晶暴遠的地方白茫茫一片多亮（很淡、整片一樣：看得到的是近的一顆一顆的冰晶） */
+export const WHITEOUT = 0.022
+/** 冰縫透下來的光：光束的雜訊大過多少才有光（邊緣很利，一道一道的）、多亮 */
+export const SHAFT_ON = 0.56
+export const SHAFT_V = 0.13
+/** 混濁的水裡飄過的碎屑擋住多少：DEBRIS + DEBRIS_THICK × 厚薄（看得穿，後面的東西還看得到） */
+export const FLOE_A = { DEBRIS: 0.3, DEBRIS_THICK: 0.25 }
 
 export interface ZoneNow {
   x0: number
@@ -1023,6 +1009,12 @@ export interface ZoneNow {
   ice: number
   top: number
   cold: number
+  /** 冰晶暴多濃（冰層的霧：過冷的海水裡整片都是冰晶，不是泥沙） */
+  frz: number
+  /** 火山附近的淡霧（飄散的煙塵）：擋視線跟泥沙一樣，但是黑的，只變暗、不發亮 */
+  dim: number
+  /** 盆地上面的豎井：從多高開始有煙鑽進來（盆地的頂）；不是的話是 NO_CHIM */
+  chim: number
   /** 濁流的前緣、寬、多強（0 = 沒有） */
   sx: number
   sw: number
@@ -1035,7 +1027,6 @@ export interface FloeNow {
   hx: number
   hy: number
   seed: number
-  kind: number
   /** 淡入淡出（飄到範圍的兩頭） */
   fa: number
 }
@@ -1064,17 +1055,17 @@ export class EnvFrame {
   nVolc = 0
   readonly volcs: VolcNow[] = Array.from({ length: NVOLC }, newVolcNow)
   nZone = 0
-  readonly zones: ZoneNow[] = Array.from({ length: NZONE }, () => ({ x0: 0, x1: 0, y0: 0, y1: 0, fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, sx: 0, sw: 20, sa: 0 }))
+  readonly zones: ZoneNow[] = Array.from({ length: NZONE }, () => ({ x0: 0, x1: 0, y0: 0, y1: 0, fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, frz: 0, dim: 0, chim: NO_CHIM, sx: 0, sw: 20, sa: 0 }))
   nFloe = 0
-  readonly floes: FloeNow[] = Array.from({ length: NFLOE }, () => ({ x: 0, y: 0, hx: 0, hy: 0, seed: 0, kind: 0, fa: 1 }))
+  readonly floes: FloeNow[] = Array.from({ length: NFLOE }, () => ({ x: 0, y: 0, hx: 0, hy: 0, seed: 0, fa: 1 }))
   nVeil = 0
   readonly veils: VeilNow[] = Array.from({ length: NVEIL }, () => ({ x: 0, y: 0, rx: 1, ry: 1, d: 0 }))
   /** 畫面附近的海中斷崖（形狀跟 plan 一樣，照 cliffS 畫邊界的回波） */
   nCliff = 0
   readonly cliffs: Cliff[] = Array.from({ length: NCLIFF }, () => ({ x0: 0, x1: 0, yb: 0, yt: 0, k: 0, ph: 0 }))
-  /** 畫面附近的漂流網、纏絲水母（現在漂到哪裡） */
-  nSnag = 0
-  readonly snags: SnagNow[] = Array.from({ length: NSNAG }, () => ({ x: 0, y: 0, r: 1, kind: 0, seed: 0 }))
+  /** 畫面附近還沒撿走的打撈箱 */
+  nCrate = 0
+  readonly crates: CrateNow[] = Array.from({ length: NCRATE }, () => ({ x: 0, y: 0, seed: 0 }))
   /** 畫面附近發光的路標（離潛水艇最近的 NLUME 圈） */
   nLume = 0
   readonly lumes: Lume[] = Array.from({ length: NLUME }, () => ({ x: 0, y: 0, r: 1 }))
@@ -1082,6 +1073,38 @@ export class EnvFrame {
   glare = 0
   /** 眼睛適應黑暗了多少（World.dark，0～1）：發光的路標多看得到（render.ts 的 LUME_*）。envOf 填 */
   dark = 0
+  /**
+   * 黑煙（smoke.ts 的 smokeFrame 填）：畫面附近有沒有、每座火山的煙畫在哪個框裡（x0、x1、y0、y1；B 是煙柱、噴發柱、火山灰，S 是散開的煙）、
+   * 每座火山的煙（升到多高、流多快、噴多強、火山口到洞頂多高）、煙團現在是第幾代（見 smokeFrame）和對應的 x
+   */
+  smoky = false
+  readonly smkB = new Float64Array(NVOLC * 4)
+  readonly smkS = new Float64Array(NVOLC * 4)
+  readonly smkP = new Float64Array(NVOLC * 4)
+  /** 每座火山的煙被海流吹歪：每高 1 公尺往右幾公尺、海流（公尺／秒）、喇叭的左半邊、右半邊各變成幾倍寬 */
+  readonly smkL = new Float64Array(NVOLC * 4)
+  /** 同一列都一樣的先算好（smokeRow）：每座火山 16 個數字，現在是哪一列 */
+  readonly smkR = new Float64Array(NVOLC * 16)
+  smkY = NaN
+  readonly flow = new Float64Array(8)
+  flowX = 0
+  /** envCell 順便算的（smoke.ts 的 spreadAt 用，水域的權重不用再算一次）：剛剛那一格的濃煙水域多濃、在盆地上面的豎井裡多濃 */
+  cellSmoke = 0
+  cellChim = 0
+  /** 畫面附近有沒有冰（岩壁要畫切面、藍光）、有沒有冰晶（冰層、很冷的水） */
+  icy = false
+  frosty = false
+  /**
+   * 前景的冰牆（icewall.ts 的 wallFrame 填）：畫面附近有沒有、這一關的格子、畫面的座標怎麼換成格子（前層、後層各 3 個：
+   * 畫面左邊、y = 0 是第幾格，1 公尺幾格）、花紋的座標（前層、後層各 2 個：畫面左邊、y = 0）、畫面上緣的 y
+   */
+  walled = false
+  wall: WallMap | null = null
+  readonly wallG = new Float64Array(6)
+  readonly wallT = new Float64Array(4)
+  /** 水光的左右座標（畫面左邊）；冰柱：畫面左邊是第幾根（整數、小數） */
+  readonly wallX = new Float64Array(3)
+  wallY = 0
   /** 信標的燈、桿子插在哪裡；目的地那一圈的中心 */
   bx = 0
   by = 0
@@ -1091,15 +1114,15 @@ export class EnvFrame {
   beacon = false
   // 雜訊的快取（每一種雜訊一個；一列一列算的時候大部分不用重算雜湊）
   readonly zFog = new VNoise()
+  readonly zSmoke = new VNoise()
   readonly zShaft = new VNoise()
   readonly zStreak = new VNoise()
   readonly zVent: VNoise[] = Array.from({ length: NVENT }, () => new VNoise())
   readonly zVolc: VNoise[] = Array.from({ length: NVOLC }, () => new VNoise())
-  readonly zPuff: VNoise[] = Array.from({ length: NVOLC }, () => new VNoise())
   readonly zLava = new VNoise()
   readonly zFlow = new VNoise()
   readonly zFlowS = new VNoise()
-  readonly zFloe: VNoise[] = Array.from({ length: NFLOE * 3 }, () => new VNoise())
+  readonly zFloe: VNoise[] = Array.from({ length: NFLOE * 2 }, () => new VNoise())
   // 熱水柱、噴發柱這一列（y）左右擺多少（一列算一次 sin）
   readonly swY = new Float64Array(NVENT + NVOLC).fill(NaN)
   readonly sw = new Float64Array(NVENT + NVOLC)
@@ -1109,13 +1132,12 @@ export class EnvFrame {
 }
 
 /**
- * 一列格子裡每一格、每塊浮冰的狀況（floeCell 填、floeAt 用）：第 i 格的第 k 塊在 i × NFLOE + k。
- * mode：0 碰不到、1 每個取樣點都要算、2 整格一樣（在冰裡面，離邊緣夠遠）
+ * 一列格子裡每一格、每塊碎屑的狀況（floeCell 填、floeAt 用）：第 i 格的第 k 塊在 i × NFLOE + k。
+ * mode：0 碰不到、1 每個取樣點都要算、2 整格一樣（在碎屑裡面，離邊緣夠遠）
  */
 export class FloeCells {
   readonly mode: Uint8Array
   readonly thick: Float64Array
-  readonly crack: Float64Array
   readonly a: Float64Array
   readonly v: Float64Array
   readonly cells: number
@@ -1125,7 +1147,6 @@ export class FloeCells {
     const n = cells * NFLOE
     this.mode = new Uint8Array(n)
     this.thick = new Float64Array(n)
-    this.crack = new Float64Array(n)
     this.a = new Float64Array(n)
     this.v = new Float64Array(n)
   }
@@ -1155,6 +1176,32 @@ function nearest(idx: Int32Array, dist: Float64Array, n: number, i: number, d: n
   return n
 }
 
+/** 火山 c 冒的煙升上去的那一段，海流平均往右多快（公尺／秒；陣風不算）：煙柱照這個被吹歪（smoke.ts） */
+function plumeCur(plan: LevelPlan, c: VolcNow): number {
+  const H = fumeH(c)
+  let s = 0
+  for (let i = 0; i < plan.zones.length; i++) {
+    const z = plan.zones[i]
+    if (z.fx === 0 || c.x < z.x0 - 15 || c.x > z.x1 + 15) continue
+    for (let k = 1; k < 4; k++) s += (z.fx * zoneW(z, c.x, c.y + 0.25 * k * H)) / 3
+  }
+  return s
+}
+
+/**
+ * 濃煙的水域 z 是不是火山盆地上面的豎井（熱的煙會鑽進去往上）：是的話回傳從多高開始有煙（盆地的頂）。
+ * 盆地自己（裡面有火山）、盆地下面的豎井（煙不會往下）都不是
+ */
+function chimneyFrom(plan: LevelPlan, z: Zone): number {
+  let yb = NO_CHIM
+  for (let i = 0; i < plan.volcanoes.length; i++) {
+    const c = plan.volcanoes[i]
+    if (c.x > z.x0 && c.x < z.x1 && c.y > z.y0 - 5 && c.y < z.y1) return NO_CHIM
+    if (Math.max(z.x0 - c.x, c.x - z.x1) < 110 && c.top > z.y0 - 15 && c.top < z.y1 - 15) yb = Math.min(yb, c.top)
+  }
+  return yb
+}
+
 /**
  * 這一格的環境：畫面（x0～x1、yb～yt，鏡頭在 camX、camY）附近的東西現在的狀態；潛水艇（船身中間）在 (ex, ey)。
  * drift：海流把水帶走了多遠（World.drift）；loot：打撈箱（撿走的不畫）。plan 是 null（自由探索）就全部清掉
@@ -1168,12 +1215,20 @@ export function frameEnv(
   E.ex = ex
   E.ey = ey
   E.drift = drift
-  E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nSnag = E.nCliff = E.nLume = 0
+  E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nCrate = E.nCliff = E.nLume = 0
   E.on = plan !== null
-  E.beacon = false
+  E.beacon = E.smoky = E.icy = E.frosty = E.walled = false
   E.swY.fill(NaN)
   E.wxAt = NaN
   if (!plan) return E
+  E.wallY = yt
+  wallFrame(E, plan, camX, camY, x0, x1, yb, yt)
+  // 冰區（結冰的岩石要用冰的切面圖樣）：接在旁邊的支線會伸到路段外面，多看 60 公尺
+  const ice = iceAreas(plan)
+  for (let i = 0; i < ice.length && !E.icy; i++) {
+    const b = ice[i]
+    E.icy = b.x0 < x1 + 60 && b.x1 > x0 - 60 && b.y0 < yt + 60 && b.y1 > yb - 60
+  }
   let nv = 0
   for (let i = 0; i < plan.vents.length; i++) {
     const v = plan.vents[i]
@@ -1188,12 +1243,17 @@ export function frameEnv(
   let nc = 0
   for (let i = 0; i < plan.volcanoes.length; i++) {
     const c = plan.volcanoes[i]
-    const R = 50 + 50 * c.s
+    // 要比煙散得到的地方遠（smoke.ts 的 flareW）：不然火山一離開這個範圍，畫面上它的煙會突然不見
+    const R = 65 + 50 * c.s
     if (c.x < x0 - R || c.x > x1 + R) continue
     if (c.floor - R > yt || c.top + 40 < yb) continue
     nc = nearest(nearC, nearCD, nc, i, (c.x - ex) * (c.x - ex) + (c.y - ey) * (c.y - ey))
   }
-  for (let k = 0; k < nc; k++) volcNow(plan.volcanoes[nearC[k]], t, E.volcs[E.nVolc++])
+  for (let k = 0; k < nc; k++) {
+    const c = E.volcs[E.nVolc++]
+    volcNow(plan.volcanoes[nearC[k]], t, c)
+    c.cur = plumeCur(plan, c)
+  }
   for (let iz = 0; iz < plan.zones.length; iz++) {
     const z = plan.zones[iz]
     if (E.nZone >= NZONE || z.x1 < x0 - 20 || z.x0 > x1 + 20 || z.y1 < yb - 20 || z.y0 > yt + 20) continue
@@ -1203,11 +1263,20 @@ export function frameEnv(
     o.x1 = z.x1
     o.y0 = z.y0
     o.y1 = z.y1
-    o.fog = z.fog
+    // 冰層的霧是冰晶，不是泥沙（畫法不一樣；擋視線的程度一樣）
+    const icy = z.style === STYLE.ICE || z.ice > 0
+    // 火山附近淡淡的霧是煙塵（濁水裡冒出來的大火山不算，那裡真的是泥沙）
+    const sooty = !icy && z.smoke > 0 && z.fog < 0.25
+    o.fog = icy || sooty ? 0 : z.fog
+    o.frz = icy ? z.fog : 0
+    o.dim = sooty ? z.fog : 0
+    o.chim = z.smoke > 0 ? chimneyFrom(plan, z) : NO_CHIM
     o.smoke = z.smoke
     o.ice = z.ice
     o.top = z.top
     o.cold = z.cold
+    if (icy) E.icy = true
+    if (z.ice > 0 || z.cold > 0 || o.frz > 0) E.frosty = true
     const s = surgeNow(z, t, zTmp)
     o.sx = s.x
     o.sw = s.w
@@ -1229,7 +1298,6 @@ export function frameEnv(
     o.hx = f.hx
     o.hy = f.hy
     o.seed = f.seed
-    o.kind = f.kind
     o.fa = fa
   }
   for (let iv = 0; iv < plan.veils.length; iv++) {
@@ -1254,27 +1322,14 @@ export function frameEnv(
     o.k = c.k
     o.ph = c.ph
   }
-  for (let jn = 0; jn < plan.snags.length; jn++) {
-    const n = plan.snags[jn]
-    if (E.nSnag >= NSNAG) break
-    if (n.x + n.r + n.amp + 3 < x0 || n.x - n.r - n.amp - 3 > x1 || n.y - 3 * n.r - n.amp > yt || n.y + n.r + n.amp < yb) continue
-    const o = E.snags[E.nSnag++]
-    snagPos(n, t, o)
-    o.r = n.r
-    o.kind = n.kind
-    o.seed = n.seed
-  }
-  // 打撈箱：跟漂流網用同一套（SnagNow 的 kind 2），畫法在 snagAt
   if (loot) {
-    for (let i = 0; i < loot.length; i++) {
+    for (let i = 0; i < loot.length && E.nCrate < NCRATE; i++) {
       const l = loot[i]
-      if (l.taken || Number.isNaN(l.by) || E.nSnag >= NSNAG) continue
+      if (l.taken || Number.isNaN(l.by)) continue
       if (l.x + CRATE_R < x0 || l.x - CRATE_R > x1 || l.by - 1 > yt || l.by + CRATE_R < yb) continue
-      const o = E.snags[E.nSnag++]
+      const o = E.crates[E.nCrate++]
       o.x = l.x
       o.y = l.by
-      o.r = CRATE_R
-      o.kind = 2
       o.seed = l.seed
     }
   }
@@ -1318,11 +1373,14 @@ export interface EnvCell {
 }
 
 /**
- * 一格（中心在 x, y）的環境。haze：這一格的探照燈（水裡看得到的光柱）—— 霧被燈照到會亮（光散射），
- * 所以在很濁的水裡開燈看到的是一團亮亮的泥沙，不是遠方的岩石；火山的熔岩也把火山灰照成紅的。
+ * 一格（中心在 x, y）的環境。haze：這一格的探照燈（水裡看得到的光柱）—— 泥沙被燈照到會亮（光散射），
+ * 所以在很濁的水裡開燈看到的是一團亮亮的泥沙，不是遠方的岩石。
  *
  * 混濁的水照「離潛水艇多遠」算看不看得到：泥沙越濃、離得越遠，擋得越多（很濁的地方十幾公尺外就幾乎全黑，
- * 只剩聲納看得到的東西）。泥沙一團一團、跟著海流飄成一條一條的紋路；濁流的前緣是一道很濃的牆
+ * 只剩聲納看得到的東西）。泥沙一團一團、跟著海流飄成一條一條的紋路；濁流的前緣是一道很濃的牆。
+ *
+ * 三種水一眼就要分得出來：軟軟的、沒有邊界的霧只有濁水有。火山的濃煙在這裡只讓遠的岩壁變暗，看得到的是 smoke.ts 一球一球的黑煙；
+ * 冰層的水很清，看得到的是一道一道的光、一顆一顆的冰晶（ice.ts），只有冰晶暴（Zone.frz）會讓遠的地方白茫茫看不清楚
  */
 export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvCell): EnvCell {
   o.m = 0
@@ -1330,12 +1388,14 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   o.mat = MAT.SILT
   o.shaft = 0
   o.a = 0
+  E.cellSmoke = E.cellChim = 0
   if (!E.on) return o
-  // 水域（混濁、冰層、冷、濁流）
+  // 水域（混濁、濃煙、冰層、冰晶暴、濁流）
   let fog = 0
   let smoke = 0
   let ice = 0
-  let cold = 0
+  let frz = 0
+  let dim = 0
   let top = 0
   let wTop = 0
   let surge = 0
@@ -1354,17 +1414,22 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
     const w = wx * sst(z.y0 - 10, z.y0 + 10, y) * sst(z.y1 + 10, z.y1 - 10, y)
     if (w <= 0) continue
     fog += w * z.fog
+    frz += w * z.frz
+    dim += w * z.dim
     // 火山的濃煙：越低越濃（盆地底下積著一層）
-    if (z.smoke > 0) smoke += w * z.smoke * (0.5 + 0.5 * sst(z.y0 + 50, z.y0 + 5, y))
+    if (z.smoke > 0) {
+      smoke += w * z.smoke * (0.5 + 0.5 * sst(z.y0 + 50, z.y0 + 5, y))
+      E.cellSmoke += w * z.smoke
+      E.cellChim += w * Math.min(0.8, 0.3 + 2 * z.smoke) * sst(z.chim - 14, z.chim + 4, y) * sst(z.chim + 130, z.chim + 40, y)
+    }
     ice += w * z.ice
-    cold += w * z.cold
     if (w * z.ice > wTop) {
       wTop = w * z.ice
       top = z.top
     }
     if (z.sa > 0) surge += w * z.sa * sst(z.sw, 0, Math.abs(x - z.sx))
   }
-  // 熱泉的黑煙、冷泉的冷霧（不用雜訊）先算：什麼都沒有的話這一格是空的（雜訊也不用算）
+  // 熱泉噴完留下的煙、冷泉的冷霧（不用雜訊）先算：什麼都沒有的話這一格是空的（雜訊也不用算）
   let ma = 0
   let mc = 0
   for (let k = 0; k < E.nVent; k++) {
@@ -1386,54 +1451,14 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
     const q = dx * dx + dy * dy
     if (q < 6) veil += vl.d * Math.exp(-q)
   }
-  // 火山灰、衝擊波揚起的泥沙：先不乘雜訊（雜訊的係數是正的，各座火山取最大再乘一樣），
-  // 離火山很遠（exp 小於 10⁻⁵）的格子不算：整個畫面只有一座火山的時候，大部分的格子就可以提早結束
-  let ash = 0
-  let ring = 0
-  for (let k = 0; k < E.nVolc; k++) {
-    const c = E.volcs[k]
-    const dx = x - c.x
-    if (c.ashD > 0) {
-      const dy = y - (c.y + c.rise)
-      const q = (dx * dx + dy * dy * 1.8) / (c.ashR * c.ashR)
-      if (q < 12) {
-        let a = c.ashD * 0.8 * Math.exp(-q)
-        // 噴發柱裡面不要被火山灰蓋住（噴發柱本身就是翻滾的煙，火山灰在旁邊往外散）
-        if (c.erupt > 0) {
-          const hp = y - c.y
-          if (hp > -1 && hp < c.H) {
-            const hq = Math.max(0, hp)
-            const r = Math.abs(dx - plumeSway(c, hq, E.t)) / plumeHalfW(c, hq)
-            if (r < 1) a *= r * r
-          }
-        }
-        ash = Math.max(ash, a)
-      }
-    }
-    if (c.sh > 0) {
-      // 衝擊波：一圈揚起來的泥沙往外跑
-      const ey = y - c.y
-      const q = (Math.sqrt(dx * dx + ey * ey) - c.shR) / 2.2
-      if (q * q < 9) ring = Math.max(ring, c.sh * 0.7 * Math.exp(-q * q))
-    }
-    if (c.fume > 0.01) {
-      // 沒在噴的時候一直冒的煙：一柱往上越來越寬、越淡
-      const hp = y - c.y
-      const Hf = fumeH(c)
-      if (hp > -2 && hp < Hf) {
-        const hq = Math.max(0, hp)
-        const fx = dx / ((1.8 + 0.35 * hq) * c.s6)
-        if (fx * fx < 9) ash = Math.max(ash, c.fume * 0.55 * Math.exp(-fx * fx) * (1 - hq / Hf))
-      }
-    }
-  }
-  if (fog <= 0 && smoke <= 0 && ice <= 0 && cold <= 0 && ma <= 0 && mc <= 0 && veil <= 0 && surge <= 0 && ash <= 0 && ring <= 0) return o
+  if (fog <= 0 && smoke <= 0 && ice <= 0 && frz <= 0 && ma <= 0 && mc <= 0 && veil <= 0 && surge <= 0) return o
   // 泥沙一團一團的濃淡：跟著潛水艇那裡的海流飄（以前寫死往左飄，海流往右的地方看起來是反的）
   const n1 = E.zFog.at((x - E.drift) * FOG_F, y * FOG_F, 61)
-  // 泥沙、火山的濃煙：越濃、離潛水艇越遠擋得越多
+  // 泥沙、火山的濃煙、冰晶暴：越濃、離潛水艇越遠擋得越多
   const dens = MURK * ((fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4)
-  const smk = smoke * (0.35 + 0.8 * n1)
-  const dt = dens + smk
+  const soot = SOOT * smoke + MURK * dim
+  const snow = MURK * frz
+  const dt = dens + soot + snow
   let mz = 0
   let gl = 0
   if (dt > 0) {
@@ -1441,50 +1466,38 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
     const ddy = y - E.ey
     const d = Math.sqrt(ddx * ddx + ddy * ddy)
     mz = Math.min(0.985, 1 - Math.exp(-dt * (0.35 + d / 12) * (1 + 0.4 * dt)))
-    // 濁水開燈的反光：泥沙被燈照亮，船的四周一團白茫茫（GLARE_V；跟著泥沙一團一團的濃淡）
-    if (E.glare > 0 && dens > 0) gl = E.glare * GLARE_V * Math.min(1, dens) * Math.exp(-d / GLARE_R) * sst(1.5, 6, d) * (0.55 + 0.9 * n1)
-  }
-  let mi = 0
-  if (ice > 0 || cold > 0 || mc > 0) {
-    mi = (ice * ICE_FOG * sst(top - 26, top - 6, y) + cold * COLD_FOG) * (0.5 + n1) + mc
-    if (ice > 0) {
-      const ray = E.zShaft.at((x + 0.45 * (top - y)) * SHAFT_F, E.t * 0.05, 63)
-      o.shaft = ice * sst(top - 46, top - 3, y) * ray * ray * ray * 0.55
+    // 開燈的反光：泥沙（冰晶暴的冰晶也會，跟下大雪開車開遠光燈一樣）被燈照亮，船的四周一團白茫茫（GLARE_V；跟著一團一團的濃淡）。
+    // 冰晶的反光主要是一顆一顆亮起來（ice.ts 的 FROST_GLARE），這裡只有淡淡的底
+    if (E.glare > 0 && dens + snow > 0) {
+      gl = E.glare * GLARE_V * Math.min(1, dens + 0.3 * snow) * Math.exp(-d / GLARE_R) * sst(1.5, 6, d) * (0.55 + 0.9 * n1)
     }
   }
-  let lava = 0
-  ma = Math.max(ma, ash * (0.5 + n1), ring * (0.6 + 0.6 * n1))
-  // 熔岩把火山灰、濃煙照紅（都沒有的話照不到：glow = 煙 × lava，不用算）
-  const mr = Math.max(ma, 0.2 * Math.min(1, smk))
-  if (mr > 0) {
-    for (let k = 0; k < E.nVolc; k++) {
-      const c = E.volcs[k]
-      const dx = x - c.x
-      const dy = y - c.y
-      lava += c.glow * 0.45 * Math.exp(-Math.sqrt(dx * dx + dy * dy) / (9 * Math.sqrt(c.s6)))
-    }
+  if (ice > 0) {
+    // 冰縫透下來的光：斜斜的、一道一道，邊緣很利（水很清，光不會散開），越深越暗
+    const ray = E.zShaft.at((x + 0.45 * (top - y)) * SHAFT_F, E.t * 0.05, 63)
+    if (ray > SHAFT_ON) o.shaft = ice * sst(top - 44, top - 6, y) * (SHAFT_V + 0.4 * (ray - SHAFT_ON)) * Math.min(1, (ray - SHAFT_ON) / 0.03)
   }
-  const m = Math.min(0.985, 1 - (1 - mz) * (1 - Math.min(0.9, mi)) * (1 - Math.min(0.95, ma)))
+  const m = Math.min(0.985, 1 - (1 - mz) * (1 - Math.min(0.9, mc)) * (1 - ma))
   o.m = m
-  o.mat = mz >= mi && mz >= ma ? (smk > dens ? MAT.ASH : MAT.SILT) : mi >= ma ? (mc > mi * 0.5 ? MAT.BRINE : MAT.ICE_FG) : MAT.ASH
+  // 自己會亮的只有泥沙、冷泉和熱泉的煙（火山的濃煙是黑的，只變暗）；冰晶暴遠的地方是平平的一片淡白（沒有一團一團的雲，跟濁水不一樣）
+  const own = dt > 0 ? (mz * dens) / dt : 0
+  const gs = dt > 0 ? (mz * snow) / dt : 0
+  const g = Math.min(0.985, 1 - (1 - own) * (1 - Math.min(0.9, mc)) * (1 - ma))
+  o.mat = mz >= mc && mz >= ma ? (snow > dens ? MAT.SHAFT : MAT.SILT) : mc >= ma ? MAT.BRINE : MAT.ASH
   // 泥沙的紋路：一樣跟著海流飄（以前用「海流 × 時間」，開進有海流的地方的時候整片紋路一下子捲很快）
   let streak = 0
   if (dens > 0.05) {
     const n2 = E.zStreak.at((x - E.drift) * STREAK_F, y * 0.45, 65)
     streak = Math.min(1, dens) * sst(0.58, 0.9, n2) * (0.09 + 0.1 * surge)
   }
-  const grain = m * (0.035 + 0.07 * n1) + streak
-  const lit = m * haze * (0.9 + 0.8 * Math.min(1, dt))
-  const glow = mr * lava * 0.9
-  o.v = grain + lit + glow + gl
-  if (glow > 0.03 && glow > 1.5 * (grain + lit + gl)) o.mat = MAT.EMBER
-  // 聲納看到的東西：平常霧只擋 35%；開燈的時候泥沙那一份（濃煙不算）多擋 GLARE_HIDE（被反光蓋掉）
-  o.a = Math.min(0.95, 0.35 * m + (E.glare > 0 && dt > 0 ? GLARE_HIDE * E.glare * mz * (dens / dt) : 0))
+  o.v = g * (0.035 + 0.07 * n1) + streak + (g + 0.5 * gs) * haze * (0.9 + 0.8 * Math.min(1, dt)) + WHITEOUT * gs + gl
+  // 聲納看到的東西：平常霧只擋 35%；開燈的時候泥沙、冰晶那一份（濃煙不反光，不算）多擋 GLARE_HIDE（被反光蓋掉）
+  o.a = Math.min(0.95, 0.35 * m + (E.glare > 0 && dt > 0 ? GLARE_HIDE * E.glare * mz * ((dens + snow) / dt) : 0))
   return o
 }
 
 /**
- * 是不是聲納看到的東西（霧、浮冰擋不太住：聲波穿得過去，畫面上是聲納的顯示）。
+ * 是不是聲納看到的東西（霧、碎屑擋不太住：聲波穿得過去，畫面上是聲納的顯示）。
  * 海中斷崖的邊界（CLIFF）也是：只有聲納看得到，濁水裡照樣看得到那條線（濁水跟斷崖常常在一起）
  */
 export function acoustic(m: number): boolean {
@@ -1495,15 +1508,14 @@ export function acoustic(m: number): boolean {
 export const ACOUSTIC = new Uint8Array(64)
 for (let m = 0; m < 64; m++) ACOUSTIC[m] = acoustic(m) ? 1 : 0
 
-/** 浮冰、碎屑：擋住多少（a，0～0.95）、自己多亮（v）、什麼顏色（m） */
+/** 碎屑：擋住多少（a，0～0.55）、自己多亮（v） */
 export interface FloeHit {
   a: number
   v: number
-  m: number
 }
 
-/** 浮冰的形狀：到邊緣多遠（裡面是負的；圓角的長方形 + 雜訊把邊弄得不規則） */
-function floeDist(E: EnvFrame, k: number, lx: number, ly: number): number {
+/** 碎屑的形狀：到邊緣多遠（裡面是負的；圓角的長方形 + 雜訊把邊弄得不規則） */
+function debrisDist(E: EnvFrame, k: number, lx: number, ly: number): number {
   const f = E.floes[k]
   const r = Math.min(f.hx, f.hy) * 0.55
   const qx = Math.abs(lx) - (f.hx - r)
@@ -1511,25 +1523,18 @@ function floeDist(E: EnvFrame, k: number, lx: number, ly: number): number {
   const ox = Math.max(qx, 0)
   const oy = Math.max(qy, 0)
   const d = Math.sqrt(ox * ox + oy * oy) + Math.min(Math.max(qx, qy), 0) - r
-  return d + 2.6 * (E.zFloe[3 * k].at(lx * 0.16, ly * 0.16, 67 + f.seed) - 0.5)
+  return d + 2.6 * (E.zFloe[2 * k].at(lx * 0.16, ly * 0.16, 67 + f.seed) - 0.5)
 }
 
-/** 浮冰（kind 0）、碎屑（kind 1）裡面（離邊緣 depth 公尺）擋多少、多亮 */
-function floeA(kind: number, thick: number, rim: number, fa: number): number {
-  return kind === 0
-    ? Math.max(FLOE_A.BASE + FLOE_A.THICK * thick, rim * FLOE_A.RIM) * fa
-    : (FLOE_A.DEBRIS + FLOE_A.DEBRIS_THICK * thick) * fa
-}
-
-function floeV(kind: number, thick: number, crack: number, rim: number, fa: number): number {
-  return kind === 0 ? (0.07 + 0.06 * thick + 0.22 * crack + 0.5 * rim) * fa : (0.02 + 0.03 * thick + 0.06 * rim) * fa
-}
+/** 碎屑裡面（離邊緣 depth 公尺）擋多少、多亮 */
+const debrisA = (thick: number, fa: number): number => (FLOE_A.DEBRIS + FLOE_A.DEBRIS_THICK * thick) * fa
+const debrisV = (thick: number, rim: number, fa: number): number => (0.02 + 0.03 * thick + 0.06 * rim) * fa
 
 /**
- * 每一格（中心 xc, yc、中心到角落 half 公尺）先看每塊浮冰：冰的厚薄、裂縫一格算一次（GPU 版也是），
- * 整格都在冰外面、或整格都在冰裡面（離邊緣超過亮邊的寬度）的，取樣點就不用一個一個算（floeAt 直接用）。
- * 判斷用斜率的上限：形狀（距離 + 雜訊）每公尺最多變 2，所以中心離邊緣夠遠的話整格都一樣，
- * 算出來跟一個一個算完全相同。記在 C 的第 cell 格；回傳這一格碰不碰得到浮冰
+ * 每一格（中心 xc, yc、中心到角落 half 公尺）先看每塊碎屑：厚薄一格算一次（GPU 版也是）。
+ * 整格都在外面、或整格都在裡面（離邊緣超過亮邊的寬度）的，取樣點就不用一個一個算（floeAt 直接用）。
+ * 判斷用斜率的上限：形狀（距離 + 雜訊）每公尺最多變 2，所以中心離邊緣夠遠的話整格都一樣，算出來跟一個一個算完全相同
+ * 記在 C 的第 cell 格；回傳這一格碰不碰得到
  */
 export function floeCell(E: EnvFrame, xc: number, yc: number, half: number, C: FloeCells, cell: number): boolean {
   let any = false
@@ -1540,31 +1545,28 @@ export function floeCell(E: EnvFrame, xc: number, yc: number, half: number, C: F
     const at = cell * NFLOE + k
     C.mode[at] = 0
     if (Math.abs(lx) > f.hx + 3 + half || Math.abs(ly) > f.hy + 3 + half) continue
-    const d = floeDist(E, k, lx, ly)
+    const d = debrisDist(E, k, lx, ly)
     if (d > 2 * half) continue
-    const thick = sst(0.2, 0.8, E.zFloe[3 * k + 2].at(lx * 0.07, ly * 0.07, 71 + f.seed))
-    const crack = 1 - sst(0, 0.05, Math.abs(E.zFloe[3 * k + 1].at(lx * 0.3, ly * 0.3, 69 + f.seed) - 0.5))
+    const thick = sst(0.2, 0.8, E.zFloe[2 * k + 1].at(lx * 0.07, ly * 0.07, 71 + f.seed))
     C.thick[at] = thick
-    C.crack[at] = crack
     any = true
     C.mode[at] = 1
     if (d < -0.7 - 2 * half) {
       C.mode[at] = 2
-      C.a[at] = floeA(f.kind, thick, 0, f.fa)
-      C.v[at] = floeV(f.kind, thick, crack, 0, f.fa)
+      C.a[at] = debrisA(thick, f.fa)
+      C.v[at] = debrisV(thick, 0, f.fa)
     }
   }
   return any
 }
 
 /**
- * 取樣點 (x, y) 前面的浮冰、碎屑（畫在所有東西前面）：浮冰裡面半透明、厚的地方幾乎全擋住，邊緣亮、有裂縫；
- * 碎屑是暗暗的一團。它所在的格子要先用 floeCell 記在 C 的第 cell 格
+ * 取樣點 (x, y) 前面的碎屑（暗暗的一團），畫在所有東西前面。重疊的時候留擋得比較多的那一塊。
+ * 它所在的格子要先用 floeCell 記在 C 的第 cell 格
  */
 export function floeAt(E: EnvFrame, x: number, y: number, C: FloeCells, cell: number, o: FloeHit): FloeHit {
   o.a = 0
   o.v = 0
-  o.m = MAT.ICE_FG
   for (let k = 0; k < E.nFloe; k++) {
     const at = cell * NFLOE + k
     const mode = C.mode[at]
@@ -1574,22 +1576,18 @@ export function floeAt(E: EnvFrame, x: number, y: number, C: FloeCells, cell: nu
       if (C.a[at] > o.a) {
         o.a = C.a[at]
         o.v = C.v[at]
-        o.m = f.kind === 0 ? MAT.ICE_FG : MAT.DEBRIS
       }
       continue
     }
     const lx = x - f.x
     const ly = y - f.y
     if (Math.abs(lx) > f.hx + 3 || Math.abs(ly) > f.hy + 3) continue
-    const d = floeDist(E, k, lx, ly)
+    const d = debrisDist(E, k, lx, ly)
     if (d > 0) continue
-    const depth = -d
-    const rim = depth < 0.7 ? 1 - depth / 0.7 : 0
-    const a = floeA(f.kind, C.thick[at], rim, f.fa)
+    const a = debrisA(C.thick[at], f.fa)
     if (a > o.a) {
       o.a = a
-      o.v = floeV(f.kind, C.thick[at], C.crack[at], rim, f.fa)
-      o.m = f.kind === 0 ? MAT.ICE_FG : MAT.DEBRIS
+      o.v = debrisV(C.thick[at], -d < 0.7 ? 1 + d / 0.7 : 0, f.fa)
     }
   }
   return o
@@ -1601,8 +1599,11 @@ export interface Spot {
   mat: number
 }
 
+/** 噴發柱底下燒紅的那一段多高（公尺，乘火山的 s^0.6） */
+export const JET_CORE = 15
+
 /**
- * 取樣點 (x, y)（海水）上的熱水柱（冷泉是往下流的冷鹵水）、火山的噴發柱：往上（往下）沖的亂流（雜訊沿著流的方向捲），
+ * 取樣點 (x, y)（海水）上的熱水柱（冷泉是往下流的冷鹵水）、火山噴發柱底下燒紅的那一段：往上（往下）沖的亂流（雜訊沿著流的方向捲），
  * 越遠越寬、左右擺，最後一半慢慢淡掉（不要有一條平平的頂）。快要噴的在噴口附近微微晃（警告）。
  * 大小（噴多高、多寬）每個都不一樣。座標都相對噴口算（float 才夠準）
  */
@@ -1638,7 +1639,7 @@ export function jetAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
     const c = E.volcs[k]
     if (c.erupt <= 0) continue
     const h = y - c.y
-    if (h < -1 || h > c.H) continue
+    if (h < -1 || h > c.H || h > JET_CORE * c.s6) continue
     const hp = Math.max(h, 0)
     const ks = NVENT + k
     if (E.swY[ks] !== y) {
@@ -1649,17 +1650,15 @@ export function jetAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
     const w = plumeHalfW(c, hp)
     if (Math.abs(dx) > w) continue
     const core = 1 - Math.abs(dx) / w
-    // 一團一團往上翻滾的煙（很大的雜訊，比細的紋路慢）：邊緣凹凸不平，亮的一團一團是白色的蒸氣
-    const p = E.zPuff[k].at((dx * 0.13) / c.s6, (h - t * 4.5) * 0.1, 83 + c.seed)
-    const cq = core - 0.5 * (1 - p)
-    if (cq <= 0) continue
-    const n = E.zVolc[k].at(dx * 0.45 / Math.sqrt(c.s), (h - t * 6) * 0.22, 79 + c.seed)
-    const val = c.erupt * cq * Math.sqrt(cq) * sst(0, 0.6, 1 - hp / c.H) * (0.25 + 0.85 * n) * (0.75 + 0.5 * p) * 1.5
+    // 只有底下燒紅的那一段（熔岩碎屑、火紅的氣體往上噴，越高越冷越暗）；上面一球一球翻滾的黑煙是 smoke.ts，疊在這上面
+    const up = 1 - hp / (JET_CORE * c.s6)
+    if (up <= 0) continue
+    const n = E.zVolc[k].at(dx * 0.45 / Math.sqrt(c.s), (h - t * 9) * 0.22, 79 + c.seed)
+    const val = c.erupt * core * Math.sqrt(core) * up * up * (0.35 + 1.1 * n) * 1.5
     o.v += val
     if (val > best) {
       best = val
-      // 底下是熔岩（紅）、往上是白色翻滾的蒸氣、邊上是灰的火山灰
-      o.mat = hp < 6 * c.s6 ? MAT.EMBER : p > 0.45 && cq > 0.15 ? MAT.STEAM : MAT.ASH
+      o.mat = MAT.EMBER
     }
   }
   return o
@@ -1765,120 +1764,61 @@ export function beaconAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
   return o
 }
 
-/** 一團漂流網、纏絲水母現在在哪裡（frameEnv 填） */
-export interface SnagNow {
+/** 畫面上的一個打撈箱：箱子中心、燈閃的先後（frameEnv 填） */
+export interface CrateNow {
   x: number
   y: number
-  r: number
-  kind: number
   seed: number
 }
 
-/** 漂流網、纏絲水母畫的範圍（相對中心）：左右 ±(r + SNAG_PAD)、上 r + SNAG_PAD、下 SNAG_DOWN × r（垂下來的絲） */
-export const SNAG_PAD = 0.6
-export const SNAG_DOWN = 2.2
-/** 打撈箱：燈的光暈多大（也是 snagAt 的框，公尺）、箱子一半多寬、多高、燈在箱子中心上面多高 */
+/** 打撈箱：燈的光暈到箱子中心上面多高（公尺）、箱子一半多寬、多高、燈在箱子中心上面多高（光暈的半徑 = R − LAMP） */
 export const CRATE_R = 5
 export const CRATE_W = 1.5
 export const CRATE_H = 0.9
 export const CRATE_LAMP = 2.1
 
 /**
- * 第 k 團漂流網、纏絲水母在 (x, y) 的樣子（GLSL 照抄）：
- * - 漂流網（kind 0）：扁扁的一團亂線（雜訊的等高線，中間密、外面疏），下面垂幾條纜線，跟著水慢慢擺。暗暗的土色（MAT.DEBRIS）
- * - 纏絲水母（kind 1）：上面一個半圓的傘（一縮一放地發光，邊緣亮一圈），下面垂六條很長的絲，越往下擺得越大（MAT.SNAG）
- * - 打撈箱（kind 2，loot.ts）：一個箱子（邊框、斜的加強條）、頂上一根桿子、一閃一閃的燈和光暈（MAT.LOOT）
- * 細線至少半個取樣點寬（照 mps），密度低的時候也看得到
+ * 第 k 個打撈箱（loot.ts）在 (x, y) 的樣子（GLSL 照抄）：一個箱子（邊框、斜的加強條）、頂上一根桿子、
+ * 一閃一閃的燈和光暈（MAT.LOOT）。細線至少半個取樣點寬（照 mps），密度低的時候也看得到
  */
-export function snagAt(E: EnvFrame, k: number, x: number, y: number, o: Spot): Spot {
+export function crateAt(E: EnvFrame, k: number, x: number, y: number, o: Spot): Spot {
   o.v = 0
   o.mat = 0
-  const n = E.snags[k]
-  const r = n.r
+  const n = E.crates[k]
   const dx = x - n.x
   const dy = y - n.y
-  if (Math.abs(dx) > r + SNAG_PAD || dy > r + SNAG_PAD || dy < -SNAG_DOWN * r) return o
-  const t = E.t
-  const lw = Math.max(0.06, 0.5 * E.mps)
-  if (n.kind === 0) {
-    const d = Math.sqrt(dx * dx + dy * dy * 1.7) / r
-    if (d < 1.1) {
-      const n1 = vnoise2(dx * 1.3 + n.seed * 3.1, dy * 1.5, 51)
-      const n2 = vnoise2(dx * 0.7, dy * 2.1 + n.seed * 1.7, 53)
-      const w = 0.06 * (1.2 - d) + 0.22 * E.mps
-      if (Math.abs(n1 - 0.5) < w || Math.abs(n2 - 0.5) < 0.8 * w) {
-        o.v = 0.46 - 0.12 * d
-        o.mat = MAT.DEBRIS
-        return o
-      }
-    }
-    if (dy < -0.4 * r) {
-      for (let i = 0; i < 3; i++) {
-        const xi = r * 0.45 * (i - 1) + 0.5 * Math.sin(dy * 1.2 + t * 0.7 + i * 2.1 + n.seed)
-        if (Math.abs(dx - xi) < lw) {
-          o.v = 0.3 * (1 + dy / (SNAG_DOWN * r)) + 0.1
-          o.mat = MAT.DEBRIS
-          return o
-        }
-      }
-    }
-    return o
-  }
-  if (n.kind === 2) {
-    const ax = Math.abs(dx)
-    const ay = Math.abs(dy)
-    if (ax < CRATE_W && ay < CRATE_H) {
-      const e = Math.max(0.16, 0.7 * E.mps)
-      if (ax > CRATE_W - e || ay > CRATE_H - e || Math.abs(ay * (CRATE_W / CRATE_H) - ax) < 0.8 * e) {
-        o.v = 0.55
-        o.mat = MAT.LOOT
-      } else {
-        o.v = 0.2
-        o.mat = MAT.HULL_RUST
-      }
-      return o
-    }
-    const bl = blink(t, 1.8, 0.25, n.seed)
-    const ly = dy - CRATE_LAMP
-    const d = Math.sqrt(dx * dx + ly * ly)
-    if (d < 0.3 + 0.4 * E.mps) {
-      o.v = 0.3 + 0.9 * bl
+  const hr = CRATE_R - CRATE_LAMP
+  if (Math.abs(dx) > hr || dy > CRATE_R || dy < -CRATE_H) return o
+  const ax = Math.abs(dx)
+  const ay = Math.abs(dy)
+  if (ax < CRATE_W && ay < CRATE_H) {
+    const e = Math.max(0.16, 0.7 * E.mps)
+    if (ax > CRATE_W - e || ay > CRATE_H - e || Math.abs(ay * (CRATE_W / CRATE_H) - ax) < 0.8 * e) {
+      o.v = 0.55
       o.mat = MAT.LOOT
-      return o
-    }
-    if (ax < lw && dy > 0 && dy < CRATE_LAMP) {
-      o.v = 0.35
-      o.mat = MAT.HULL
-      return o
-    }
-    const hr = CRATE_R - CRATE_LAMP
-    if (d < hr) {
-      const q = 1 - d / hr
-      o.v = 0.5 * bl * q * q
-      o.mat = MAT.LOOT
+    } else {
+      o.v = 0.2
+      o.mat = MAT.HULL_RUST
     }
     return o
   }
-  // 纏絲水母：傘一縮一放（亮暗跟著變）
-  const pulse = 0.5 + 0.5 * Math.sin(t * 1.7 + n.seed * 2.3)
-  const ex = dx / (0.75 * r * (0.92 + 0.08 * pulse))
-  const ey = (dy - 0.1 * r) / (0.55 * r)
-  const e2 = ex * ex + ey * ey
-  if (ey > 0 && e2 < 1) {
-    o.v = 0.3 + 0.25 * pulse * (1 - e2) + (e2 > 0.75 ? 0.2 : 0)
-    o.mat = MAT.SNAG
+  const bl = blink(E.t, 1.8, 0.25, n.seed)
+  const ly = dy - CRATE_LAMP
+  const d = Math.sqrt(dx * dx + ly * ly)
+  if (d < 0.3 + 0.4 * E.mps) {
+    o.v = 0.3 + 0.9 * bl
+    o.mat = MAT.LOOT
     return o
   }
-  if (dy < 0.1 * r) {
-    const down = (0.1 * r - dy) / r
-    for (let i = 0; i < 6; i++) {
-      const xi = (i / 5 - 0.5) * 1.2 * r + 0.3 * down * Math.sin(dy * 0.9 + t * 1.1 + i * 1.7 + n.seed)
-      if (Math.abs(dx - xi) < lw) {
-        o.v = 0.32 * (1 - down / SNAG_DOWN) + 0.06
-        o.mat = MAT.SNAG
-        return o
-      }
-    }
+  if (ax < Math.max(0.06, 0.5 * E.mps) && dy > 0 && dy < CRATE_LAMP) {
+    o.v = 0.35
+    o.mat = MAT.HULL
+    return o
+  }
+  if (d < hr) {
+    const q = 1 - d / hr
+    o.v = 0.5 * bl * q * q
+    o.mat = MAT.LOOT
   }
   return o
 }

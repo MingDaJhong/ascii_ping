@@ -9,7 +9,7 @@
  *   4. 後面兩層海雪、魚的回波、魚（探照燈照到才看得見）
  *   5. 潛水艇（波前剛發出來掃過船身時，船身亮一圈）
  *   6. 氣泡、最前面一層海雪
- *   7. 關卡的環境（core/level/env.ts）：混濁的水、火山灰、冷霧、冰縫透下來的光、前面的浮冰、四周暗一點，
+ *   7. 關卡的環境（core/level/env.ts）：混濁的水、火山灰、冷霧、冰縫透下來的光、前面的碎屑和冰牆、四周暗一點，
  *      疊在所有東西上面（聲納看到的東西霧擋不太住）
  *   8. 每一格：平均亮度、材質、要不要細分挑字（field.ts 的 resolve）
  *
@@ -32,10 +32,15 @@ import { ATTEN, blipDecay, echoDecayFast, ORE_FADE, RANGE, RING_TAIL, ringAmp, r
 import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
 import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, TMAT, Y0 } from './terrain'
 import {
-  ACOUSTIC, beaconAt, snagAt, SNAG_DOWN, SNAG_PAD, BOMBS, bombAt, type Bomb, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE,
-  cliffDash, cliffXL, cliffXR, cliffYB, cliffYT, DOUBLE, EMBERS, emberAt, envCell, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
+  ACOUSTIC, beaconAt, crateAt, CRATE_H, CRATE_LAMP, CRATE_R, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE,
+  cliffDash, cliffXL, cliffXR, cliffYB, cliffYT, DOUBLE, EMBERS, emberAt, envCell, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, JET_CORE, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
   ventHalfW, ventSway, type Ember, type EnvCell, type FloeHit, type Lava, type Spot,
 } from './level/env'
+import { eachFrost, FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from './level/ice'
+import { wallAt, wallOver } from './level/icewall'
+import { relief, RELIEF_M, RELIEF_N } from './level/relief'
+import { newSmokeCell, smokeCell, smokeDim, smokeFrame, smokeOver, spreadAt } from './level/smoke'
+import { newRock, type Puff, PUFF_BIG, puffAt, puffsFor, rockAt, type RockHit, rockOf } from './level/rock'
 import { BODY_MID } from './level/plan'
 import type { World } from './world'
 
@@ -175,6 +180,7 @@ export function envOf(w: World, v: View, W: number, H: number, out: EnvFrame): E
   // 濁水開燈的反光（env.ts 的 GLARE_V）：探照燈的燈頭亮著就算（轉身轉到一半、光錐畫不出來的時候泥沙一樣被照亮）
   E.glare = w.lampOn ? 1 : 0
   E.dark = w.dark
+  smokeFrame(E, v.x0)
   return E
 }
 
@@ -351,7 +357,13 @@ export class Renderer {
   private envV = new Float32Array(1)
   private envMat = new Uint8Array(1)
   private envShaft = new Float32Array(1)
-  // overlay 一列格子用的：浮冰碰不碰得到、四周的暗
+  /** 每一格從火山口散開來的黑煙蓋滿多少、在盆地上面的豎井裡多濃（跟霧一起算：雜訊、水域的權重共用） */
+  /** 前景的冰牆：每一格離前層、後層的洞緣幾公尺 */
+  private wallF = new Float32Array(1)
+  private wallB = new Float32Array(1)
+  private envSpread = new Float32Array(1)
+  private envChim = new Float32Array(1)
+  // overlay 一列格子用的：碎屑碰不碰得到、四周的暗
   private cellFloe = new Uint8Array(1)
   private cellVig = new Float32Array(1)
   private floeRow = new FloeCells(1)
@@ -361,9 +373,12 @@ export class Renderer {
   private readonly ec: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0, a: 0 }
   private readonly spot: Spot = { v: 0, mat: 0 }
   private readonly lava: Lava = { g: 0, l: 0 }
-  private readonly fh: FloeHit = { a: 0, v: 0, m: 0 }
+  private readonly fh: FloeHit = { a: 0, v: 0 }
+  private readonly sc = newSmokeCell()
   private readonly ember: Ember = { x: 0, y: 0, v: 0 }
-  private readonly bomb: Bomb = { x: 0, y: 0, r: 0, v: 0, vx: 0, vy: 0 }
+  private readonly rock = newRock()
+  private readonly rockHit: RockHit = { v: 0, m: 0 }
+  private readonly puff: Puff = { x: 0, y: 0, v: 0, m: 0, big: false }
 
   /** densK：密度設定（1～2.5），海雪的數量跟著多一點 */
   render(w: World, W: number, H: number, densK = 1): Field {
@@ -377,6 +392,10 @@ export class Renderer {
       this.envV = new Float32Array(W * H)
       this.envMat = new Uint8Array(W * H)
       this.envShaft = new Float32Array(W * H)
+      this.wallF = new Float32Array(W * H)
+      this.wallB = new Float32Array(W * H)
+      this.envSpread = new Float32Array(W * H)
+      this.envChim = new Float32Array(W * H)
     }
     if (this.cellVig.length !== W) {
       this.cellFloe = new Uint8Array(W)
@@ -424,8 +443,11 @@ export class Renderer {
     this.sub(w)
     lap(4)
     this.bubbles(w)
+    if (E.frosty) this.frost(snowK)
     this.snow(w, 2, snowK)
+    if (E.smoky) this.smoke()
     if (E.on) this.overlay()
+    if (E.walled) this.wall()
     const em = w.emi
     if (em > 0) this.emi(em, w.t)
     resolve(f)
@@ -533,6 +555,10 @@ export class Renderer {
     // 發光的路標：畫面附近有才算；眼睛適應黑暗了多少
     const hasLume = E.nLume > 0
     const lk = lumeK(E.dark)
+    const RL = E.icy ? relief() : null // 冰的切面
+    // 結冰的岩石：外面那圈霜、冰和岩石交界的暗線多寬（取樣點很大的話霜至少一點寬、暗線不畫）
+    const rimW = Math.max(ICED.RIM, 0.9 * mps)
+    const seamW = mps < ICED.SEAM ? ICED.SEAM : 0
     let ck = NaN
     let ch: ReturnType<typeof terrain.chunk> | null = null
     for (let j = 0; j < H; j++) {
@@ -618,6 +644,7 @@ export class Renderer {
             let ore = false
             let glint = false
             let chg = false
+            let iced = false
             // 帶電礦石的火花照地形格擲（跟金屬顆粒一樣）：這一格的 x、y（地形格）
             let ca = 0
             let cb = 0
@@ -631,9 +658,10 @@ export class Renderer {
               ice = tm === TMAT.ICE
               ore = tm === TMAT.ORE
               chg = tm === TMAT.CHARGE
+              iced = tm === TMAT.ICED
               ca = a + kk * CHUNK
               cb = b
-              if (ore) glint = hashInt(a + kk * CHUNK, b, 31) >>> 24 < ORE_GLINT
+              if (ore || iced) glint = hashInt(a + kk * CHUNK, b, 31) >>> 24 < (ore ? ORE_GLINT : ICED.GLINT)
               // 火山口的熔岩、被照紅的岩壁（只在表面：跟回波一樣 SKIN_FADE 以內）
               if (E.nVolc > 0 && ds > -SKIN_FADE) lavaAt(E, x, y, ds, ch.nx[o], ch.ny[o], lava)
               const A = ch.echoA[e]
@@ -657,16 +685,37 @@ export class Renderer {
             // 探照燈照到的岩石：紋路、岩層、朝著燈的那一面比較亮；照進表面一點，越深越暗
             let lit = 0
             let layer = false
+            // 冰自己透出來的藍光（只有表面）；冰一片一片平的切面多亮（level/ice.ts）
+            let ig = 0
+            let fc = 0
+            if (ice && RL && (rq > 0.004 || ds > -ICE_SKIN)) {
+              fc = RL[4 * ((Math.floor(y / (ICE_Q * ICE_TALL)) & RELIEF_M) * RELIEF_N + (Math.floor(x / ICE_Q) & RELIEF_M)) + 3] / 255
+              if (ds > -ICE_SKIN) ig = ICE_GLOW * (0.2 + 0.8 * fc) * (1 + ds / ICE_SKIN)
+            }
+            // 結冰的岩石（level/ice.ts 的 ICED）：這一點在外面那層冰裡多深（正的在冰裡，負的是露出來的岩石）、是不是亮的那一面
+            let crust = -1
+            let white = false
+            if (iced && (rq > 0.004 || (RL && ds > -ICE_SKIN))) {
+              fc = RL ? RL[4 * ((Math.floor((ICED.FINE * y) / ICE_Q) & RELIEF_M) * RELIEF_N + (Math.floor((ICED.FINE * x) / ICE_Q) & RELIEF_M)) + 3] / 255 : 0.5
+              crust = ds + ICED.T * (vnoise2(x * CHG_VEIN, y * CHG_VEIN, ICED.SEED) - ICED.BARE) + ICED.PLATE * (fc - 0.5)
+              if (crust > 0 && ds > -ICE_SKIN) ig = ICED.GLOW * ICE_GLOW * (0.2 + 0.8 * fc) * (1 + ds / ICE_SKIN)
+            }
             if (rq > 0.004) {
-              // 岩層：一層一層、微微起伏的帶子，顏色偏鏽紅（只有探照燈看得到，聲納只看得到形狀）
-              const lv = y * 0.4 + 2.5 * vnoise2(x * 0.035, y * 0.03, 57)
-              layer = lv - Math.floor(lv) < 0.3
-              const tex = vnoise2(x * 1.1, y * 1.1, 41)
               if (ice) {
-                // 冰：比岩石平滑（紋理淡），光照得進去比較深；岩層那幾條變成冰裡一道一道的亮紋
-                lit = rq * ROCK_LIT * (0.5 + 0.5 * face) * (0.75 + 0.3 * tex) * Math.exp(ds / ICE_DEPTH)
-                if (layer) lit *= 1.18
+                // 冰：一片一片的切面，光照得進去比較深
+                lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * (0.3 + fc) * Math.exp(ds / ICE_DEPTH)
+              } else if (crust > 0) {
+                // 包在岩石外面的冰：最外面一圈霜、一片一片的切面、跟岩石交界的暗線
+                const rim = ds > -rimW
+                glint = glint && face > 0.4
+                white = rim || glint || fc > ICED.DARK
+                lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * Math.exp(ds / ICED.DEPTH) *
+                  (glint ? ICED.GLINT_V : rim ? ICED.RIM_V : (ICED.F0 + ICED.F1 * fc) * (crust < seamW ? ICED.SEAM_V : 1))
               } else {
+                // 岩層：一層一層、微微起伏的帶子，顏色偏鏽紅（只有探照燈看得到，聲納只看得到形狀）
+                const lv = y * 0.4 + 2.5 * vnoise2(x * 0.035, y * 0.03, 57)
+                layer = lv - Math.floor(lv) < 0.3
+                const tex = vnoise2(x * 1.1, y * 1.1, 41)
                 lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * (0.5 + 0.65 * tex) * Math.exp(ds / BEAM_DEPTH)
                 // 礦石：暗一點的金屬色（沒有岩層）；金屬顆粒朝著燈的那一面特別亮，燈掃過去的時候一閃一閃
                 if (ore) {
@@ -677,6 +726,11 @@ export class Renderer {
                 else if (chg) {
                   lit *= 0.75
                   layer = false
+                }
+                // 冰沒蓋到的岩石：暗一點，岩層的縫裡結了一條一條的冰
+                else if (iced) {
+                  layer = lv - Math.floor(lv) < ICED.VEIN
+                  lit *= layer ? ICED.VEIN_V : ICED.ROCK_V
                 }
                 else if (layer) lit *= 1.12
               }
@@ -698,16 +752,18 @@ export class Renderer {
             }
             // 發光的路標（關燈、眼睛適應黑暗才看得清楚）
             const lg = hasLume && ch && ds > -LUME_SKIN ? lumeAt(E, x, y, ds, ca, cb, t, lk) : 0
-            sv[k] = ev + lit + lava.g + lava.l + cg + lg
+            sv[k] = ev + lit + lava.g + lava.l + cg + lg + ig
             // 顏色：探照燈照到的是岩石本來的顏色（光有回波的一半亮就算照到），只有聲納看到的才是綠色；
             // 熔岩、被熔岩照紅的比較亮的話用熔岩的顏色；帶電礦石的光（火花）、發光的路標比回波、照到的岩石亮的話用它的顏色
             if (lava.g > 0.05 && lava.g >= lava.l && lava.g > ev && lava.g > lit) sm[k] = MAT.LAVA
             else if (lava.l > 0.04 && lava.l > ev && lava.l > lit) sm[k] = MAT.LAVA_LIT
             else if (cg > 0.04 && (spark || (cg > ev && cg > lit * 0.6))) sm[k] = spark ? MAT.ZAP : MAT.CHARGE
             else if (lg > 0.03 && lg > ev && lg > lit * 0.6) sm[k] = MAT.LUME
+            else if (ig > 0.02 && ig > ev && ig > lit) sm[k] = MAT.ICE_FG
             else {
               sm[k] = lit * 2 >= ev
-                ? ice ? MAT.ICE : ore ? (glint ? MAT.ORE_GLINT : MAT.ORE) : layer ? MAT.ROCK_LAYER : MAT.ROCK
+                ? ice ? MAT.ICE : iced ? (crust > 0 ? (white ? MAT.ICE : MAT.ICE_FG) : layer ? MAT.ICE : MAT.ROCK_ICED)
+                  : ore ? (glint ? MAT.ORE_GLINT : MAT.ORE) : layer ? MAT.ROCK_LAYER : MAT.ROCK
                 : age < 0.35 ? MAT.ECHO_HOT : MAT.ECHO
             }
             so[k] = OBJ.ROCK
@@ -990,25 +1046,68 @@ export class Renderer {
     for (let i = 0; i < W; i++) {
       const x = this.x0 + (i * SX + SX / 2) * mps
       for (let j = 0, q = i; j < H; j++, q += W) {
-        envCell(E, x, this.y0 - (j * SY + SY / 2) * mps, haze[q], ec)
+        const y = this.y0 - (j * SY + SY / 2) * mps
+        envCell(E, x, y, haze[q], ec)
         this.envM[q] = ec.m
         this.envA[q] = ec.a
         this.envV[q] = ec.v
         this.envMat[q] = ec.mat
         this.envShaft[q] = ec.shaft
+        this.envSpread[q] = E.cellSmoke > 0 ? spreadAt(E, x, y, E.cellSmoke, E.cellChim) : 0
+        this.envChim[q] = E.cellChim
       }
     }
+  }
+
+  /**
+   * 黑煙（level/smoke.ts）：每一格先看蓋滿多少，有煙的格子一個取樣點一個取樣點查煙團的圖樣。
+   * 在潛水艇後面（船只蒙上一點點）；岩石擋得住煙，不畫在岩石上，只讓後面的岩壁暗一點
+   */
+  private smoke(): void {
+    const { field: f, env: E, sc, beam, envSpread, envChim, mps, x0, y0 } = this
+    const { W, H, SW, so } = f
+    const cw = SX * mps
+    const ch = SY * mps
+    for (let j = 0, q = 0; j < H; j++) {
+      for (let i = 0; i < W; i++, q++) {
+        const k0 = j * SY * SW + i * SX
+        let dry = true
+        for (let n = 0; n < SY && dry; n++) dry = so[k0 + n * SW] === OBJ.ROCK && so[k0 + n * SW + 1] === OBJ.ROCK
+        if (!smokeCell(E, x0 + (i + 0.5) * cw, y0 - (j + 0.5) * ch, envSpread[q], envChim[q], dry, sc)) continue
+        if (dry) smokeDim(f, k0, sc)
+        else smokeOver(E, f, k0, x0 + i * cw, y0 - j * ch, mps, sc, beam[q])
+      }
+    }
+  }
+
+  /** 冰晶（level/ice.ts）：往上飄、轉到對著光的那一下閃一下；探照燈照到的一片亮晶晶 */
+  private frost(densK: number): void {
+    const f = this.field
+    const { sv, sm, so } = f
+    const x1 = this.x0 + f.SW * this.mps
+    const yb = this.y0 - f.H * SY * this.mps
+    const { ex, ey, glare } = this.env
+    eachFrost(this.env, this.x0, yb, x1, this.y0, densK, (x, y, fl) => {
+      const k = this.sampleOf(x, y)
+      if (k < 0 || so[k] !== OBJ.WATER) return
+      let lamp = this.beam[this.cellOf(k)]
+      if (glare > 0) lamp += glare * FROST_GLARE * Math.exp(-Math.sqrt((x - ex) * (x - ex) + (y - ey) * (y - ey)) / FROST_GLARE_R)
+      const v = FROST_V + FROST_FLASH * fl + lamp * (0.4 + FROST_LAMP * fl)
+      if (v <= sv[k]) return
+      sv[k] = v
+      sm[k] = MAT.SHAFT
+    })
   }
 
   /** 熱水柱、火山的噴發柱、信標（海水上；在潛水艇後面） */
   private hazards(): void {
     this.jets()
     if (this.env.beacon) this.beacon()
-    if (this.env.nSnag > 0) this.snags()
+    if (this.env.nCrate > 0) this.crates()
   }
 
   /**
-   * 熱水柱、噴發柱：每一列只看噴到那一列的範圍（越高越寬），範圍裡的海水取樣點用 jetAt 一次加上全部的
+   * 熱水柱、噴發柱底下燒紅的那一段：每一列只看噴到那一列的範圍（越高越寬），範圍裡的海水取樣點用 jetAt 一次加上全部的
    * （幾個噴口重疊的地方加起來，跟 GPU 版一樣）
    */
   private jets(): void {
@@ -1029,7 +1128,7 @@ export class Renderer {
       const c = E.volcs[k]
       if (c.erupt <= 0) continue
       yLo = Math.min(yLo, c.y - 1)
-      yHi = Math.max(yHi, c.y + c.H)
+      yHi = Math.max(yHi, c.y + Math.min(c.H, JET_CORE * c.s6))
     }
     if (!(yLo < yHi)) return
     const j0 = Math.max(0, Math.floor((this.y0 - yHi) / mps))
@@ -1050,7 +1149,7 @@ export class Renderer {
       for (let k = 0; k < E.nVolc; k++) {
         const c = E.volcs[k]
         const h = y - c.y
-        if (c.erupt <= 0 || h < -1 || h > c.H) continue
+        if (c.erupt <= 0 || h < -1 || h > c.H || h > JET_CORE * c.s6) continue
         const hp = Math.max(h, 0)
         const sw = plumeSway(c, hp, E.t)
         const hw = plumeHalfW(c, hp) + mps
@@ -1128,24 +1227,25 @@ export class Renderer {
     return m
   }
 
-  /** 漂流網、纏絲水母（env.ts 的 snagAt）：每一團只看它的框裡的海水取樣點 */
-  private snags(): void {
+  /** 打撈箱（env.ts 的 crateAt）：每一個只看它的框（箱子加上燈的光暈）裡的海水取樣點 */
+  private crates(): void {
     const { field: f, env: E, spot } = this
     const { SW, sv, sm, so } = f
     const SH = f.H * SY
     const mps = this.mps
     const x0 = this.x0
-    for (let k = 0; k < E.nSnag; k++) {
-      const n = E.snags[k]
-      const i0 = Math.max(0, Math.floor((n.x - n.r - SNAG_PAD - x0) / mps))
-      const i1 = Math.min(SW - 1, Math.ceil((n.x + n.r + SNAG_PAD - x0) / mps))
-      const j0 = Math.max(0, Math.floor((this.y0 - (n.y + n.r + SNAG_PAD)) / mps))
-      const j1 = Math.min(SH - 1, Math.ceil((this.y0 - (n.y - SNAG_DOWN * n.r)) / mps))
+    const hr = CRATE_R - CRATE_LAMP
+    for (let k = 0; k < E.nCrate; k++) {
+      const n = E.crates[k]
+      const i0 = Math.max(0, Math.floor((n.x - hr - x0) / mps))
+      const i1 = Math.min(SW - 1, Math.ceil((n.x + hr - x0) / mps))
+      const j0 = Math.max(0, Math.floor((this.y0 - (n.y + CRATE_R)) / mps))
+      const j1 = Math.min(SH - 1, Math.ceil((this.y0 - (n.y - CRATE_H)) / mps))
       for (let j = j0; j <= j1; j++) {
         const y = this.y0 - (j + 0.5) * mps
         for (let i = i0, q = j * SW + i0; i <= i1; i++, q++) {
           if (so[q] !== OBJ.WATER) continue
-          snagAt(E, k, x0 + (i + 0.5) * mps, y, spot)
+          crateAt(E, k, x0 + (i + 0.5) * mps, y, spot)
           if (spot.v > sv[q]) {
             sv[q] = spot.v
             sm[q] = spot.mat
@@ -1198,11 +1298,11 @@ export class Renderer {
   }
 
   /**
-   * 火山噴出來的熔岩碎塊（一個取樣點一顆，在海水上）、火山彈（一顆是一個圓：中間亮、邊上暗一點，
-   * 跟 GPU 版的 SPRITE_FRAG 一樣：圓外面半個取樣點以內畫一半亮）
+   * 火山噴出來的熔岩碎塊（一個取樣點一顆，在海水上）、火山彈（level/rock.ts）：後面拖一串氣泡，石頭本身是實心的，
+   * 再暗也蓋住後面的東西（so 記成 OBJ.BOMB，後面畫的海雪、氣泡就不會畫到它上面）；兩顆疊在一起的話後面那顆（號碼大的）在前面
    */
   private embers(): void {
-    const { field: f, env: E, ember: o, bomb: b } = this
+    const { field: f, env: E, ember: o, rock, rockHit: hit, puff, beam } = this
     const { sv, sm, so } = f
     const mps = this.mps
     for (let n = 0; n < E.nVolc; n++) {
@@ -1217,37 +1317,41 @@ export class Renderer {
         }
       }
       if (c.type !== BURST && c.type !== DOUBLE) continue
+      const np = puffsFor(mps)
       for (let e = 0; e < BOMBS; e++) {
-        if (!bombAt(c, e, b)) continue
-        const nn = Math.ceil(b.r / mps)
-        const ci = Math.floor((b.x - this.x0) / mps)
-        const cj = Math.floor((this.y0 - b.y) / mps)
-        for (let dj = -nn; dj <= nn; dj++) {
-          for (let di = -nn; di <= nn; di++) {
-            const i = ci + di
-            const j = cj + dj
-            if (i < 0 || j < 0 || i >= f.SW || j >= f.H * SY) continue
-            const d = Math.hypot(this.x0 + (i + 0.5) * mps - b.x, this.y0 - (j + 0.5) * mps - b.y)
-            if (d > b.r + 0.5 * mps) continue
-            const k = j * f.SW + i
-            if (so[k] !== OBJ.WATER) continue
-            const v = b.v * (d < b.r ? 1 - 0.35 * (d / b.r) : 0.5)
-            if (v > sv[k]) {
-              sv[k] = v
-              sm[k] = MAT.EMBER
-            }
+        if (!rockOf(c, e, mps, rock)) continue
+        for (let p = 0; p < np; p++) {
+          if (!puffAt(rock, p, np, puff)) continue
+          const k = this.sampleOf(puff.x, puff.y)
+          if (k < 0) continue
+          const n1 = puff.big && mps < PUFF_BIG && (k + 1) % f.SW !== 0 ? 2 : 1
+          for (let q = 0; q < n1 * n1; q++) {
+            const a = k + (q & 1) + (q >> 1) * f.SW
+            if (a >= sv.length || so[a] !== OBJ.WATER || puff.v <= sv[a]) continue
+            sv[a] = puff.v
+            sm[a] = puff.m
+          }
+        }
+        const nn = Math.ceil(rock.reach / mps)
+        const ci = Math.floor((rock.x - this.x0) / mps)
+        const cj = Math.floor((this.y0 - rock.y) / mps)
+        const i1 = Math.min(f.SW - 1, ci + nn)
+        const j1 = Math.min(f.H * SY - 1, cj + nn)
+        for (let j = Math.max(0, cj - nn); j <= j1; j++) {
+          const dy = this.y0 - (j + 0.5) * mps - rock.y
+          for (let i = Math.max(0, ci - nn), k = j * f.SW + i; i <= i1; i++, k++) {
+            if (so[k] === OBJ.ROCK || so[k] === OBJ.SUB) continue
+            rockAt(rock, this.x0 + (i + 0.5) * mps - rock.x, dy, mps, beam[(j >> 2) * f.W + (i >> 1)], hit)
+            if (hit.v < 0) continue
+            sv[k] = hit.v
+            sm[k] = hit.m
+            so[k] = OBJ.BOMB
           }
         }
       }
     }
   }
 
-  /**
-   * 疊在所有東西上面：冰縫透下來的光（只加在海水上）、霧（聲納看到的東西擋得比較少）、前面的浮冰、四周暗一點。
-   * GPU 版在挑字那一步（CELL_FRAG）對每個取樣點做一樣的事。
-   * 一列格子一列格子做：先算每一格的（浮冰碰不碰得到、四周的暗），再照記憶體的順序走這一列的取樣點；
-   * 碰得到浮冰的格子另外一個迴圈（floes）疊浮冰、乘四周的暗（浮冰的程式放在主迴圈裡會讓整個迴圈變慢）
-   */
   /**
    * 過載斷電的電波紋（見 EMI_LINES）：疊在所有東西上面（是螢幕被干擾，不是世界裡的東西）。
    * 波浪線的高度只跟欄有關：每一欄先算好（emiY），取樣點只比距離（每個取樣點算三次 sin 的話整格多 4～5 毫秒）
@@ -1287,6 +1391,12 @@ export class Renderer {
     }
   }
 
+  /**
+   * 疊在所有東西上面：冰縫透下來的光（只加在海水上）、霧（聲納看到的東西擋得比較少）、前面的碎屑、四周暗一點。
+   * GPU 版在挑字那一步（CELL_FRAG）對每個取樣點做一樣的事。
+   * 一列格子一列格子做：先算每一格的（碎屑碰不碰得到、四周的暗），再照記憶體的順序走這一列的取樣點；
+   * 碰得到碎屑的格子另外一個迴圈（floes）疊碎屑、乘四周的暗（碎屑的程式放在主迴圈裡會讓整個迴圈變慢）
+   */
   private overlay(): void {
     const { field: f, env: E } = this
     const { W, H, SW, sv, sm, so } = f
@@ -1304,7 +1414,7 @@ export class Renderer {
       let any = false
       for (let i = 0; i < W; i++) {
         cellVig[i] = vignette(i, j, W, H)
-        // 浮冰：每一格看一次（floeCell 記下這一格每塊冰的狀況）
+        // 碎屑：每一格看一次（floeCell 記下這一格每塊碎屑的狀況）
         const on = floes && floeCell(E, this.x0 + (i + 0.5) * cw, yc, half, floeRow, i)
         cellFloe[i] = on ? 1 : 0
         if (on) any = true
@@ -1317,7 +1427,7 @@ export class Renderer {
           const fv = envV[q]
           const shaft = envShaft[q]
           const floe = cellFloe[i] === 1
-          // 有浮冰的格子先不乘四周的暗（floes 疊完浮冰再乘）
+          // 有碎屑的格子先不乘四周的暗（floes 疊完碎屑再乘）
           const vig = floe ? 1 : cellVig[i]
           if (m === 0 && fv === 0 && shaft === 0) {
             if (floe) {
@@ -1354,7 +1464,7 @@ export class Renderer {
     }
   }
 
-  /** 第 jj 列取樣點：碰得到浮冰的格子疊上浮冰（聲納看到的東西擋得比較少），再乘四周的暗 */
+  /** 第 jj 列取樣點：碰得到碎屑的格子疊上碎屑（聲納看到的東西擋得比較少），再乘四周的暗 */
   private floes(jj: number): void {
     const { field: f, env: E, fh, cellFloe, cellVig, floeRow, acRow } = this
     const { W, SW, sv, sm } = f
@@ -1369,11 +1479,29 @@ export class Renderer {
         floeAt(E, this.x0 + (i * SX + sx + 0.5) * mps, y, floeRow, i, fh)
         if (fh.a > 0) {
           const kf = 1 - fh.a * (acRow[i * SX + sx] === 1 ? 0.55 : 1)
-          if (fh.v > v * kf) sm[k] = fh.m
+          if (fh.v > v * kf) sm[k] = MAT.DEBRIS
           v = v * kf + fh.v
         }
         sv[k] = v * vig
       }
+    }
+  }
+
+  /** 前景的冰牆（level/icewall.ts）：先算每一格離洞緣幾公尺，再一列一列疊上去 */
+  private wall(): void {
+    const { field: f, env: E, wallF, wallB, beam, cellVig, mps, y0 } = this
+    const { W, H } = f
+    for (let j = 0, q = 0; j < H; j++) {
+      const y = y0 - (j + 0.5) * SY * mps
+      for (let i = 0; i < W; i++, q++) {
+        const px = (i + 0.5) * SX * mps
+        wallF[q] = wallAt(E, 0, px, y)
+        wallB[q] = wallAt(E, 1, px, y)
+      }
+    }
+    for (let j = 0; j < H; j++) {
+      for (let i = 0; i < W; i++) cellVig[i] = vignette(i, j, W, H)
+      wallOver(E, f, j, wallF, wallB, beam, cellVig)
     }
   }
 

@@ -104,7 +104,7 @@ describe('緊急吹除', () => {
   /** 停在沒有水流、離岩壁很遠的地方，船身斜 ang */
   const tilted = (ang: number): World => {
     const p = planLevel(1)
-    const w = new World(1, 0, { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [], snags: [], charges: [], cliffs: [] })
+    const w = new World(1, 0, { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [], charges: [], cliffs: [] })
     w.terrain.sdf = () => 100
     w.autoPing = false
     w.teleport(0, 0, 1)

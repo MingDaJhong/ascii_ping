@@ -55,7 +55,7 @@ const s2 = performance.now()
 
 if (process.env.SHOW === 'mat' || process.env.SHOW === 'obj') {
   const names = Object.keys(MAT)
-  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObdjo$cqZQyC'
+  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObd5o$cqZQyCM1234'
   const lines: string[] = []
   for (let j = 0; j < H; j++) {
     let line = ''
@@ -63,7 +63,7 @@ if (process.env.SHOW === 'mat' || process.env.SHOW === 'obj') {
       const q = j * W + i
       if (process.env.SHOW === 'obj') {
         const k = j * SY * f.SW + i * SX
-        line += f.so[k] === OBJ.SUB ? '#' : f.so[k] === OBJ.ROCK ? ':' : ' '
+        line += f.so[k] === OBJ.SUB ? '#' : f.so[k] === OBJ.ROCK ? ':' : f.so[k] === OBJ.BOMB ? 'o' : ' '
       } else line += f.val[q] < 0.03 ? ' ' : LETTERS[f.mat[q]] ?? '?'
     }
     lines.push(line)

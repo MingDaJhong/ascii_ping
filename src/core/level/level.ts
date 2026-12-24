@@ -139,7 +139,7 @@ export class Level {
   /**
    * 潛水艇附近現在有什麼要注意的（畫面上一小行；沒有 = null）。最要緊的先說。
    * 只寫一個短句、不寫數字和說明：長句子眼睛會離開船（多少 % 看左上的船況，怎麼修看船上方的提示）。
-   * 畫面上看得到的不寫（浮冰、泥沙、濃煙、混濁的水、海流；火山、熱泉要噴了、噴發中、地震），
+   * 畫面上看得到的不寫（冰牆、泥沙、黑煙、混濁的水、海流；火山、熱泉要噴了、噴發中、地震），
    * 船殼受損也不寫（左上的「船殼」七成以上變紅，以前一直掛著一行字，很吵）
    */
   warning(w: World): string | null {
@@ -167,10 +167,6 @@ export class Level {
       if (s.a > 0 && Math.abs(s.x - x) < 110 && (s.x - x) * s.dir < s.w) return '濁流'
     }
     if (w.hullIce > 0.5) return '船殼結冰'
-    // 漂流網、纏絲水母在濁水裡看不清楚，靠近的時候講一聲
-    for (const n of this.plan.snags) {
-      if (Math.abs(n.x - x) < 45 && Math.abs(n.y - yc) < 30) return n.kind === 1 ? '附近有纏絲水母' : '附近有漂流網'
-    }
     if (w.icing > 0.15) return '螺旋槳結冰'
     return null
   }

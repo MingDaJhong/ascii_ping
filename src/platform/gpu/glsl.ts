@@ -10,7 +10,9 @@
  *   blur   光暈：每格發多少光，橫的、直的各模糊幾次（platform/calibrate.ts 的 boxBlur，邊緣外面當成 0）
  *
  * 關卡的環境（core/level/env.ts）分散在這幾步：light 同時算每一格的霧（ENV_CELL 的 envCell，第二個輸出）；
- * field 畫冰、熔岩、熱水柱、噴發柱、信標（ENV_FIELD）；sprite 畫熔岩碎塊；cell 把霧、冰縫的光、浮冰、四周的暗疊到每個取樣點
+ * zone 算每一格的黑煙、離前景冰牆的洞緣幾公尺（ZONE_FRAG；畫面附近都沒有就跳過）；
+ * field 畫冰、熔岩、熱水柱、噴發柱、信標（ENV_FIELD）；sprite 畫熔岩碎塊；
+ * cell 把霧、黑煙、冰縫的光、碎屑、前景的冰牆、四周的暗疊到每個取樣點
  *
  * 常數都從 core/ 拿（下面的 consts()），改 core/ 的常數兩邊一起變；公式改了要兩邊一起改。
  * 世界的 x 一直往右長（開一小時就幾萬公尺），float32 不夠準：所以 shader 裡的 x 一律是「離畫面左邊幾公尺」，
@@ -35,9 +37,15 @@ import {
 } from '../../core/sub'
 import { CHUNK, CHUNK_M, DMAX, ROWS, SKIN, STRIDE, TEX, Y0, Y1 } from '../../core/terrain'
 import {
-  BOMB_G, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE, COLD_FOG, DOUBLE, EMBERS, FLOE_A, FOG_F, ICE_FOG, MURK, NCLIFF, NFLOE,
-  CRATE_H, CRATE_LAMP, CRATE_R, CRATE_W, NSNAG, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SNAG_DOWN, SNAG_PAD, STREAK_F, GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
+  BOMB_G, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE, DOUBLE, EMBERS, FLOE_A, FOG_F, JET_CORE, MURK, NCLIFF, NFLOE,
+  CRATE_H, CRATE_LAMP, CRATE_R, CRATE_W, NCRATE, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SHAFT_ON, SHAFT_V, SOOT, STREAK_F, WHITEOUT,
+  GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
 } from '../../core/level/env'
+import { FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_SEED, FROST_TILE, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from '../../core/level/ice'
+import { RELIEF_M } from '../../core/level/relief'
+import { ICE_THRU, ICICLE, SHEET_M, WALL, WALL_CAP } from '../../core/level/icewall'
+import { NSITE, PUFF_BIG, PUFF_HOT, PUFF_T, ROCK, ROCK_REACH, ROCK_SEED, SPINDLE_LUMP, TWIST } from '../../core/level/rock'
+import { CHIM_V, CLUMP_F, FLARE, FLOW_LEAN, FLOW_MAX, FLOW_Q, GLOW_R2, JET_CONE, LEAN_TOP, PHASE, SMOKE, SMOKE_SHAPE, SMOKE_THRU } from '../../core/level/smoke'
 import { GOAL_R } from '../../core/level/plan'
 import { GLOW } from '../screen'
 
@@ -61,6 +69,7 @@ ${mats}
 const int OBJ_WATER = ${OBJ.WATER};
 const int OBJ_ROCK = ${OBJ.ROCK};
 const int OBJ_SUB = ${OBJ.SUB};
+const int OBJ_BOMB = ${OBJ.BOMB};
 const int SX = ${SX};
 const int SY = ${SY};
 const float TEX = ${f(TEX)};
@@ -122,7 +131,7 @@ const int NVOLC = ${NVOLC};
 const int NZONE = ${NZONE};
 const int NFLOE = ${NFLOE};
 const int NVEIL = ${NVEIL};
-const int NSNAG = ${NSNAG};
+const int NCRATE = ${NCRATE};
 const int NCLIFF = ${NCLIFF};
 const float CLIFF_FRONT = ${f(CLIFF_FRONT)};
 const float CLIFF_WAVE = ${f(CLIFF_WAVE)};
@@ -291,15 +300,15 @@ uniform int u_nZone;
 uniform vec4 u_zone[NZONE];   // x0、x1、fog、ice
 uniform vec4 u_zone2[NZONE];  // top（冰層的底）、y0、y1、cold
 uniform vec4 u_zone3[NZONE];  // 濁流的前緣 x、寬、多強；火山的濃煙多濃
+uniform vec4 u_zoneF[NZONE];  // 冰晶暴多濃（冰層的霧）、火山的煙塵多濃（只變暗）、盆地上面的豎井從多高開始有煙
 uniform int u_nFloe;
 uniform vec4 u_floe[NFLOE];   // x、y、hx、hy（已經照視差、海流算好在畫面上的位置）
-uniform vec4 u_floe2[NFLOE];  // seed、kind（0 浮冰、1 泥沙碎屑）、fa（淡入淡出）
+uniform vec4 u_floe2[NFLOE];  // seed、fa（淡入淡出）
 uniform int u_nVeil;
 uniform vec4 u_veil[NVEIL];   // 一團團的泥沙：x、y、rx、ry
 uniform vec4 u_veil2[NVEIL];  // 多濃
-uniform int u_nSnag;
-uniform vec4 u_snag[NSNAG];   // 漂流網、纏絲水母：x、y、r、kind（0 漂流網、1 纏絲水母）
-uniform vec4 u_snag2[NSNAG];  // seed
+uniform int u_nCrate;
+uniform vec4 u_crate[NCRATE];  // 打撈箱：x、y、seed
 uniform int u_nCliff;
 uniform vec4 u_cliff[NCLIFF];  // 海中斷崖：x0、x1（離畫面左邊幾公尺）、下緣 yb、上緣 yt
 uniform vec4 u_cliff2[NCLIFF]; // 相位 ph
@@ -311,13 +320,25 @@ uniform vec2 u_nbT;           // 泥沙紋路的雜訊座標（(畫面左邊 - �
 
 `
 
-const ENV_CELL = `
+/** 黑煙（core/level/smoke.ts）：zone 算每一格蓋滿多少、往哪裡流（SMOKE_CELL），cell 算每個取樣點（SMOKE_AT） */
+const SMOKE_U = `
+uniform bool u_smoky;         // 畫面附近有沒有黑煙
+uniform vec4 u_smkN[NVOLC];   // 火山的 x、y、s^0.6、種子
+uniform vec4 u_smkP[NVOLC];   // 煙升到多高、流多快、噴多強、火山口到洞頂多高
+uniform vec4 u_flow;          // 煙團現在是第幾代（小數、整數）：慢慢冒的煙、噴發柱
+uniform vec4 u_flow2;         // 慢慢冒的煙的圖樣左右座標、出生時間差的兩個角度、一陣一陣往外冒的角度
+`
+
+/** 每一格的霧（light）、黑煙（zone）都要用的 */
+const ZONE_W = `
 /** 水域的權重（env.ts 的 zoneW）：Z = u_zone、Z2 = u_zone2 */
 float zoneW(vec4 Z, vec4 Z2, float x, float y) {
   if (x < Z.x - 15.0 || x > Z.y + 15.0 || y < Z2.y - 10.0 || y > Z2.z + 10.0) return 0.0;
   return sst(Z.x - 15.0, Z.x + 15.0, x) * sst(Z.y + 15.0, Z.y - 15.0, x) * sst(Z2.y - 10.0, Z2.y + 10.0, y) * sst(Z2.z + 10.0, Z2.z - 10.0, y);
 }
+`
 
+const ENV_CELL = `
 /**
  * 每一格的霧（env.ts 的 envCell）：回傳 霧多濃、霧多亮、材質 + 聲納看到的東西被擋多少（a，0～0.95：整數是材質、小數是 a）、冰縫的光
  */
@@ -327,7 +348,8 @@ vec4 envCell(float x, float y, float haze) {
   float fog = 0.0;
   float smoke = 0.0;
   float ice = 0.0;
-  float cold = 0.0;
+  float frz = 0.0;
+  float dim = 0.0;
   float top = 0.0;
   float wTop = 0.0;
   float surge = 0.0;
@@ -339,9 +361,10 @@ vec4 envCell(float x, float y, float haze) {
     if (w <= 0.0) continue;
     vec4 Z3 = u_zone3[k];
     fog += w * Z.z;
+    frz += w * u_zoneF[k].x;
+    dim += w * u_zoneF[k].y;
     if (Z3.w > 0.0) smoke += w * Z3.w * (0.5 + 0.5 * sst(Z2.y + 50.0, Z2.y + 5.0, y));
     ice += w * Z.w;
-    cold += w * Z2.w;
     if (w * Z.w > wTop) {
       wTop = w * Z.w;
       top = Z2.x;
@@ -373,49 +396,7 @@ vec4 envCell(float x, float y, float haze) {
     float q = dx * dx + dy * dy;
     if (q < 6.0) veil += u_veil2[k].x * exp(-q);
   }
-  // 火山灰、衝擊波揚起的泥沙（跟 CPU 一樣：先不乘雜訊、很遠的不算）
-  float ash = 0.0;
-  float ring = 0.0;
-  for (int k = 0; k < NVOLC; k++) {
-    if (k >= u_nVolc) break;
-    vec4 C = u_volc[k];
-    vec4 C3 = u_volc3[k];
-    vec4 C5 = u_volc5[k];
-    float dx = x - C.x;
-    float s6 = pow(u_volc4[k].x, 0.6);
-    if (C3.x > 0.0) {
-      float dy = y - (C.y + C3.z);
-      float q = (dx * dx + dy * dy * 1.8) / (C3.y * C3.y);
-      if (q < 12.0) {
-        float a = C3.x * 0.8 * exp(-q);
-        // 噴發柱裡面不要被火山灰蓋住（跟 env.ts 一樣：plumeSway、plumeHalfW）
-        if (C.z > 0.0) {
-          float hp = y - C.y;
-          if (hp > -1.0 && hp < C3.w) {
-            float hq = max(0.0, hp);
-            float r = abs(dx - sin(hq * 0.11 - t * 0.7 + u_volc2[k].w) * 0.12 * hq) / ((1.6 + 0.42 * min(hq, ${f(PLUME_W)})) * s6);
-            if (r < 1.0) a *= r * r;
-          }
-        }
-        ash = max(ash, a);
-      }
-    }
-    if (C5.y > 0.0) {
-      float q = (length(vec2(dx, y - C.y)) - C5.x) / 2.2;
-      if (q * q < 9.0) ring = max(ring, C5.y * 0.7 * exp(-q * q));
-    }
-    float fume = u_volc6[k].w;
-    if (fume > 0.01) {
-      float hp = y - C.y;
-      float Hf = min(26.0 * s6 + 8.0, 0.9 * C5.w);
-      if (hp > -2.0 && hp < Hf) {
-        float hq = max(0.0, hp);
-        float fx = dx / ((1.8 + 0.35 * hq) * s6);
-        if (fx * fx < 9.0) ash = max(ash, fume * 0.55 * exp(-fx * fx) * (1.0 - hq / Hf));
-      }
-    }
-  }
-  if (fog <= 0.0 && smoke <= 0.0 && ice <= 0.0 && cold <= 0.0 && ma <= 0.0 && mc <= 0.0 && veil <= 0.0 && surge <= 0.0 && ash <= 0.0 && ring <= 0.0) {
+  if (fog <= 0.0 && smoke <= 0.0 && ice <= 0.0 && frz <= 0.0 && ma <= 0.0 && mc <= 0.0 && veil <= 0.0 && surge <= 0.0) {
     return vec4(0.0, 0.0, float(M_SILT), 0.0);
   }
   float a = u_nbF.y + x * FOG_F;
@@ -424,41 +405,31 @@ vec4 envCell(float x, float y, float haze) {
   float yf = floor(yy);
   float n1 = vnoiseI(int(u_nbF.x) + int(af), a - af, int(yf), yy - yf, 61);
   float dens = ${f(MURK)} * ((fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4);
-  float smk = smoke * (0.35 + 0.8 * n1);
-  float dt = dens + smk;
+  float soot = ${f(SOOT)} * smoke + ${f(MURK)} * dim;
+  float snow = ${f(MURK)} * frz;
+  float dt = dens + soot + snow;
   float mz = 0.0;
   float glr = 0.0;
   if (dt > 0.0) {
     float d = length(vec2(x - u_eye.x, y - u_eye.y));
     mz = min(0.985, 1.0 - exp(-dt * (0.35 + d / 12.0) * (1.0 + 0.4 * dt)));
-    // 濁水開燈的反光（env.ts 的 GLARE_V）
-    if (u_glare > 0.0 && dens > 0.0) glr = u_glare * GLARE_V * min(1.0, dens) * exp(-d / GLARE_R) * sst(1.5, 6.0, d) * (0.55 + 0.9 * n1);
+    // 濁水、冰晶暴開燈的反光（env.ts 的 GLARE_V）
+    if (u_glare > 0.0 && dens + snow > 0.0) glr = u_glare * GLARE_V * min(1.0, dens + 0.3 * snow) * exp(-d / GLARE_R) * sst(1.5, 6.0, d) * (0.55 + 0.9 * n1);
   }
-  float mi = 0.0;
   float shaft = 0.0;
-  if (ice > 0.0 || cold > 0.0 || mc > 0.0) {
-    mi = (ice * ${f(ICE_FOG)} * sst(top - 26.0, top - 6.0, y) + cold * ${f(COLD_FOG)}) * (0.5 + n1) + mc;
-    if (ice > 0.0) {
-      float sa = u_nbS.y + (x + 0.45 * (top - y)) * SHAFT_F;
-      float sf = floor(sa);
-      float st = t * 0.05;
-      float stf = floor(st);
-      float ray = vnoiseI(int(u_nbS.x) + int(sf), sa - sf, int(stf), st - stf, 63);
-      shaft = ice * sst(top - 46.0, top - 3.0, y) * ray * ray * ray * 0.55;
-    }
+  if (ice > 0.0) {
+    float sa = u_nbS.y + (x + 0.45 * (top - y)) * SHAFT_F;
+    float sf = floor(sa);
+    float st = t * 0.05;
+    float stf = floor(st);
+    float ray = vnoiseI(int(u_nbS.x) + int(sf), sa - sf, int(stf), st - stf, 63) - ${f(SHAFT_ON)};
+    if (ray > 0.0) shaft = ice * sst(top - 44.0, top - 6.0, y) * (${f(SHAFT_V)} + 0.4 * ray) * min(1.0, ray / 0.03);
   }
-  float lava = 0.0;
-  ma = max(ma, max(ash * (0.5 + n1), ring * (0.6 + 0.6 * n1)));
-  float mr = max(ma, 0.2 * min(1.0, smk));
-  if (mr > 0.0) {
-    for (int k = 0; k < NVOLC; k++) {
-      if (k >= u_nVolc) break;
-      vec4 C = u_volc[k];
-      lava += u_volc2[k].x * 0.45 * exp(-length(vec2(x - C.x, y - C.y)) / (9.0 * sqrt(pow(u_volc4[k].x, 0.6))));
-    }
-  }
-  float m = min(0.985, 1.0 - (1.0 - mz) * (1.0 - min(0.9, mi)) * (1.0 - min(0.95, ma)));
-  int mat = mz >= mi && mz >= ma ? (smk > dens ? M_ASH : M_SILT) : mi >= ma ? (mc > mi * 0.5 ? M_BRINE : M_ICE_FG) : M_ASH;
+  float m = min(0.985, 1.0 - (1.0 - mz) * (1.0 - min(0.9, mc)) * (1.0 - ma));
+  float own = dt > 0.0 ? mz * dens / dt : 0.0;
+  float gs = dt > 0.0 ? mz * snow / dt : 0.0;
+  float g = min(0.985, 1.0 - (1.0 - own) * (1.0 - min(0.9, mc)) * (1.0 - ma));
+  int mat = mz >= mc && mz >= ma ? (snow > dens ? M_SHAFT : M_SILT) : mc >= ma ? M_BRINE : M_ASH;
   float streak = 0.0;
   if (dens > 0.05) {
     float a2 = u_nbT.y + x * STREAK_F;
@@ -468,20 +439,301 @@ vec4 envCell(float x, float y, float haze) {
     float n2 = vnoiseI(int(u_nbT.x) + int(a2f), a2 - a2f, int(y2f), y2 - y2f, 65);
     streak = min(1.0, dens) * sst(0.58, 0.9, n2) * (0.09 + 0.1 * surge);
   }
-  float grain = m * (0.035 + 0.07 * n1) + streak;
-  float lit = m * haze * (0.9 + 0.8 * min(1.0, dt));
-  float glow = mr * lava * 0.9;
-  if (glow > 0.03 && glow > 1.5 * (grain + lit + glr)) mat = M_EMBER;
-  float ac = min(0.95, 0.35 * m + (u_glare > 0.0 && dt > 0.0 ? GLARE_HIDE * u_glare * mz * (dens / dt) : 0.0));
-  return vec4(m, grain + lit + glow + glr, float(mat) + ac, shaft);
+  float ac = min(0.95, 0.35 * m + (u_glare > 0.0 && dt > 0.0 ? GLARE_HIDE * u_glare * mz * ((dens + snow) / dt) : 0.0));
+  return vec4(m, g * (0.035 + 0.07 * n1) + streak + (g + 0.5 * gs) * haze * (0.9 + 0.8 * min(1.0, dt)) + ${f(WHITEOUT)} * gs + glr, float(mat) + ac, shaft);
+}
+`
+
+/** 每一格的黑煙蓋滿多少、往哪裡流（smoke.ts 的 spreadAt、smokeFlow、smokeCell；要先跑過 envCell） */
+const SMOKE_CELL = SMOKE_U + `
+/** 濃煙水域多濃、在盆地上面的豎井裡多濃（env.ts 的 envCell 順便算的 cellSmoke、cellChim） */
+float cellSmoke = 0.0;
+float cellChim = 0.0;
+void zoneSmoke(float x, float y) {
+  for (int k = 0; k < NZONE; k++) {
+    if (k >= u_nZone) break;
+    vec4 Z3 = u_zone3[k];
+    if (Z3.w <= 0.0) continue;
+    float w = zoneW(u_zone[k], u_zone2[k], x, y);
+    if (w <= 0.0) continue;
+    float ch = u_zoneF[k].z;
+    cellSmoke += w * Z3.w;
+    cellChim += w * min(0.8, 0.3 + 2.0 * Z3.w) * sst(ch - 14.0, ch + 4.0, y) * sst(ch + 130.0, ch + 40.0, y);
+  }
 }
 
-/**
- * 前面的浮冰、泥沙碎屑（env.ts 的 floeAt）：擋住多少、自己多亮、材質。冰的厚薄、裂縫照格子的中心 (xc, yc) 算
- * （跟 CPU 版一樣一格一個）
- */
-vec3 floeAt(float x, float y, float xc, float yc) {
-  vec3 o = vec3(0.0, 0.0, float(M_ICE_FG));
+uniform vec4 u_smkL[NVOLC];   // 被海流吹歪：每高 1 公尺往右幾公尺、海流、喇叭的左半邊、右半邊各幾倍寬
+uniform vec2 u_nbK;           // 一團一團的雜訊的 x 座標（畫面左邊 × CLUMP_F）的整數、小數部分
+
+float leanAt(int k, float h, float cap) { return u_smkL[k].x * min(max(h, 0.0), ${f(LEAN_TOP)} * cap); }
+/** 一團一團的濃淡（EnvFrame.zSmoke） */
+float clump(float x, float y) {
+  float a = u_nbK.y + x * ${f(CLUMP_F)};
+  float af = floor(a);
+  float yy = y * ${f(CLUMP_F)};
+  float yf = floor(yy);
+  return vnoiseI(int(u_nbK.x) + int(af), a - af, int(yf), yy - yf, 61);
+}
+float fumeHalfW(float s6, float fume, float h, float g) {
+  float u = max(0.0, (g - 0.62) / 0.38);
+  return (1.4 + 0.26 * h) * s6 * (0.75 + 0.5 * fume) * (1.0 + 1.1 * u * u);
+}
+float jetHalfW(float s6, float h) { return (2.4 + 0.44 * min(h, ${f(PLUME_W)})) * s6; }
+float flareW(float h, float cap, float s6) { return ${f(FLARE.W0)} * s6 + ${f(FLARE.W1)} * h + (${f(FLARE.W2)} * h * h) / cap; }
+
+/** 從火山口散開來的煙蓋滿多少 */
+float spreadAt(float x, float y) {
+  float B = 0.0;
+  float rw = 0.0;
+  if (cellSmoke > 0.0) {
+    for (int k = 0; k < NVOLC; k++) {
+      if (k >= u_nVolc) break;
+      vec4 N = u_smkN[k];
+      vec4 P = u_smkP[k];
+      float h = y - N.y;
+      if (h < -2.0 || h > 1.5 * P.x) continue;
+      float dx = x - N.x - leanAt(k, h, P.x);
+      float l = dx / (flareW(min(max(h, 0.0), P.x), P.x, N.z) * (dx < 0.0 ? u_smkL[k].z : u_smkL[k].w));
+      if (l > 1.0 || l < -1.0) continue;
+      float a = (1.0 - l * l) * sst(1.5 * P.x, 1.1 * P.x, h) * sst(-2.0, 3.0, h) * (0.7 + 0.5 * min(1.0, 1.5 * max(u_volc6[k].w, P.z)));
+      B += a;
+      rw += a * sqrt(dx * dx + h * h);
+    }
+  }
+  if (B <= 0.0 && cellChim <= 0.0) return 0.0;
+  float n1 = clump(x, y);
+  float e = -1.0;
+  if (B > 0.0) {
+    float pf = 0.6 * n1 + 0.2 + 0.2 * sin((${f(2 * Math.PI / FLARE.WAVE)} * rw) / B - u_flow2.w + 3.0 * n1);
+    e = pf - 1.0 + min(1.2, B) * (${f(FLARE.AMP0)} + ${f(FLARE.AMP1)} * cellSmoke) * min(1.0, cellSmoke / 0.1);
+  }
+  if (cellChim > 0.0) e = max(e, 0.6 * n1 + 0.2 + 0.2 * sin(${f(2 * Math.PI / FLARE.WAVE)} * y - u_flow2.w + 3.0 * n1) - 1.0 + cellChim);
+  return min(3.0 * e, 0.95);
+}
+
+/** 煙往哪裡流、多快（公尺／秒），兩個方向包成一個數字：各 12 位元（smoke.ts 的 quant） */
+float smokeFlow(float x, float y) {
+  vec2 S = vec2(0.0);
+  float sw = 1e-9;
+  for (int k = 0; k < NVOLC; k++) {
+    if (k >= u_nVolc) break;
+    vec4 N = u_smkN[k];
+    vec4 P = u_smkP[k];
+    float cap = P.x;
+    float h = y - N.y;
+    if (h < -14.0 || h > P.w + 25.0) continue;
+    float dx = x - N.x - leanAt(k, h, cap);
+    float q = dx / (10.0 * N.z);
+    float q2 = 1.0 + q * q;
+    float w = (N.z * N.z * sst(-14.0, -4.0, h) * sst(P.w + 25.0, P.w + 5.0, h) * (0.04 + 0.96 * sst(2.0 * cap, 1.2 * cap, h))) / (q2 * sqrt(q2));
+    if (w <= 0.0) continue;
+    float g = min(max(h, 0.0), cap);
+    float l = (dx * (${f(FLARE.W1)} + (${f(2 * FLARE.W2)} * g) / cap)) / (flareW(g, cap, N.z) * (dx < 0.0 ? u_smkL[k].z : u_smkL[k].w));
+    vec2 u = vec2(l / sqrt(1.0 + (l * l) / ${f(FLOW_LEAN * FLOW_LEAN)}), max(0.25, min(1.0, (1.35 * cap - h) / (0.4 * cap))));
+    float d = dx / ${f(SMOKE.SLOW_R)};
+    S += u * ((w * P.y * (${f(SMOKE.SLOW)} + ${f(1 - SMOKE.SLOW)} / (1.0 + d * d))) / sqrt(dot(u, u)));
+    S.x += w * u_smkL[k].y;
+    sw += w;
+  }
+  vec2 V = S / sw;
+  if (cellChim > 0.0) {
+    float z = min(1.0, 1.6 * cellChim);
+    V.x *= 1.0 - z;
+    V.y += (${f(CHIM_V)} - V.y) * z;
+  }
+  V = floor(clamp(V, ${f(-FLOW_MAX)}, ${f(FLOW_MAX)}) * ${f(FLOW_Q)} + 0.5) + 2048.0;
+  return V.x + 4096.0 * V.y;
+}
+
+/** 回傳 慢慢冒的煙、噴發柱 + 2 × 第幾座火山、熔岩照上來多亮、煙的流速（都沒有煙的話是 0） */
+vec4 smokeCell(float x, float y) {
+  float s = cellSmoke > 0.0 ? max(0.0, spreadAt(x, y)) : 0.0;
+  float jf = 0.0;
+  float kf = 0.0;
+  float n1 = -1.0;
+  float t = u_et;
+  for (int k = 0; k < NVOLC; k++) {
+    if (k >= u_nVolc) break;
+    vec4 C = u_volc[k];
+    vec4 C3 = u_volc3[k];
+    vec4 C5 = u_volc5[k];
+    float s6 = u_smkN[k].z;
+    float dx = x - C.x;
+    float h = y - C.y;
+    float hp = max(0.0, h);
+    float T = ${f(SMOKE.EDGE_T)} * s6;
+    float sw = sin(hp * 0.11 - t * 0.7 + u_volc2[k].w) * 0.12 * hp;
+    float fume = u_volc6[k].w;
+    if (fume > 0.02 && h > -1.5) {
+      float H = u_smkP[k].x;
+      if (h < H) {
+        float w = fumeHalfW(s6, fume, hp, hp / H);
+        float e = min(min((w - abs(dx - ${f(SMOKE_SHAPE.SWAY)} * sw - leanAt(k, h, H))) / min(T, 0.9 * w + 0.3), (H - h) / (1.6 * T)), 0.78 + 0.3 * fume);
+        if (e > s) s = e;
+      }
+    }
+    if (C.z > 0.0 && h > -1.5 && h < C3.w) {
+      float w = jetHalfW(s6, hp);
+      float e = min(min((w - abs(dx - sw)) / min(T, 0.7 * w), (C3.w - h) / T), 1.1) * min(1.0, C.z * 1.6);
+      if (e > jf) {
+        jf = e;
+        kf = float(k);
+      }
+    }
+    if (C3.x > ${f(SMOKE_SHAPE.ASH_MIN)}) {
+      float dy = (h - C3.z) / ${f(SMOKE_SHAPE.ASH_FLAT)};
+      float R = ${f(SMOKE_SHAPE.ASH_R)} * C3.y;
+      float d = sqrt(dx * dx + dy * dy);
+      if (d < R) {
+        if (n1 < 0.0) n1 = clump(x, y);
+        float e = min(min((R - d) / (1.5 * T), (n1 - 1.0 + 1.35 * C3.x) * 3.0), 0.84);
+        if (e > s) s = e;
+      }
+    }
+    if (C5.y > 0.0) {
+      float q = (sqrt(dx * dx + h * h) - C5.x) / ${f(SMOKE_SHAPE.RING_W)};
+      float e = min(1.0, 1.4 * C5.y) * (1.0 - q * q);
+      if (e > s) s = e;
+    }
+  }
+  if (s <= 0.0 && jf <= 0.0) return vec4(0.0);
+  float g = 0.0;
+  for (int k = 0; k < NVOLC; k++) {
+    if (k >= u_nVolc) break;
+    vec4 C = u_volc[k];
+    float s6 = u_smkN[k].z;
+    vec2 D = vec2(x - C.x, y - C.y);
+    float d2 = dot(D, D);
+    if (d2 < ${f(GLOW_R2)} * s6) g += u_volc2[k].x * 0.85 * exp(-sqrt(d2 / s6) / 10.0);
+  }
+  return vec4(s, jf + 2.0 * kf, g, s > 0.0 ? smokeFlow(x, y) : 0.0);
+}
+`
+
+/** 前景的冰牆（core/level/icewall.ts）：zone 算每一格離前層、後層的洞緣幾公尺（wallAt） */
+const WALL_CELL = `
+uniform bool u_walled;       // 畫面附近有沒有冰牆
+uniform sampler2D u_wallM;   // 這一關的格子：前層、後層離洞緣幾公尺
+uniform vec3 u_wallG[2];     // 前層、後層：畫面左邊、y = 0 是第幾格，1 公尺幾格
+
+float wallAt(int k, float px, float y) {
+  vec3 G = u_wallG[k];
+  float u = G.x + px * G.z;
+  float v = G.y + y * G.z;
+  ivec2 N = textureSize(u_wallM, 0);
+  int i = int(floor(u));
+  int j = int(floor(v));
+  if (i < 0 || j < 0 || i >= N.x - 1 || j >= N.y - 1) return ${f(-WALL_CAP)};
+  float fx = u - floor(u);
+  float a = texelFetch(u_wallM, ivec2(i, j), 0)[k];
+  float b = texelFetch(u_wallM, ivec2(i + 1, j), 0)[k];
+  float c = texelFetch(u_wallM, ivec2(i, j + 1), 0)[k];
+  float d = texelFetch(u_wallM, ivec2(i + 1, j + 1), 0)[k];
+  float p = a + (b - a) * fx;
+  return p + (c + (d - c) * fx - p) * (v - floor(v));
+}
+`
+
+/** cell 每個取樣點都要用的 */
+const CELL_U = `
+uniform float u_mps;
+uniform float u_y0;
+`
+
+/** 前景的冰牆：cell 算每個取樣點（icewall.ts 的 wallOver，公式一行一行對應） */
+const WALL_AT = `
+uniform bool u_walled;
+uniform sampler2D u_ice;     // 每一格離前層、後層的洞緣幾公尺（zone 算的）
+uniform sampler2D u_iceTab;  // 冰面的花紋：前層的明暗、亮線和霜，後層的明暗、亮線和霜
+uniform vec4 u_wallT;        // 花紋的座標（畫面左邊、y = 0）：前層、後層
+uniform vec3 u_wallX;        // 水光的左右座標；冰柱：畫面左邊是第幾根（整數、小數）
+
+float iceThru(int m) {
+  uint b = 1u << uint(m & 31);
+${thruCode(ICE_THRU)}
+  return 1.0;
+}
+float hashX(int x, int seed) { return float(hashU(x, 0x5bd1e995, seed) >> 8u) / 16777216.0; }
+
+vec2 wD;   // 這一格中心離洞緣幾公尺（前層、後層），左右、上下的斜率
+vec2 wX;
+vec2 wY;
+float wUpF;
+float wUpB;
+float wBg;
+float wLw;
+float wLum;
+float wFront;
+float wHang;
+float wLamp;
+vec2 wC;   // 格子的中心：離畫面左邊幾公尺、y
+
+/** 這一格要不要畫冰牆；要的話先把整格共用的算好 */
+bool wallSetup(ivec2 c) {
+  wD = texelFetch(u_ice, c, 0).rg;
+  if (wD.x < -3.0 && wD.y < -5.5) return false;
+  ivec2 a = max(c - 1, ivec2(0));
+  ivec2 b = min(c + 1, textureSize(u_ice, 0) - 1);
+  wX = (texelFetch(u_ice, ivec2(b.x, c.y), 0).rg - texelFetch(u_ice, ivec2(a.x, c.y), 0).rg) / (float((b.x - a.x) * SX) * u_mps);
+  wY = (texelFetch(u_ice, ivec2(c.x, a.y), 0).rg - texelFetch(u_ice, ivec2(c.x, b.y), 0).rg) / (float((b.y - a.y) * SY) * u_mps);
+  float fg = sqrt(wX.x * wX.x + wY.x * wY.x) + 1e-6;
+  wBg = sqrt(wX.y * wX.y + wY.y * wY.y) + 1e-6;
+  wUpF = 0.3 + 0.7 * clamp(0.5 - (0.45 * wY.x - 0.25 * wX.x) / fg, 0.0, 1.0);
+  wUpB = 0.3 + 0.7 * clamp(0.5 - (0.45 * wY.y - 0.25 * wX.y) / wBg, 0.0, 1.0);
+  wLw = max(0.34, 1.3 * u_mps);
+  wC = vec2((float(c.x * SX) + float(SX) * 0.5) * u_mps, u_y0 - (float(c.y * SY) + float(SY) * 0.5) * u_mps);
+  wLum = 1.0 + 0.14 * sin((u_wallX.x + wC.x) * 0.19 + 1.7 * sin(wC.y * 0.12 + u_et * 0.31) + u_et * 0.45);
+  wFront = wLum * (0.78 + 0.22 * clamp(0.5 + 0.25 * wD.y, 0.0, 1.0));
+  wHang = wY.y > 0.0 ? sst(0.35, 0.8, wY.y / wBg) : 0.0;
+  wLamp = texelFetch(u_light, c, 0).r * ${f(WALL.LAMP)};
+  return true;
+}
+
+vec4 iceTex(vec2 at) { return texelFetch(u_iceTab, ivec2(int(floor(at.x)) & ${SHEET_M}, int(floor(at.y)) & ${SHEET_M}), 0); }
+
+/** 離格子中心 (ox, oy) 的取樣點：冰多亮、擋住後面多少、材質、1 = 有東西要畫 */
+vec4 wallOver(float ox, float oy, bool water) {
+  float a = wD.x + wX.x * ox + wY.x * oy;
+  vec2 P = wC + vec2(ox, oy);
+  if (a > 0.0) {
+    vec4 T = iceTex(u_wallT.xy + P / ${f(WALL.QF)});
+    float e = a < ${f(WALL.FE)} ? (1.0 - a / ${f(WALL.FE)}) * (1.0 - a / ${f(WALL.FE)}) : 0.0;
+    float rim = max(0.0, 1.0 - a / wLw);
+    float v = (${f(WALL.F0)} + ${f(WALL.F1)} * T.r) * wFront + ${f(WALL.FEDGE)} * e + ${f(WALL.RIMF)} * rim * wUpF + wLamp * (0.35 + 0.65 * T.r) + ${f(WALL.FROSTF)} * T.g * wLum;
+    int m = v > ${f(WALL.WHITE)} ? M_ICE : rim > 0.0 || T.g > 0.25 || T.r > 0.6 ? M_ICE_FG : M_ICE_DEEP;
+    return vec4(v, ${f(WALL.FA1)} + ${f(WALL.FA0 - WALL.FA1)} * e, float(m), 1.0);
+  }
+  float b = wD.y + wX.y * ox + wY.y * oy;
+  if (b <= 0.0 && wHang > 0.0 && b > -5.0) {
+    // 冰柱：從洞頂往下垂，越往下越細
+    float X = u_wallX.z + P.x / ${f(ICICLE.P)};
+    float n = floor(X);
+    int c = int(u_wallX.y) + int(n);
+    if (hashX(c, ${ICICLE.SEED}) < ${f(ICICLE.ON)}) {
+      float h = hashX(c, ${ICICLE.SEED + 1});
+      float z = -b / (wBg * (${f(ICICLE.L0)} + ${f(ICICLE.L1)} * h * h) * wHang);
+      if (z < 1.0 && abs(X - n - 0.5 - 0.4 * (hashX(c, ${ICICLE.SEED + 2}) - 0.5)) * ${f(ICICLE.P)} < max(0.5 * u_mps, ${f(ICICLE.W)} * (1.0 - z)))
+        return vec4(0.34 + 0.3 * (1.0 - z) + wLamp, ${f(WALL.BA)}, float(M_ICE), 1.0);
+    }
+  }
+  if (b > 0.0) {
+    vec4 T = iceTex(u_wallT.zw + P / ${f(WALL.QB)});
+    float e = b < ${f(WALL.BE)} ? (1.0 - b / ${f(WALL.BE)}) * (1.0 - b / ${f(WALL.BE)}) : 0.0;
+    float rim = max(0.0, 1.0 - b / wLw);
+    float s = a > -${f(WALL.SHADE_R)} ? 1.0 + a / ${f(WALL.SHADE_R)} : 0.0;
+    float v = ((${f(WALL.B0)} + ${f(WALL.B1)} * T.b) * wLum + ${f(WALL.BEDGE)} * e) * (1.0 - ${f(WALL.SHADE)} * s * s) + ${f(WALL.RIMB)} * rim * wUpB + wLamp * (0.4 + 0.6 * T.b) + ${f(WALL.FROSTB)} * T.a * wLum;
+    return vec4(v, ${f(WALL.BA)}, float(v > ${f(WALL.WHITE)} ? M_ICE : M_ICE_SEA), 1.0);
+  }
+  if (!water || b < -${f(WALL.HALO_R)}) return vec4(0.0);
+  float z = 1.0 + b / ${f(WALL.HALO_R)};
+  return vec4(${f(WALL.HALO)} * z * z, 0.0, float(M_ICE_SEA), 1.0);
+}
+`
+
+const FLOE_CELL = `
+/** 前面的碎屑（env.ts 的 floeAt）：擋住多少、自己多亮。厚薄照格子的中心 (xc, yc) 算（跟 CPU 版一樣一格一個） */
+vec2 floeAt(float x, float y, float xc, float yc) {
+  vec2 o = vec2(0.0);
   for (int k = 0; k < NFLOE; k++) {
     if (k >= u_nFloe) break;
     vec4 F = u_floe[k];
@@ -489,6 +741,7 @@ vec3 floeAt(float x, float y, float xc, float yc) {
     int seed = int(F2.x);
     float lx = x - F.x;
     float ly = y - F.y;
+    float fa = F2.y;
     if (abs(lx) > F.z + 3.0 || abs(ly) > F.w + 3.0) continue;
     float r = min(F.z, F.w) * 0.55;
     float qx = abs(lx) - (F.z - r);
@@ -496,21 +749,140 @@ vec3 floeAt(float x, float y, float xc, float yc) {
     float d = length(max(vec2(qx, qy), 0.0)) + min(max(qx, qy), 0.0) - r;
     d += 2.6 * (vnoise2(lx * 0.16, ly * 0.16, 67 + seed) - 0.5);
     if (d > 0.0) continue;
-    float depth = -d;
-    float rim = depth < 0.7 ? 1.0 - depth / 0.7 : 0.0;
-    float cn = vnoise2((xc - F.x) * 0.3, (yc - F.y) * 0.3, 69 + seed);
-    float crack = 1.0 - sst(0.0, 0.05, abs(cn - 0.5));
+    float rim = -d < 0.7 ? 1.0 + d / 0.7 : 0.0;
     float thick = sst(0.2, 0.8, vnoise2((xc - F.x) * 0.07, (yc - F.y) * 0.07, 71 + seed));
-    bool ice = F2.y < 0.5;
-    float fa = F2.z;
-    float a = ice ? max(${f(FLOE_A.BASE)} + ${f(FLOE_A.THICK)} * thick, rim * ${f(FLOE_A.RIM)}) * fa
-      : (${f(FLOE_A.DEBRIS)} + ${f(FLOE_A.DEBRIS_THICK)} * thick) * fa;
-    if (a > o.x) {
-      o = ice ? vec3(a, (0.07 + 0.06 * thick + 0.22 * crack + 0.5 * rim) * fa, float(M_ICE_FG))
-        : vec3(a, (0.02 + 0.03 * thick + 0.06 * rim) * fa, float(M_DEBRIS));
-    }
+    float a = (${f(FLOE_A.DEBRIS)} + ${f(FLOE_A.DEBRIS_THICK)} * thick) * fa;
+    if (a > o.x) o = vec2(a, (0.02 + 0.03 * thick + 0.06 * rim) * fa);
   }
   return o;
+}
+`
+
+/** SMOKE_THRU 換成 shader 的判斷：同一個數字的材質收在一起，一個材質一個位元 */
+function thruCode(tab: Float32Array): string {
+  const by = new Map<number, [number, number]>()
+  for (let m = 0; m < MAT_COUNT; m++) {
+    const v = Math.round(tab[m] * 100) / 100
+    if (v === 1) continue
+    const b = by.get(v) ?? [0, 0]
+    b[m >> 5] |= 1 << (m & 31)
+    by.set(v, b)
+  }
+  const u = (x: number): string => `0x${(x >>> 0).toString(16)}u`
+  return [...by].map(([v, b]) => `  if (((m < 32 ? ${u(b[0])} : ${u(b[1])}) & b) != 0u) return ${f(v)};`).join('\n')
+}
+
+/** 取樣點上的黑煙（smoke.ts 的 smokeOver）。S：這一格的 smokeCell */
+const SMOKE_AT = SMOKE_U + `
+uniform sampler2D u_smk;      // 每一格的 smokeCell（zone 算的）
+uniform sampler2D u_light;    // 探照燈（照得到的煙看得出一球一球的表面）
+uniform sampler2D u_relief;   // 煙團、冰的切面的圖樣（core/level/relief.ts）
+// 這一格的煙（smokeSetup 填）：三代煙團各從圖樣的哪裡查、扣掉多少高度（噴發柱多一個縮放）；噴發柱往旁邊擺多少、多燙、左右的明暗
+vec3 smkS[3];
+vec4 smkJ[3];
+float smkSw = 0.0;
+float smkHot = 0.0;
+float smkVol = 1.0;
+
+/** 圖樣上的一點：高度、照到光多少、朝下多少 */
+vec3 puffAt(float u, float v) { return texelFetch(u_relief, ivec2(int(floor(u)) & ${RELIEF_M}, int(floor(v)) & ${RELIEF_M}), 0).rgb; }
+/** 第 n 代（三代輪流的第 i 個）從圖樣的哪裡開始查 */
+vec2 smkGen(int n, int i) { return vec2(float((n * 193 + i * 67) & ${RELIEF_M}), float((n * 317 + i * 139) & ${RELIEF_M})); }
+
+/** 擋住後面多少（0 = 沒有煙）、多亮、材質 */
+vec3 smokeAt(float x, float y, vec4 S, float beam) {
+  float lamp = beam * ${f(SMOKE.LAMP)};
+  int kf = int(S.y * 0.5);
+  float jf = S.y - 2.0 * float(kf);
+  if (jf > 0.0) {
+    vec4 N = u_smkN[kf];
+    float X = x - N.x - smkSw;
+    float Y = (y - N.y) / (${f(SMOKE.JQ)} * N.z);
+    vec3 R = vec3(0.0);
+    float top = -1e3;
+    for (int i = 0; i < 3; i++) {
+      vec4 J = smkJ[i];
+      vec3 r = puffAt(X * J.x + J.y, Y + J.z);
+      float z = r.r - J.w;
+      if (z > top) {
+        top = z;
+        R = r;
+      }
+    }
+    float H = max(0.0, top);
+    float d = jf - ${f(SMOKE.K)} * (1.0 - H);
+    if (d > 0.0) {
+      float lit = (${f(SMOKE.V0)} + ${f(SMOKE.V1)} * R.g) * (0.3 + 0.7 * min(1.0, 2.0 * H)) * smkVol + lamp * (0.2 + 0.8 * R.g);
+      float z = 1.0 - H;
+      float red = smkHot * (0.12 + 1.25 * z * z) + 0.6 * S.z * R.b * R.b;
+      int m = red > lit ? (red > 0.42 ? M_EMBER : M_LAVA_LIT) : lamp > 0.25 ? M_ASH : M_SMOKE;
+      return vec3(${f(SMOKE.A)} * min(1.0, d / ${f(SMOKE.EDGE)}), max(lit, red) + 0.4 * min(lit, red), float(m));
+    }
+  }
+  if (S.x <= 0.0) return vec3(0.0);
+  vec2 p = vec2(x, y) / ${f(SMOKE.Q)};
+  vec3 R = vec3(0.0);
+  float top = -1e3;
+  for (int i = 0; i < 3; i++) {
+    vec3 L = smkS[i];
+    vec3 r = puffAt(p.x + L.x, p.y + L.y);
+    float z = r.r - L.z;
+    if (z > top) {
+      top = z;
+      R = r;
+    }
+  }
+  float H = max(0.0, top);
+  float d = S.x - ${f(SMOKE.K)} * (1.0 - H);
+  if (d <= 0.0) return vec3(0.0);
+  float lit = (${f(SMOKE.V0)} + ${f(SMOKE.V1)} * R.g) * (0.3 + 0.7 * min(1.0, 2.0 * H)) + lamp * (0.2 + 0.8 * R.g);
+  float red = S.z * (0.08 + 0.92 * R.b * R.b);
+  int m = red > lit ? (red > 0.42 ? M_EMBER : M_LAVA_LIT) : lamp > 0.25 ? M_ASH : M_SMOKE;
+  return vec3(${f(SMOKE.A)} * min(1.0, d / ${f(SMOKE.EDGE)}), max(lit, red) + 0.4 * min(lit, red), float(m));
+}
+
+/** 煙擋得住原本的東西幾成（smoke.ts 的 SMOKE_THRU）。用位元查：陣列在有些 Android 上會佔掉 48 個 uniform */
+float smkThru(int m) {
+  uint b = 1u << uint(m & 31);
+${thruCode(SMOKE_THRU)}
+  return 1.0;
+}
+
+/** 這一格（中心 x、y）的三代煙團各走到哪裡、噴發柱多燙、左右的明暗（smoke.ts 的 smokeCell 最後那一段） */
+void smokeSetup(float x, float y, vec4 S) {
+  if (S.x > 0.0) {
+    float qy = floor(S.w / 4096.0);
+    vec2 V = (vec2(S.w - 4096.0 * qy, qy) - 2048.0) / ${f(FLOW_Q)};
+    float ph = u_flow.x + ${f(PHASE.W1)} * sin(u_flow2.y + x * ${f(PHASE.X1)} + y * ${f(PHASE.Y1)}) + ${f(PHASE.W2)} * sin(u_flow2.z + x * ${f(PHASE.X2)} + y * ${f(PHASE.Y2)});
+    for (int i = 0; i < 3; i++) {
+      float q = ph + float(i) / 3.0;
+      float n = floor(q);
+      float age = (q - n - 0.5) * ${f(SMOKE.T)};
+      float r = abs(2.0 * (q - n) - 1.0);
+      vec2 g = smkGen(int(n) + int(u_flow.y), i);
+      smkS[i] = vec3(u_flow2.x + g.x - (V.x * age) / ${f(SMOKE.Q)}, g.y - (V.y * age) / ${f(SMOKE.Q)}, r * r * r);
+    }
+  }
+  int kf = int(S.y * 0.5);
+  if (S.y - 2.0 * float(kf) > 0.0) {
+    vec4 N = u_smkN[kf];
+    float hp = max(0.0, y - N.y);
+    smkSw = sin(hp * 0.11 - u_et * 0.7 + N.w) * 0.12 * hp;
+    smkHot = min(1.3, u_smkP[kf].z) * (0.26 + 0.95 * exp(-hp / (9.0 * N.z)));
+    smkVol = 1.0 - 0.32 * (x - N.x - smkSw) / ((2.4 + 0.44 * min(hp, ${f(PLUME_W)})) * N.z);
+    float iq = 1.0 / (${f(SMOKE.JQ)} * N.z);
+    float R = hp + ${f(JET_CONE)} * N.z;
+    float u = ${f(SMOKE.JET)} * sqrt(N.z);
+    float ph = u_flow.z + 0.37 * float(kf) + 0.4 * sin((y - N.y) * 0.09 + N.w);
+    for (int i = 0; i < 3; i++) {
+      float q = ph + float(i) / 3.0;
+      float n = floor(q);
+      float age = (q - n - 0.5) * ${f(SMOKE.JT)};
+      float r = abs(2.0 * (q - n) - 1.0);
+      vec2 g = smkGen(int(n) + int(u_flow.w), i);
+      smkJ[i] = vec4(max(0.12, 1.0 - (u * age) / R) * iq, g.x + 57.0 * float(kf), g.y - u * age * iq, r * r * r);
+    }
+  }
 }
 `
 
@@ -555,9 +927,10 @@ float jetAt(float x, float y, out int m) {
     float H = u_volc3[k].w;
     float sc = u_volc4[k].x;
     float h = y - C.y;
-    if (h < -1.0 || h > H) continue;
-    float hp = max(h, 0.0);
     float s6 = pow(sc, 0.6);
+    float up = 1.0 - max(h, 0.0) / (${f(JET_CORE)} * s6);
+    if (h < -1.0 || h > H || up <= 0.0) continue;
+    float hp = max(h, 0.0);
     float w = (1.6 + 0.42 * min(hp, ${f(PLUME_W)})) * s6;
     // 同上：先用左右擺的上限（0.12 × hp）篩，結果一樣
     if (abs(x - C.x) > w + 0.12 * hp) continue;
@@ -565,16 +938,13 @@ float jetAt(float x, float y, out int m) {
     float dx = x - C.x - sin(hp * 0.11 - t * 0.7 + seed) * 0.12 * hp;
     if (abs(dx) > w) continue;
     float core = 1.0 - abs(dx) / w;
-    // 一團一團往上翻滾的煙（env.ts 的 jetAt）
-    float p = vnoise2(dx * 0.13 / s6, (h - t * 4.5) * 0.1, 83 + int(seed));
-    float cq = core - 0.5 * (1.0 - p);
-    if (cq <= 0.0) continue;
-    float n = vnoise2(dx * 0.45 / pow(sc, 0.5), (h - t * 6.0) * 0.22, 79 + int(seed));
-    float val = C.z * cq * sqrt(cq) * sst(0.0, 0.6, 1.0 - hp / H) * (0.25 + 0.85 * n) * (0.75 + 0.5 * p) * 1.5;
+    // 底下燒紅的那一段（env.ts 的 jetAt）；上面的黑煙在 smokeAt
+    float n = vnoise2(dx * 0.45 / pow(sc, 0.5), (h - t * 9.0) * 0.22, 79 + int(seed));
+    float val = C.z * core * sqrt(core) * up * up * (0.35 + 1.1 * n) * 1.5;
     sum += val;
     if (val > best) {
       best = val;
-      m = hp < 6.0 * s6 ? M_EMBER : p > 0.45 && cq > 0.15 ? M_STEAM : M_ASH;
+      m = M_EMBER;
     }
   }
   return sum;
@@ -622,85 +992,37 @@ vec2 lavaAt(float x, float y, float ds, float nx, float ny) {
   return o;
 }
 
-/** 漂流網、纏絲水母（env.ts 的 snagAt）：每一團的樣子，取最亮的 */
-float snagAt(float x, float y, out int m) {
+/** 打撈箱（env.ts 的 crateAt）：每一個的樣子，取最亮的 */
+float crateAt(float x, float y, out int m) {
   m = 0;
   float best = 0.0;
-  float t = u_et;
-  float lw = max(0.06, 0.5 * u_emps);
-  for (int k = 0; k < NSNAG; k++) {
-    if (k >= u_nSnag) break;
-    vec4 S = u_snag[k];
-    float r = S.z;
-    float sd = u_snag2[k].x;
-    float dx = x - S.x;
-    float dy = y - S.y;
-    if (abs(dx) > r + ${f(SNAG_PAD)} || dy > r + ${f(SNAG_PAD)} || dy < ${f(-SNAG_DOWN)} * r) continue;
+  for (int k = 0; k < NCRATE; k++) {
+    if (k >= u_nCrate) break;
+    float dx = x - u_crate[k].x;
+    float dy = y - u_crate[k].y;
+    float ax = abs(dx);
+    if (ax > ${f(CRATE_R - CRATE_LAMP)} || dy > ${f(CRATE_R)} || dy < ${f(-CRATE_H)}) continue;
     float v = 0.0;
     int mm = 0;
-    if (S.w < 0.5) {
-      float d = sqrt(dx * dx + dy * dy * 1.7) / r;
-      if (d < 1.1) {
-        float n1 = vnoise2(dx * 1.3 + sd * 3.1, dy * 1.5, 51);
-        float n2 = vnoise2(dx * 0.7, dy * 2.1 + sd * 1.7, 53);
-        float w = 0.06 * (1.2 - d) + 0.22 * u_emps;
-        if (abs(n1 - 0.5) < w || abs(n2 - 0.5) < 0.8 * w) {
-          v = 0.46 - 0.12 * d;
-          mm = M_DEBRIS;
-        }
-      }
-      if (mm == 0 && dy < -0.4 * r) {
-        for (int i = 0; i < 3; i++) {
-          float xi = r * 0.45 * float(i - 1) + 0.5 * sin(dy * 1.2 + t * 0.7 + float(i) * 2.1 + sd);
-          if (abs(dx - xi) < lw) {
-            v = 0.3 * (1.0 + dy / (${f(SNAG_DOWN)} * r)) + 0.1;
-            mm = M_DEBRIS;
-            break;
-          }
-        }
-      }
-    } else if (S.w > 1.5) {
-      // 打撈箱
-      float ax = abs(dx);
-      float ay = abs(dy);
-      float ly = dy - ${f(CRATE_LAMP)};
-      float d = sqrt(dx * dx + ly * ly);
-      float bl = blink(t, 1.8, 0.25, sd);
-      if (ax < ${f(CRATE_W)} && ay < ${f(CRATE_H)}) {
-        float e = max(0.16, 0.7 * u_emps);
-        bool rim = ax > ${f(CRATE_W)} - e || ay > ${f(CRATE_H)} - e || abs(ay * ${f(CRATE_W / CRATE_H)} - ax) < 0.8 * e;
-        v = rim ? 0.55 : 0.2;
-        mm = rim ? M_LOOT : M_HULL_RUST;
-      } else if (d < 0.3 + 0.4 * u_emps) {
-        v = 0.3 + 0.9 * bl;
-        mm = M_LOOT;
-      } else if (ax < lw && dy > 0.0 && dy < ${f(CRATE_LAMP)}) {
-        v = 0.35;
-        mm = M_HULL;
-      } else if (d < ${f(CRATE_R - CRATE_LAMP)}) {
-        float q = 1.0 - d / ${f(CRATE_R - CRATE_LAMP)};
-        v = 0.5 * bl * q * q;
-        mm = M_LOOT;
-      }
-    } else {
-      float pulse = 0.5 + 0.5 * sin(t * 1.7 + sd * 2.3);
-      float ex = dx / (0.75 * r * (0.92 + 0.08 * pulse));
-      float ey = (dy - 0.1 * r) / (0.55 * r);
-      float e2 = ex * ex + ey * ey;
-      if (ey > 0.0 && e2 < 1.0) {
-        v = 0.3 + 0.25 * pulse * (1.0 - e2) + (e2 > 0.75 ? 0.2 : 0.0);
-        mm = M_SNAG;
-      } else if (dy < 0.1 * r) {
-        float down = (0.1 * r - dy) / r;
-        for (int i = 0; i < 6; i++) {
-          float xi = (float(i) / 5.0 - 0.5) * 1.2 * r + 0.3 * down * sin(dy * 0.9 + t * 1.1 + float(i) * 1.7 + sd);
-          if (abs(dx - xi) < lw) {
-            v = 0.32 * (1.0 - down / ${f(SNAG_DOWN)}) + 0.06;
-            mm = M_SNAG;
-            break;
-          }
-        }
-      }
+    float ay = abs(dy);
+    float ly = dy - ${f(CRATE_LAMP)};
+    float d = sqrt(dx * dx + ly * ly);
+    float bl = blink(u_et, 1.8, 0.25, u_crate[k].z);
+    if (ax < ${f(CRATE_W)} && ay < ${f(CRATE_H)}) {
+      float e = max(0.16, 0.7 * u_emps);
+      bool rim = ax > ${f(CRATE_W)} - e || ay > ${f(CRATE_H)} - e || abs(ay * ${f(CRATE_W / CRATE_H)} - ax) < 0.8 * e;
+      v = rim ? 0.55 : 0.2;
+      mm = rim ? M_LOOT : M_HULL_RUST;
+    } else if (d < 0.3 + 0.4 * u_emps) {
+      v = 0.3 + 0.9 * bl;
+      mm = M_LOOT;
+    } else if (ax < max(0.06, 0.5 * u_emps) && dy > 0.0 && dy < ${f(CRATE_LAMP)}) {
+      v = 0.35;
+      mm = M_HULL;
+    } else if (d < ${f(CRATE_R - CRATE_LAMP)}) {
+      float q = 1.0 - d / ${f(CRATE_R - CRATE_LAMP)};
+      v = 0.5 * bl * q * q;
+      mm = M_LOOT;
     }
     if (v > best) {
       best = v;
@@ -824,7 +1146,7 @@ void main() {
 }`
 
 // ── light：探照燈（每一格） ─────────────────────────────────────────
-export const LIGHT_FRAG = HEAD + consts() + NOISE + ENV_U + ENV_CELL + `
+export const LIGHT_FRAG = HEAD + consts() + NOISE + ENV_U + ZONE_W + ENV_CELL + `
 uniform bool u_on;
 uniform vec2 u_lamp;  // 燈頭（離畫面左邊幾公尺、y）
 uniform vec2 u_dir;   // 光錐中線的方向
@@ -873,6 +1195,25 @@ void main() {
   float y = u_y0 - (float(c.y * SY) + float(SY) * 0.5) * u_mps;
   o = beam(x, y);
   oEnv = envCell(x, y, o.b);
+}`
+
+/**
+ * zone：每一格的黑煙、離前景冰牆的洞緣幾公尺。畫面附近沒有煙也沒有冰牆的時候整步跳過。
+ * 不跟 light 一起輸出：A10 以前的 iPhone、iPad 一次最多輸出 256 位元（兩張 RGBA32F），超過就畫不出來
+ */
+export const ZONE_FRAG = HEAD + consts() + NOISE + ENV_U + ZONE_W + SMOKE_CELL + WALL_CELL + `
+uniform float u_mps;
+uniform float u_y0;
+layout(location = 0) out vec4 oSmk; // 這一格的黑煙（smokeCell）
+layout(location = 1) out vec2 oIce; // 這一格離前層、後層的洞緣幾公尺（wallAt）
+
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  float x = (float(c.x * SX) + float(SX) * 0.5) * u_mps;
+  float y = u_y0 - (float(c.y * SY) + float(SY) * 0.5) * u_mps;
+  if (u_smoky) zoneSmoke(x, y);
+  oSmk = u_smoky ? smokeCell(x, y) : vec4(0.0);
+  oIce = u_walled ? vec2(wallAt(0, x, y), wallAt(1, x, y)) : vec2(0.0);
 }`
 
 // ── field：每個取樣點 ───────────────────────────────────────────────
@@ -1752,6 +2093,9 @@ uniform int u_nLume;
 uniform vec4 u_lume[NLUME]; // 發光的路標：x（離畫面左邊幾公尺）、y、半徑
 uniform float u_lumeK;      // 看得到幾成（render.ts 的 lumeK：眼睛適應黑暗了多少）
 uniform vec2 u_nbLume;      // 路標雜訊的 x 座標（畫面左邊 × LUME_K）的整數、小數部分
+uniform bool u_icy;         // 畫面附近有沒有冰
+uniform float u_iceU;       // 畫面左邊在冰的切面圖樣的第幾欄（對圖樣的寬取餘數）
+uniform sampler2D u_relief; // 煙團、冰的切面的圖樣（core/level/relief.ts）
 out vec4 o; // 亮度、材質 + 32 × 是什麼東西
 
 /** 岩石表面發光的路標（render.ts 的 lumeAt）：ca、cb 是地形格（雜湊用） */
@@ -1854,6 +2198,7 @@ void main() {
     bool ore = false;
     bool glint = false;
     bool chg = false;
+    bool iced = false;
     vec2 lav = vec2(0.0);
     if (slotOf(kr) >= 0) {
       ivec2 e = ivec2(g - u_e0.x, b - u_e0.y);
@@ -1868,12 +2213,13 @@ void main() {
         }
       }
       bool hot = u_nVolc > 0 && ds > -SKIN_FADE;
-      if (rq > 0.004 || hot || (u_chg && ds > -CHG_SKIN)) {
+      if (rq > 0.004 || hot || (u_chg && ds > -CHG_SKIN) || (u_icy && ds > -${f(ICE_SKIN)})) {
         vec4 T = terrAt(kr, a, b);
         ice = T.a > 0.5 && T.a < 1.5;
         ore = T.a > 1.5 && T.a < 2.5;
         chg = T.a > 2.5 && T.a < 3.5;
-        if (ore) glint = (hashU(u_gBase + g, b, 31) >> 24u) < ORE_GLINT;
+        iced = T.a > 3.5;
+        if (ore || iced) glint = (hashU(u_gBase + g, b, 31) >> 24u) < (ore ? ORE_GLINT : ${ICED.GLINT}u);
         if (hot) lav = lavaAt(x, y, ds, T.g, T.b);
         if (rq > 0.004) {
           float ex = x - u_lampP.x;
@@ -1885,7 +2231,35 @@ void main() {
     }
     float lit = 0.0;
     bool layer = false;
-    if (rq > 0.004) {
+    // 冰：一片一片的切面多亮、自己透出來的藍光（render.ts 的 base）
+    float ig = 0.0;
+    float fc = 0.0;
+    if (ice && u_icy && (rq > 0.004 || ds > -${f(ICE_SKIN)})) {
+      fc = texelFetch(u_relief, ivec2(int(floor(u_iceU + x / ${f(ICE_Q)})) & ${RELIEF_M}, int(floor(y / ${f(ICE_Q * ICE_TALL)})) & ${RELIEF_M}), 0).a;
+      if (ds > -${f(ICE_SKIN)}) ig = ${f(ICE_GLOW)} * (0.2 + 0.8 * fc) * (1.0 + ds / ${f(ICE_SKIN)});
+    }
+    // 結冰的岩石（render.ts 的 base、level/ice.ts 的 ICED）：在外面那層冰裡多深、是不是亮的那一面
+    float crust = -1.0;
+    bool white = false;
+    if (iced && (rq > 0.004 || (u_icy && ds > -${f(ICE_SKIN)}))) {
+      fc = u_icy ? texelFetch(u_relief, ivec2(int(floor(${f(ICED.FINE)} * (u_iceU + x / ${f(ICE_Q)}))) & ${RELIEF_M}, int(floor(${f(ICED.FINE)} * y / ${f(ICE_Q)})) & ${RELIEF_M}), 0).a : 0.5;
+      float tv = u_nbChg.y + x * CHG_VEIN;
+      float fv = floor(tv);
+      float yv = y * CHG_VEIN;
+      float yvf = floor(yv);
+      crust = ds + ${f(ICED.T)} * (vnoiseI(int(u_nbChg.x) + int(fv), tv - fv, int(yvf), yv - yvf, ${ICED.SEED}) - ${f(ICED.BARE)}) + ${f(ICED.PLATE)} * (fc - 0.5);
+      if (crust > 0.0 && ds > -${f(ICE_SKIN)}) ig = ${f(ICED.GLOW * ICE_GLOW)} * (0.2 + 0.8 * fc) * (1.0 + ds / ${f(ICE_SKIN)});
+    }
+    if (rq > 0.004 && ice) {
+      lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * (0.3 + fc) * exp(ds / ICE_DEPTH);
+    } else if (rq > 0.004 && crust > 0.0) {
+      bool rim = ds > -max(${f(ICED.RIM)}, 0.9 * mps);
+      float seam = mps < ${f(ICED.SEAM)} ? ${f(ICED.SEAM)} : 0.0;
+      glint = glint && face > 0.4;
+      white = rim || glint || fc > ${f(ICED.DARK)};
+      lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * exp(ds / ${f(ICED.DEPTH)}) *
+        (glint ? ${f(ICED.GLINT_V)} : rim ? ${f(ICED.RIM_V)} : (${f(ICED.F0)} + ${f(ICED.F1)} * fc) * (crust < seam ? ${f(ICED.SEAM_V)} : 1.0));
+    } else if (rq > 0.004) {
       float t35 = u_nb35.y + x * 0.035;
       float f35 = floor(t35);
       float yy = y * 0.03;
@@ -1897,21 +2271,20 @@ void main() {
       float y11 = y * 1.1;
       float y11f = floor(y11);
       float tex = vnoiseI(int(u_nb11.x) + int(f11), t11 - f11, int(y11f), y11 - y11f, 41);
-      if (ice) {
-        lit = rq * ROCK_LIT * (0.5 + 0.5 * face) * (0.75 + 0.3 * tex) * exp(ds / ICE_DEPTH);
-        if (layer) lit *= 1.18;
-      } else {
-        lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * (0.5 + 0.65 * tex) * exp(ds / BEAM_DEPTH);
-        if (ore) {
-          glint = glint && face > 0.4;
-          lit *= glint ? 0.9 + 1.4 * face * face : 0.8;
-        }
-        else if (chg) {
-          lit *= 0.75;
-          layer = false;
-        }
-        else if (layer) lit *= 1.12;
+      lit = rq * ROCK_LIT * (0.4 + 0.6 * face) * (0.5 + 0.65 * tex) * exp(ds / BEAM_DEPTH);
+      if (ore) {
+        glint = glint && face > 0.4;
+        lit *= glint ? 0.9 + 1.4 * face * face : 0.8;
       }
+      else if (chg) {
+        lit *= 0.75;
+        layer = false;
+      }
+      else if (iced) {
+        layer = lv - floor(lv) < ${f(ICED.VEIN)};
+        lit *= layer ? ${f(ICED.VEIN_V)} : ${f(ICED.ROCK_V)};
+      }
+      else if (layer) lit *= 1.12;
     }
     // 帶電的礦石自己發的光（render.ts 的 base）
     float cg = 0.0;
@@ -1936,12 +2309,14 @@ void main() {
     // 發光的路標（render.ts 的 base）
     float lg = 0.0;
     if (u_nLume > 0 && ds > -LUME_SKIN && slotOf(kr) >= 0) lg = lumeAt(x, y, ds, u_gBase + g, b);
-    v = ev + lit + lav.x + lav.y + cg + lg;
+    v = ev + lit + lav.x + lav.y + cg + lg + ig;
     if (lav.x > 0.05 && lav.x >= lav.y && lav.x > ev && lav.x > lit) m = M_LAVA;
     else if (lav.y > 0.04 && lav.y > ev && lav.y > lit) m = M_LAVA_LIT;
     else if (cg > 0.04 && (spark || (cg > ev && cg > lit * 0.6))) m = spark ? M_ZAP : M_CHARGE;
     else if (lg > 0.03 && lg > ev && lg > lit * 0.6) m = M_LUME;
-    else m = lit * 2.0 >= ev ? (ice ? M_ICE : ore ? (glint ? M_ORE_GLINT : M_ORE) : layer ? M_ROCK_LAYER : M_ROCK) : age < 0.35 ? M_ECHO_HOT : M_ECHO;
+    else if (ig > 0.02 && ig > ev && ig > lit) m = M_ICE_FG;
+    else m = lit * 2.0 >= ev ? (ice ? M_ICE : iced ? (crust > 0.0 ? (white ? M_ICE : M_ICE_FG) : layer ? M_ICE : M_ROCK_ICED)
+      : ore ? (glint ? M_ORE_GLINT : M_ORE) : layer ? M_ROCK_LAYER : M_ROCK) : age < 0.35 ? M_ECHO_HOT : M_ECHO;
     obj = OBJ_ROCK;
   }
   // 聲納的波前（只在海水裡）
@@ -1980,9 +2355,9 @@ void main() {
         v = bv;
         m = bm;
       }
-      if (u_nSnag > 0) {
+      if (u_nCrate > 0) {
         int sm;
-        float sv = snagAt(x, y, sm);
+        float sv = crateAt(x, y, sm);
         if (sv > v) {
           v = sv;
           m = sm;
@@ -2032,9 +2407,135 @@ void main() {
 }`
 
 // ── sprite / codes：疊上去的小東西 ───────────────────────────────────
+/** 火山彈的表面（level/rock.ts 的 rockAt，公式要一樣）：回傳亮度（負的 = 不在石頭上）、材質 */
+const ROCK_AT = `
+uniform vec4 u_site[${NSITE}]; // 每一片殼的中心：方向、第幾秒結殼
+flat in vec4 v_r0;
+flat in vec4 v_r1;
+flat in vec4 v_r2;
+flat in vec4 v_r3;
+flat in int v_rn;
+
+/** 像 sin 的波（週期 1、-1～1；用拋物線接的） */
+vec3 wave3(vec3 x) {
+  vec3 f = fract(x);
+  return mix(16.0 * f * (0.5 - f), -16.0 * (f - 0.5) * (1.0 - f), step(0.5, f));
+}
+/** 最近的一片殼、第二近的（第幾秒結殼）、離裂縫多遠 */
+float w1;
+float w2;
+float gap;
+void plate(vec3 n, int N, float spin) {
+  float tw = spin * ${f(TWIST)} * n.x;
+  float y0 = n.y + tw * n.z;
+  float z0 = n.z - tw * n.y;
+  float y1 = y0 * v_r0.z + z0 * v_r0.w;
+  float z1 = z0 * v_r0.z - y0 * v_r0.w;
+  vec3 q = vec3(n.x, y1, z1) + ${f(ROCK.WARP)} * wave3(vec3(0.84 * y1 + 0.11, 0.75 * z1 + 0.33, 0.94 * n.x + 0.67));
+  float d1 = -9.0;
+  float d2 = -9.0;
+  vec4 a = vec4(0.0);
+  vec4 b = vec4(0.0);
+  for (int k = 0; k < ${NSITE}; k++) {
+    if (k >= N) break;
+    vec4 S = u_site[k];
+    float d = dot(q, S.xyz);
+    if (d > d1) {
+      d2 = d1;
+      b = a;
+      d1 = d;
+      a = S;
+    } else if (d > d2) {
+      d2 = d;
+      b = S;
+    }
+  }
+  vec3 D = a.xyz - b.xyz;
+  gap = (d1 - d2) / sqrt(dot(D, D) + 1e-6);
+  w1 = a.w;
+  w2 = b.w;
+}
+float rockTone(float w) { return fract(w * 37.7); }
+float rockOpen() { return fract((w1 + w2) * 23.3); }
+
+vec2 rockAt(vec2 P, float mps, float beam) {
+  const vec2 NO = vec2(-1.0, 0.0);
+  float a = v_r1.x;
+  float b = v_r1.y;
+  float t = v_r1.z;
+  float heat = v_r1.w;
+  float fade = v_r2.w;
+  int N = abs(v_rn);
+  float spin = v_rn < 0 ? 1.0 : 0.0;
+  float u = dot(P, v_r0.xy) / a;
+  float v = (P.y * v_r0.x - P.x * v_r0.y) / b;
+  float tail = -1.0;
+  if (v_rn < 0) {
+    float au = abs(u);
+    if (au > 1.25) return NO;
+    v -= 0.2 * u * u * u;
+    tail = 0.5 * (1.25 - au) - abs(v);
+    v /= max(0.2, 1.0 - 0.24 * u * u);
+  }
+  float r = sqrt(u * u + v * v) + 1e-6;
+  float cx = u / r;
+  float cy = v / r;
+  float c2 = cx * cx - cy * cy;
+  float q2 = 2.0 * cx * cy;
+  float big = 1.0 + dot(v_r3, vec4(c2, q2, cx * c2 - cy * q2, cy * c2 + cx * q2));
+  float rim = ${f(ROCK.RIM)} * mps / b;
+  float q = 0.0;
+  if (r > big - 0.19) {
+    if (r > (big + 0.07) * (1.0 + rim)) q = 9.0;
+    else {
+      plate(vec3(cx, cy, 0.0), N, spin);
+      q = r / (big + ${f(ROCK.STEP)} * (rockTone(w1) - 0.6) - 0.09 * max(0.0, 1.0 - gap / 0.1) * rockOpen());
+    }
+  }
+  if (q > 1.0 + 0.5 * mps / b) {
+    if (fade < 1.0) return NO;
+    if (tail >= 0.0) return vec2(0.3 + 0.55 * heat, float(heat > 0.6 ? M_LAVA : M_LAVA_LIT));
+    return q < 1.0 + rim ? vec2(0.01, float(M_BASALT)) : NO;
+  }
+  float e = min(1.0, r / big);
+  float nx = cx * e;
+  float ny = cy * e;
+  float nz = sqrt(max(0.0, 1.0 - e * e));
+  plate(vec3(nx, ny, nz), N, spin);
+  float tone = rockTone(w1);
+  if (tone > fade) return NO;
+  float melt = clamp(1.0 - (t - w1) / ${f(ROCK.CRUST)}, 0.0, 1.0);
+  float wide = ${f(ROCK.CRACK)} * (0.3 + 1.2 * rockOpen()) * (0.55 + 0.75 * heat) * (0.45 + 0.55 * nz);
+  float px = mps / sqrt(a * b);
+  float w = max(wide, ${f(ROCK.THIN)} * px);
+  float crack = clamp((w + 0.5 * px - gap) / px, 0.0, 1.0) * min(1.0, max(wide / (0.4 * px), 3.0 * px));
+  float fx = 0.55 * nx;
+  float fy = 0.55 * ny + 0.45 * (tone - 0.5) * 1.6;
+  vec2 fn = vec2(fx * v_r0.x - fy * v_r0.y, fx * v_r0.y + fy * v_r0.x);
+  float lam = max(0.0, 0.25 + 1.3 * dot(fn, v_r2.xy));
+  float dark = ${f(ROCK.DARK)} * (0.65 + 0.7 * tone) * (0.25 + 0.75 * nz) + beam * ${f(ROCK.LAMP)} * (0.35 + 0.65 * nz) * (0.6 + 0.6 * tone);
+  float red = ${f(ROCK.RED)} * v_r2.z * lam * (0.6 + 0.6 * tone);
+  float near = max(0.0, 1.0 - gap / ${f(ROCK.BAKE_R)});
+  float bake = ${f(ROCK.BAKE)} * heat * near * near;
+  float val = dark + red + bake;
+  int mat = red + bake > dark ? M_LAVA_LIT : beam > 0.2 ? M_ROCK : M_BASALT;
+  float k = max(crack, melt);
+  if (k > 0.0) {
+    float skin = melt > crack ? 0.45 * (1.0 - nz) + 1.4 * min(0.45, gap) : 0.0;
+    float lava = (${f(ROCK.COOL)} + ${f(ROCK.HOT - ROCK.COOL)} * heat) * (0.85 + 0.15 * nz) * (1.0 - 0.35 * skin);
+    val += (lava - val) * k;
+    if (k > 0.4) {
+      float hot = heat - 0.35 * (1.0 - k) - skin;
+      mat = hot > ${f(ROCK.WHITE)} ? M_MAGMA : hot > ${f(ROCK.ORANGE)} ? M_EMBER : M_LAVA;
+    }
+  }
+  return vec2(val * (q > 1.0 ? 0.6 : 1.0), float(mat));
+}
+`
 /**
- * 一個 shader 畫四種東西（u_kind）：0 海雪（一個點）、1 魚的回波（一個圓）、2 魚（一個點）、3 氣泡（小的一個點、大的一圈）。
- * 位置、亮度在這裡（頂點）算；每個取樣點要看的條件（是不是海水、在不在圓裡）在 SPRITE_FRAG
+ * 一個 shader 畫好幾種東西（u_kind）：0 海雪（一個點）、1 魚的回波（一個圓）、2 魚（一個點）、3 氣泡（小的一個點、大的一圈）、
+ * 4 熔岩碎塊（一個點）、5 火山彈（一塊石頭）、6 冰晶（一個點）、7 火山彈後面的氣泡（一個點，或 2 × 2）。
+ * 位置、亮度在這裡（頂點）算；每個取樣點要看的條件（是不是海水、在不在圓裡）、石頭的表面在 SPRITE_FRAG
  */
 const SPRITE_COMMON = HEAD + consts() + NOISE + PINGS + ENV_U + `
 uniform int u_kind;
@@ -2058,8 +2559,14 @@ uniform float u_t;
 
 flat out float v_v;
 flat out int v_m;
-flat out vec4 v_s;  // 魚的回波、大氣泡：中心（離畫面左邊幾公尺、y）、半徑、種類
+flat out vec4 v_s;  // 魚的回波、大氣泡、火山彈：中心（離畫面左邊幾公尺、y）、半徑、種類
 flat out int v_code;
+// 火山彈（level/rock.ts 的 Rock）
+flat out vec4 v_r0; // 長軸往哪個方向（cos、sin）、繞長軸轉到哪裡（cos、sin）
+flat out vec4 v_r1; // 長的、短的一半多長，噴出來幾秒、還燙幾成
+flat out vec4 v_r2; // 火山口在哪個方向、紅光多強、還剩幾成沒碎掉
+flat out vec4 v_r3; // 大的凹凸（兩瓣、三瓣的 cos、sin）
+flat out int v_rn;  // 幾片殼（負的 = 紡錘形）
 
 int objAt(ivec2 k) { return int(texelFetch(u_field, k, 0).g + 0.5) >> 6; }
 vec4 dataAt(int n) { int i = u_dataAt + n; return texelFetch(u_data, ivec2(i & 1023, i >> 10), 0); }
@@ -2076,6 +2583,26 @@ bool solidAt(ivec2 c) {
   return false;
 }
 
+/** 第 n 座火山的第 k 顆火山彈噴出來幾秒了（env.ts 的 bombAge；沒有的話 -1） */
+float bombAge(int n, int k) {
+  int type = int(u_volc4[n].w + 0.5);
+  if (type != ${BURST} && type != ${DOUBLE}) return -1.0;
+  float t2 = u_volc5[n].z;
+  float tau = u_volc2[n].y - (t2 > 0.0 && (k & 1) == 1 ? t2 : 0.0) - float(k) / ${f(BOMBS)} * 0.5;
+  return tau < 0.0 || tau > 5.0 * sqrt(pow(u_volc4[n].x, 0.6)) ? -1.0 : tau;
+}
+/** 它噴出來 at 秒的時候在哪裡、往哪裡飛、多大（env.ts 的 bombAt） */
+vec4 bombAt(int n, int k, float at, out float r) {
+  vec4 C4 = u_volc4[n];
+  float sq = sqrt(pow(C4.x, 0.6));
+  int cyc = int(u_volc2[n].z);
+  int sd = int(u_volc2[n].w);
+  float vx0 = (hash2(k + 100, cyc, sd) - 0.5) * 12.0 * sq * (0.6 + 0.4 * C4.y);
+  float vy0 = (9.0 + 8.0 * hash2(k + 100, cyc, sd + 1)) * sq * (0.8 + 0.2 * C4.y);
+  r = (0.35 + 0.45 * hash2(k + 100, cyc, sd + 2)) * sq;
+  return vec4(u_volc[n].x + vx0 * at, u_volc[n].y + 0.5 + vy0 * at - ${f(0.5 * BOMB_G)} * at * at, vx0, vy0 - ${f(BOMB_G)} * at);
+}
+
 /**
  * 第 id 個東西：中心在哪個取樣點、要畫幾個取樣點寬（半徑 n，0 = 一個點）、亮度、材質、指定的字。
  * 不畫的話回傳 false
@@ -2087,6 +2614,8 @@ bool sprite(int id, out ivec2 k, out int n) {
   v_m = 0;
   v_s = vec4(0.0);
   v_code = 0;
+  v_r0 = v_r1 = v_r2 = v_r3 = vec4(0.0);
+  v_rn = 0;
   if (u_kind == 0) {
     // 海雪（ocean.ts 的 eachSnow）
     int kk = id % u_maxPer;
@@ -2131,6 +2660,45 @@ bool sprite(int id, out ivec2 k, out int n) {
     v_m = flash > lit && flash > br ? M_RING : lit > br ? M_SNOW_LIT : bio > 0.2 ? M_BIO : M_SNOW;
     return true;
   }
+  if (u_kind == 6) {
+    // 冰晶（level/ice.ts 的 eachFrost）：u_per 是一塊幾顆，u_snowOff 是第一塊的左下角（x 離畫面左邊幾公尺）、u_bright 是海流帶走多遠（對一塊取餘數）
+    int kk = id % u_maxPer;
+    int tile = id / u_maxPer;
+    int dtx = tile % u_ntx;
+    int dty = tile / u_ntx;
+    int a = (u_tile0.x + dtx) * 64 + kk;
+    int b = (u_tile0.y + dty) * 64;
+    float t = u_t;
+    float rise = (0.14 + 0.24 * hash2(a, b + 5, ${FROST_SEED})) * t;
+    float x = float(dtx) * ${f(FROST_TILE)} + u_snowOff.x +
+      mod(hash2(a, b + 1, ${FROST_SEED}) * ${f(FROST_TILE)} + u_bright + 0.5 * sin(t * 0.4 + hash2(a, b + 4, ${FROST_SEED}) * 6.28), ${f(FROST_TILE)});
+    float y = float(dty) * ${f(FROST_TILE)} + u_snowOff.y + mod(hash2(a, b + 2, ${FROST_SEED}) * ${f(FROST_TILE)} + rise, ${f(FROST_TILE)});
+    k = sampleOf(x, y);
+    if (k.x < 0 || objAt(k) != OBJ_WATER) return false;
+    float ice = 0.0;
+    float frz = 0.0;
+    for (int z = 0; z < NZONE; z++) {
+      if (z >= u_nZone) break;
+      vec4 Z = u_zone[z];
+      vec4 Z2 = u_zone2[z];
+      float cd = max(Z.w, min(1.0, 1.5 * Z2.w));
+      float fz = u_zoneF[z].x;
+      if (cd <= 0.0 && fz <= 0.0) continue;
+      float w = sst(Z.x - 15.0, Z.x + 15.0, x) * sst(Z.y + 15.0, Z.y - 15.0, x) * sst(Z2.y - 10.0, Z2.y + 10.0, y) * sst(Z2.z + 10.0, Z2.z - 10.0, y);
+      ice += w * cd;
+      frz += w * fz;
+    }
+    if ((float(kk) + hash2(a, b + 3, ${FROST_SEED})) / u_per >= min(1.0, 0.2 * min(1.0, ice) + 1.1 * frz)) return false;
+    float s1 = max(0.0, sin(t * (0.7 + 1.5 * hash2(a, b + 6, ${FROST_SEED})) + hash2(a, b + 7, ${FROST_SEED}) * 6.28));
+    float s2 = s1 * s1;
+    float s4 = s2 * s2;
+    float fl = s4 * s4;
+    float lamp = beamAt(k);
+    if (u_glare > 0.0) lamp += u_glare * ${f(FROST_GLARE)} * exp(-length(vec2(x, y) - u_eye) / ${f(FROST_GLARE_R)});
+    v_v = ${f(FROST_V)} + ${f(FROST_FLASH)} * fl + lamp * (0.4 + ${f(FROST_LAMP)} * fl);
+    v_m = M_SHAFT;
+    return true;
+  }
   if (u_kind == 4) {
     // 火山噴出來的熔岩碎塊（env.ts 的 eachEmber）：第 n 座火山的第 kk 顆
     int n = id / EMBERS;
@@ -2155,36 +2723,76 @@ bool sprite(int id, out ivec2 k, out int n) {
     return true;
   }
   if (u_kind == 5) {
-    // 火山彈（env.ts 的 bombAt）：第 nv 座火山的第 kk 顆，一個圓
+    // 火山彈（level/rock.ts 的 rockOf）：第 nv 座火山的第 kk 顆。這裡算它現在的樣子，每個取樣點的顏色在 SPRITE_FRAG 的 rockAt
     int nv = id / ${BOMBS};
     int kk = id - nv * ${BOMBS};
     if (nv >= u_nVolc) return false;
-    vec4 C = u_volc[nv];
-    vec4 C2 = u_volc2[nv];
-    vec4 C4 = u_volc4[nv];
-    vec4 C5 = u_volc5[nv];
-    int type = int(C4.w + 0.5);
-    if (type != ${BURST} && type != ${DOUBLE}) return false;
-    float sc = C4.x;
-    bool second = C5.z > 0.0 && (kk & 1) == 1;
-    float tau = C2.y - (second ? C5.z : 0.0) - float(kk) / ${f(BOMBS)} * 0.5;
-    float sq = sqrt(pow(sc, 0.6));
-    if (tau < 0.0 || tau > 5.0 * sq) return false;
-    int cyc = int(C2.z);
-    int sd = int(C2.w);
-    float hx = hash2(kk + 100, cyc, sd);
-    float hy = hash2(kk + 100, cyc, sd + 1);
-    float hr = hash2(kk + 100, cyc, sd + 2);
-    float vx0 = (hx - 0.5) * 12.0 * sq * (0.6 + 0.4 * C4.y);
-    float vy0 = (9.0 + 8.0 * hy) * sq * (0.8 + 0.2 * C4.y);
-    float x = C.x + vx0 * tau;
-    float y = C.y + 0.5 + vy0 * tau - ${f(0.5 * BOMB_G)} * tau * tau;
-    float r = (0.35 + 0.45 * hr) * sq;
-    n = int(ceil(r / u_mps));
-    k = ivec2(int(floor(x / u_mps)), int(floor((u_y0 - y) / u_mps)));
-    v_v = 1.3 - 0.25 * tau / sq;
-    v_m = M_EMBER;
-    v_s = vec4(x, y, r, 3.0);
+    float t = bombAge(nv, kk);
+    if (t < 0.0) return false;
+    float r;
+    vec4 B = bombAt(nv, kk, t, r);
+    float s6 = pow(u_volc4[nv].x, 0.6);
+    float life = 5.0 * sqrt(s6);
+    int cyc = int(u_volc2[nv].z);
+    int sd = int(u_volc2[nv].w) + ${ROCK_SEED};
+    kk += 100;
+    bool spin = hash2(kk, cyc, sd) < ${f(ROCK.SPINDLE)};
+    float h1 = hash2(kk, cyc, sd + 1);
+    float e = spin ? ${f(ROCK.LONG0)} + ${f(ROCK.LONG1)} * h1 : 1.0 + ${f(ROCK.OVAL)} * h1;
+    float w = pow(e, -1.0 / 3.0);
+    float a = ${f(ROCK.SIZE)} * r * w * e;
+    float b = ${f(ROCK.SIZE)} * r * w;
+    float roll = (hash2(kk, cyc, sd + 2) < 0.5 ? -1.0 : 1.0) * (1.2 + 2.2 * hash2(kk, cyc, sd + 3));
+    float h4 = 6.28 * hash2(kk, cyc, sd + 4);
+    float an = spin ? atan(B.w, (B.z < 0.0 ? -1.0 : 1.0) * max(3.0, abs(B.z))) + 0.16 * sin(2.6 * t + h4) : h4 + roll * t;
+    float ph = 6.28 * hash2(kk, cyc, sd + 5) + (spin ? 1.7 : 0.8) * roll * t;
+    v_r0 = vec4(cos(an), sin(an), cos(ph), sin(ph));
+    v_r1 = vec4(a, b, t, max(0.0, 1.0 - t / life));
+    vec2 L = u_volc[nv].xy - B.xy;
+    float d = length(L) + 0.5;
+    v_r2 = vec4(L / d, u_volc2[nv].x * 1.5 / (1.0 + d * d / (900.0 * s6)), min(1.0, (life - t) / 0.7));
+    float p2 = 6.28 * hash2(kk, cyc, sd + 6);
+    float p3 = 6.28 * hash2(kk, cyc, sd + 7);
+    v_r3 = (spin ? ${f(SPINDLE_LUMP)} : 1.0) * vec4(${f(ROCK.LUMP2)} * vec2(cos(p2), sin(p2)), ${f(ROCK.LUMP3)} * vec2(cos(p3), sin(p3)));
+    float px = sqrt(a * b) / u_mps;
+    int sites = px < 5.0 ? 4 : px < 8.0 ? 5 : px < 12.0 ? 7 : px < 17.0 ? 9 : ${NSITE};
+    v_rn = spin ? -sites : sites;
+    n = int(ceil(${f(ROCK_REACH)} * a / u_mps));
+    k = ivec2(int(floor(B.x / u_mps)), int(floor((u_y0 - B.y) / u_mps)));
+    // 疊在一起的話號碼大的在前面（render.ts 的 embers 照順序畫）
+    v_v = float(id + 1) / float(NVOLC * ${BOMBS});
+    v_s = vec4(B.xy, 0.0, 3.0);
+    return true;
+  }
+  if (u_kind == 7) {
+    // 火山彈後面拖的氣泡、碎屑（level/rock.ts 的 puffAt）：u_maxPer 是一顆石頭幾個
+    int per = ${BOMBS} * u_maxPer;
+    int nv = id / per;
+    if (nv >= u_nVolc) return false;
+    int kk = (id - nv * per) / u_maxPer;
+    float t = bombAge(nv, kk);
+    if (t < 0.0) return false;
+    float dt = ${f(PUFF_T)} / float(u_maxPer);
+    int i = int(floor(t / dt)) - id % u_maxPer;
+    float born = float(i) * dt;
+    if (born < 0.1) return false;
+    int sd = int(u_volc2[nv].w) + 7 * int(u_volc2[nv].z);
+    float age = t - born;
+    float l = hash2(i, 8 * kk + 3, sd);
+    float fade = 1.0 - age / (${f(PUFF_T)} * (0.25 + 0.75 * l * l));
+    if (fade <= 0.0) return false;
+    float r;
+    vec4 B = bombAt(nv, kk, born, r);
+    float an = 6.28 * hash2(i, 8 * kk, sd);
+    float d = sqrt(hash2(i, 8 * kk + 1, sd)) * (0.8 * r + 0.7 * age);
+    k = sampleOf(B.x + B.z * 0.1 * age + cos(an) * d, B.y + B.w * 0.1 * age + sin(an) * d + 0.9 * age);
+    if (k.x < 0) return false;
+    bool hot = age < ${f(PUFF_HOT)} * hash2(i, 8 * kk + 2, sd) * 1.5;
+    v_v = hot ? 0.55 + 0.6 * fade : 0.25 + 0.5 * fade;
+    v_m = hot ? (fade > 0.75 ? M_EMBER : M_LAVA) : M_BUBBLE;
+    // 畫幾個取樣點寬
+    n = u_mps < ${f(PUFF_BIG)} && hash2(i, 8 * kk + 4, sd) < 0.45 ? 2 : 1;
+    v_s = vec4(0.0, 0.0, 0.0, 4.0);
     return true;
   }
   vec4 d = dataAt(id);
@@ -2252,7 +2860,10 @@ void main() {
   }
   vec2 sz = vec2(u_sN);
   if (!u_quads) {
-    gl_Position = vec4((vec2(k) + 0.5) / sz * 2.0 - 1.0, 0.0, 1.0);
+    // 大的氣泡 2 × 2：從第 k 個取樣點往右、往下
+    float z = u_kind == 7 ? float(n) : 1.0;
+    gl_PointSize = z;
+    gl_Position = vec4((vec2(k) + 0.5 * z) / sz * 2.0 - 1.0, 0.0, 1.0);
     return;
   }
   int corner = gl_VertexID % 6;
@@ -2266,24 +2877,36 @@ export const SPRITE_FRAG = HEAD + consts() + `
 uniform float u_mps;
 uniform float u_y0;
 uniform sampler2D u_field;
+uniform sampler2D u_light;
 flat in float v_v;
 flat in int v_m;
 flat in vec4 v_s;
 flat in int v_code;
 out vec4 o;
-
+` + ROCK_AT + `
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float v = v_v;
-  if (v_s.w > 0.0) {
+  if (v_s.w > 2.5) {
+    if ((int(texelFetch(u_field, p, 0).g + 0.5) >> 6) != OBJ_WATER) discard;
+    if (v_s.w < 3.5) {
+      // 火山彈：實心的，再暗也蓋住後面的東西（材質多記一個 OBJ_BOMB）；比所有小東西都近，兩顆疊在一起的話號碼大的在前面
+      vec2 at = vec2((float(p.x) + 0.5) * u_mps - v_s.x, u_y0 - (float(p.y) + 0.5) * u_mps - v_s.y);
+      vec2 R = rockAt(at, u_mps, texelFetch(u_light, ivec2(p.x / SX, p.y / SY), 0).r);
+      if (R.x < 0.0) discard;
+      gl_FragDepth = 1.0 - (8.0 + 7.0 * v_v) / 16.0;
+      o = vec4(R.x, R.y + 64.0 * float(OBJ_BOMB), 0.0, 0.0);
+      return;
+    }
+  } else if (v_s.w > 0.0) {
     float x = (float(p.x) + 0.5) * u_mps;
     float y = u_y0 - (float(p.y) + 0.5) * u_mps;
     float d = length(vec2(x - v_s.x, y - v_s.y));
-    if (v_s.w < 1.5 || v_s.w > 2.5) {
-      // 魚的回波、火山彈：圓裡面、而且是海水（火山彈中間亮、邊上暗一點）
+    if (v_s.w < 1.5) {
+      // 魚的回波：圓裡面、而且是海水
       if (d > v_s.z + 0.5 * u_mps) discard;
       if ((int(texelFetch(u_field, p, 0).g + 0.5) >> 6) != OBJ_WATER) discard;
-      v = v_v * (d < v_s.z ? (v_s.w > 2.5 ? 1.0 - 0.35 * d / v_s.z : 1.0) : 0.5);
+      v = v_v * (d < v_s.z ? 1.0 : 0.5);
     } else {
       // 大氣泡：一圈亮邊
       float dd = d / u_mps - v_s.z;
@@ -2292,7 +2915,7 @@ void main() {
     }
   }
   // 越亮的越近：深度測試留下最亮的（一樣亮的話先畫的留著，跟 CPU 版「比較亮才蓋過去」一樣）
-  gl_FragDepth = 1.0 - clamp(v, 0.0, 15.99) / 16.0;
+  gl_FragDepth = 1.0 - clamp(v, 0.0, 7.99) / 16.0;
   o = vec4(v, float(v_m), 0.0, 0.0);
 }`
 
@@ -2320,7 +2943,7 @@ out vec4 o;
 void main() { o = vec4(float(v_code) / 255.0, 0.0, 0.0, 1.0); }`
 
 // ── cell：每一格挑字、上色 ─────────────────────────────────────────
-export const CELL_FRAG = HEAD + consts() + NOISE + ENV_U + ENV_CELL + `
+export const CELL_FRAG = HEAD + consts() + NOISE + ENV_U + FLOE_CELL + SMOKE_AT + CELL_U + WALL_AT + `
 uniform sampler2D u_field;
 uniform sampler2D u_over;
 uniform sampler2D u_codes;
@@ -2336,8 +2959,6 @@ uniform int u_fixG[5];     // 指定的字（codes）→ 第幾個字
 uniform int u_look;        // 0 彩色、1 灰階、2 單色
 uniform vec3 u_pal[${MAT_COUNT}];
 uniform sampler2D u_env;   // 關卡：每一格的霧（light 算的）
-uniform float u_mps;
-uniform float u_y0;
 uniform float u_emi;       // 過載斷電的電波紋（World.emi；0 = 沒有）
 uniform float u_emiT;      // 世界的時間（電波紋捲動）
 uniform ivec2 u_emiN;      // 取樣點有幾欄、幾列（電波紋照畫面的比例畫）
@@ -2417,10 +3038,24 @@ void main() {
   bool solid = false;
   int o0 = 0;
   vec4 EV = vec4(0.0);
+  vec4 SK = vec4(0.0);
+  float smkCov = 0.0;
+  float smkBeam = 0.0;
   float vig = 1.0;
+  bool wall = u_walled && wallSetup(c);
+  int covered = 0;
   if (u_envOn) {
     EV = texelFetch(u_env, c, 0);
     vig = vignette(c, textureSize(u_env, 0));
+    if (u_smoky) {
+      // 黑煙（render.ts 的 smoke）：這一格蓋滿多少
+      SK = texelFetch(u_smk, c, 0);
+      smkCov = 0.7 * min(1.0, max(SK.x, SK.y - 2.0 * floor(SK.y * 0.5)));
+      if (smkCov > 0.0) {
+        smkBeam = texelFetch(u_light, c, 0).r;
+        smokeSetup((float(c.x * SX) + float(SX) * 0.5) * u_mps, u_y0 - (float(c.y * SY) + float(SY) * 0.5) * u_mps, SK);
+      }
+    }
   }
   for (int s = 0; s < 8; s++) {
     ivec2 p = ivec2(c.x * SX + (s & 1), c.y * SY + (s >> 1));
@@ -2430,12 +3065,33 @@ void main() {
     int ob = fm >> 6;
     float v = F.x;
     int m = fm & 63;
-    if (O.x > v) {
+    int om = int(O.y + 0.5);
+    if (om > 63) {
+      // 火山彈：實心的，再暗也蓋過去
       v = O.x;
-      m = int(O.y + 0.5);
+      m = om & 63;
+      ob = om >> 6;
+    } else if (O.x > v) {
+      v = O.x;
+      m = om;
+    }
+    if (smkCov > 0.0) {
+      // 黑煙：在潛水艇後面、岩石擋得住（後面的岩壁只暗一點）
+      float thru = smkThru(m);
+      if (ob == OBJ_ROCK) v *= 1.0 - smkCov * thru;
+      else {
+        vec3 sh = smokeAt((float(p.x) + 0.5) * u_mps, u_y0 - (float(p.y) + 0.5) * u_mps, SK, smkBeam);
+        if (sh.x > 0.0) {
+          float sa = ob == OBJ_SUB ? sh.x * ${f(SMOKE.SUB)} : ob == OBJ_BOMB ? sh.x * ${f(SMOKE.BOMB)} : sh.x;
+          float vs = sh.y * sa;
+          v *= 1.0 - sa * thru;
+          if (vs > v) m = int(sh.z + 0.5);
+          v += vs;
+        }
+      }
     }
     if (u_envOn) {
-      // 關卡：冰縫的光（只加在海水上）、霧（聲納看到的東西擋得比較少）、前面的浮冰、四周暗一點（render.ts 的 overlay）
+      // 關卡：冰縫的光（只加在海水上）、霧（聲納看到的東西擋得比較少）、前面的碎屑、四周暗一點（render.ts 的 overlay）
       bool ac = acoustic(m);
       if (EV.w > 0.0 && ob == OBJ_WATER) {
         float sh = EV.w * (1.0 - EV.x);
@@ -2448,12 +3104,30 @@ void main() {
       if (EV.y > v * keep) m = em;
       v = v * keep + EV.y;
       if (u_nFloe > 0) {
-        vec3 fh = floeAt((float(p.x) + 0.5) * u_mps, u_y0 - (float(p.y) + 0.5) * u_mps,
+        vec2 fh = floeAt((float(p.x) + 0.5) * u_mps, u_y0 - (float(p.y) + 0.5) * u_mps,
           (float(c.x * SX) + float(SX) * 0.5) * u_mps, u_y0 - (float(c.y * SY) + float(SY) * 0.5) * u_mps);
         if (fh.x > 0.0) {
           float kf = 1.0 - fh.x * (ac ? 0.55 : 1.0);
-          if (fh.y > v * kf) m = int(fh.z + 0.5);
+          if (fh.y > v * kf) m = M_DEBRIS;
           v = v * kf + fh.y;
+        }
+      }
+      if (wall) {
+        // 前景的冰牆：船、岩壁都在冰後面，洞裡才看得清楚（icewall.ts 的 wallOver）
+        vec4 I = wallOver((float(s & 1) + 0.5 - float(SX) * 0.5) * u_mps, (float(SY) * 0.5 - 0.5 - float(s >> 1)) * u_mps, ob == OBJ_WATER);
+        if (I.w > 0.0) {
+          if (I.y > 0.0) covered++;
+          float thru = iceThru(m);
+          if (ob == OBJ_SUB) {
+            v *= 1.0 - I.y * thru * ${f(WALL.SUB)};
+            I.x *= ${f(WALL.SUBV)};
+            if (I.x > v) m = int(I.z + 0.5);
+            else if (thru == 1.0 && I.y > 0.0) m = M_ICE;
+          } else {
+            v *= 1.0 - I.y * thru;
+            if (I.x > v) m = int(I.z + 0.5);
+          }
+          v += I.x;
         }
       }
       v *= vig;
@@ -2481,7 +3155,8 @@ void main() {
   int mt = sm[best];
   vec3 pc = u_pal[mt];
   bool edge = hi > 0.05 && (mixed || hi - lo > max(${f(EDGE_T)}, ${f(EDGE_REL)} * hi));
-  int code = int(texelFetch(u_codes, c, 0).r * 255.0 + 0.5);
+  // 冰後面的小東西（魚、氣泡）不要另外畫成一個字
+  int code = covered > 4 ? 0 : int(texelFetch(u_codes, c, 0).r * 255.0 + 0.5);
   if (u_duo) {
     // 雙色字（hifi.ts 的 paint，公式要一樣）：背景是暗的那群取樣點，字是亮的那群
     int bits = 0;

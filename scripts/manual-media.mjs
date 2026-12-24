@@ -5,7 +5,7 @@
  * 遊戲的畫面、修法、提示改了就重跑（只有 macOS：影片用系統的編碼器，manual-encode.swift）：
  *   pnpm manual            全部
  *   pnpm manual pics       只拍圖片（pnpm manual pics ice murk 只拍這幾張）
- *   pnpm manual clips      只錄影片（pnpm manual clips tangle-kb）
+ *   pnpm manual clips      只錄影片（pnpm manual clips jam-kb）
  *
  * 時間是一格一格自己走的（不照真的時間）：拍得慢也不會掉格，每次拍出來都一樣
  */

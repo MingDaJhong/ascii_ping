@@ -50,7 +50,7 @@ export function vnoise2(x: number, y: number, seed: number): number {
 
 /**
  * vnoise2 加快取：一列一列算的時候，相鄰的點幾乎都落在同一個雜訊格子裡，四個角的雜湊不用重算
- * （算出來跟 vnoise2 一模一樣）。關卡的霧、浮冰每個取樣點都要查，靠這個才夠快
+ * （算出來跟 vnoise2 一模一樣）。關卡的霧、碎屑每個取樣點都要查，靠這個才夠快
  */
 export class VNoise {
   private xi = NaN

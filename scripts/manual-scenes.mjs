@@ -188,7 +188,6 @@ export const PICS = {
   ice: { q: 'level=1', go: (H) => { H.at(216); H.run(2); H.sweep(1.1) } },
   'murk-on': { q: 'level=9', go: (H) => { H.at(1390); H.run(2); H.sweep(1) } },
   'murk-off': { q: 'level=9', go: (H) => { H.at(1390); H.light(false); H.run(2); H.sweep(1) } },
-  jelly: { q: 'level=9', lum: 2.6, size: 2400, go: (H) => { const n = H.plan.snags.find((n) => n.kind === 1 && n.r > 2.5); H.light(false); H.to(n.x - 20, n.y, 1); H.run(0.4); H.frame(n.x - 9, n.y - 0.5, 44) } },
   flow: { q: 'level=9', show: '.flow', mark: 4, size: 1600, lum: 2.3, go: (H) => { let b = 0; let at = 1300; for (let s = 1250; s < 1650; s += 6) { H.at(s); H.run(0.3); const v = Math.hypot(H.w.haz.ux, H.w.haz.uy); if (v > b) [b, at] = [v, s] } H.at(at); H.light(false); H.run(1.2); H.sweep(1); H.frame(H.w.sub.x, H.w.sub.y - 3, 80) } },
   cliff: { q: 'level=9', show: '.sink', mark: 4, size: 1440, go: (H) => { const c = H.plan.cliffs[0]; H.to((c.x0 + c.x1) / 2, c.yt - 14, 1); H.run(1); H.sweep(1.2); H.frame(H.w.sub.x + 4, H.w.sub.y - 2, 90) } },
   ore: { q: 'level=9', size: 1760, go: (H) => { H.at(2715); H.run(1); H.sweep(0.75); H.frame(H.w.sub.x - 8, H.w.sub.y - 2, 70) } },
@@ -201,26 +200,6 @@ export const PICS = {
  */
 const kb = (go, opt) => ({ q: 'train', go, opt })
 export const CLIPS = {
-  'tangle-kb': kb((H) => {
-    H.w.debugFault('tangle', 1)
-    let at = 1
-    let up = true
-    return (t) => {
-      if (t < at) return
-      at = t + 0.24
-      H.press(up ? 'up' : 'down')
-      up = !up
-    }
-  }, { keys: 'arrows' }),
-  'tangle-touch': kb((H) => {
-    H.w.debugFault('tangle', 1)
-    return (t) => {
-      if (t < 1) return
-      const x = -20 + 70 * Math.cos((t - 1) * Math.PI / 0.24)
-      if (!H.fon) H.down(x, 8)
-      H.move(x, 8)
-    }
-  }),
   'freeze-kb': kb((H) => {
     H.w.debugFault('freeze', 1)
     let at = 1.6

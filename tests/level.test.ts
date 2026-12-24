@@ -8,7 +8,7 @@
  * 危險：噴發的時間、長短、強弱、種類不規則（但一定有安靜的空檔），而且真的會影響開船：推、甩、熄火、結冰、被水沖走、看不到
  */
 import { describe, expect, it } from 'vitest'
-import { NFAULT } from '../src/core/fault'
+import { FAULT, NFAULT } from '../src/core/fault'
 import { hullSpin, U_G } from '../src/core/hydro'
 import { OBJ } from '../src/core/field'
 import { MAT } from '../src/core/grid'
@@ -19,7 +19,7 @@ import {
   ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../src/core/level/env'
 import {
-  BODY_MID, bandOf, BUSY_FLOW, BUSY_FOG, type Charge, CHATTER, CHG_EDGE, CHG_MAX_EACH, CHG_W1, type Cliff, CLIFF_MAX, CLIFF_W0, CLIFF_W1, ED, EL, ER, EU, GEYSER, GOAL_R, LAYERS, LEVEL_1, type Ore, ORE_EDGE,
+  BODY_MID, bandOf, BUSY_FLOW, BUSY_FOG, type Charge, CHATTER, CHG_EDGE, CHG_MAX_EACH, CHG_W1, type Cliff, CLIFF_MAX, CLIFF_W0, CLIFF_W1, ED, EL, ER, EU, GEYSER, GOAL_R, iceAreas, LAYERS, LEVEL_1, type Ore, ORE_EDGE,
   planLevel, PULSE, routeLength, STYLE, SUPER, type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
 import { CaveShape } from '../src/core/level/cave'
@@ -115,12 +115,15 @@ const run = (w: World, s: number, each?: () => void): void => {
 function sea(o: Partial<Zone>): World {
   const p = planLevel(1)
   const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: 1, ...o }
-  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
+  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], charges: [] }
   const w = new World(1, 0, plan)
   w.terrain.sdf = () => 100
   w.autoPing = false
   return w
 }
+
+/** (x, y) 在不在冰的路段裡 */
+const inIce = (p: LevelPlan, x: number, y: number): boolean => iceAreas(p).some((c) => x > c.x0 && x < c.x1 && y > c.y0 && y < c.y1)
 
 /** 往左（d = -1）、往右（d = 1）走的路總共多長 */
 function along(p: LevelPlan, d: number): number {
@@ -246,7 +249,6 @@ describe('關卡：產生', () => {
       expect(Math.max(0, ...chains.values()), m).toBeGreaterThanOrEqual(4)
       expect(p.vents.filter((v) => v.dir > 0).length, m).toBeGreaterThanOrEqual(15)
       expect(p.vents.some((v) => v.dir < 0), m).toBe(true)
-      expect(p.floes.some((f) => f.kind === 0), m).toBe(true)
       expect(p.zones.some((z) => z.fog >= 0.45), m).toBe(true)
       expect(p.zones.some((z) => z.cold > 0), m).toBe(true)
       expect(p.zones.some((z) => z.fx !== 0), m).toBe(true)
@@ -262,7 +264,7 @@ describe('關卡：產生', () => {
     for (let seed = 1; seed <= 30; seed++) {
       const p = planLevel(seed)
       if (p.zones.some((z) => z.surge > 0)) surge++
-      if (p.floes.some((f) => f.kind === 1)) debris++
+      if (p.floes.length > 0) debris++
     }
     expect(surge).toBeGreaterThan(15)
     expect(debris).toBeGreaterThan(15)
@@ -358,14 +360,19 @@ describe('關卡：產生', () => {
     }
   })
 
-  it('隱藏通道：很窄的豎井（左右只多 1.8 公尺以內），井口旁邊有一條寬的假路直直往前、一團泥沙遮著', () => {
+  it('隱藏通道：很窄的豎井（左右只多 1.8 公尺以內），井口旁邊有一條寬的假路直直往前、一團泥沙遮著（在冰洞裡的話冰牆已經遮著，不再加泥沙）', () => {
+    let cold = 0
     for (let seed = 1; seed <= 30; seed++) {
       const p = planLevel(seed)
       const hidden = p.segs.filter((s) => s.kind === 'shaft' && s.padX <= 1.8).find((sh) =>
         p.spurs.some((sp) => sp.kind === 'decoy' && Math.hypot(sp.segs[0].ax - sh.ax, sp.segs[0].ay - sh.ay) < 0.01))
       expect(hidden, `種子 ${seed}`).toBeDefined()
-      expect(p.veils.some((v) => Math.abs(v.x - hidden!.ax) < 1 && Math.abs(v.y - hidden!.ay) < 30), `種子 ${seed}`).toBe(true)
+      const ice = inIce(p, hidden!.ax, hidden!.ay)
+      if (ice) cold++
+      expect(p.veils.some((v) => Math.abs(v.x - hidden!.ax) < 1 && Math.abs(v.y - hidden!.ay) < 30), `種子 ${seed}`).toBe(!ice)
     }
+    // 大部分的隱藏通道不在冰洞裡
+    expect(cold).toBeLessThan(10)
   })
 
   it('超大洞窟：至少 340 × 125 公尺（好幾格寬、兩層以上高），裡面大部分是水（開很久才碰到下一面牆）', () => {
@@ -520,8 +527,10 @@ describe('關卡：開得過去', () => {
       expect(stuck).toBeLessThan(30)
       // 被熱泉頂在天花板上的時候會陷進去一點點
       expect(worst).toBeGreaterThan(-0.3)
-      // 被火山噴斜會自己扶正，不會倒過來
-      expect(steep).toBeLessThan(1)
+      // 被火山噴斜會自己扶正，不會倒過來（倒過來就噴穿了）
+      expect(steep).toBeLessThan(Math.PI / 2)
+      // 會停下來等噴發的空檔：很少被超級火山正面噴穿（噴穿了也修得好、開得到終點）
+      expect(w.wrecks).toBeLessThanOrEqual(2)
       // 危險真的有影響：要停下來等、螺旋槳會結冰
       expect(bot.waited).toBeGreaterThan(10)
       expect(ice).toBeGreaterThan(0.3)
@@ -532,44 +541,57 @@ describe('關卡：開得過去', () => {
     }, 90_000)
   }
 
-  it('這幾關開下來各種故障都遇過（纏住、冰封、舵卡死、當機…，至少四種）', () => {
+  it('這幾關開下來各種故障都遇過（冰封、舵卡死、當機、破洞…，至少四種）；路上沒有會纏住螺旋槳的東西', () => {
     expect(seenFaults.filter((n) => n > 0).length).toBeGreaterThanOrEqual(4)
+    expect(seenFaults[FAULT.TANGLE]).toBe(0)
   })
 })
 
 describe('關卡：危險的組合', () => {
-  it('濁水裡有漂流網、纏絲水母（中心在海水裡、離起點夠遠），火山、地熱、冰層有時候加上海流、濃霧', () => {
-    let snagLv = 0
-    let volcCur = 0
-    let iceFog = 0
-    let jelly = 0
-    for (let seed = 1; seed <= 12; seed++) {
-      const p = planLevel(seed)
-      if (p.snags.length > 0) snagLv++
-      jelly += p.snags.filter((n) => n.kind === 1).length
-      for (const n of p.snags) {
-        expect(Math.hypot(n.x - p.start.x, n.y - p.start.y), `種子 ${seed}`).toBeGreaterThan(40)
-        expect([1, 2, 3]).toContain(n.sev)
+  it('火山盆地、橫的地熱段有時候再加上海流（不是每一段都有）', () => {
+    // 每一段的中間有沒有海流
+    const share = (bio: string, act: string | null): number => {
+      let n = 0
+      let flow = 0
+      for (let seed = 1; seed <= 12; seed++) {
+        const p = planLevel(seed)
+        for (const l of p.legs) {
+          if (l.biome !== bio || l.kind !== 'h' || (act && l.act !== act)) continue
+          const mx = (l.ax + l.bx) / 2
+          const my = (l.ay + l.by) / 2
+          n++
+          if (p.zones.some((z) => Math.abs(z.fx) > 2 && mx > z.x0 && mx < z.x1 && my > z.y0 && my < z.y1)) flow++
+        }
       }
-      const inLeg = (bio: string, z: Zone): boolean => p.legs.some((l) => l.biome === bio &&
-        Math.max(l.ax, l.bx) > z.x0 && Math.min(l.ax, l.bx) < z.x1 && Math.max(l.ay, l.by) > z.y0 && Math.min(l.ay, l.by) < z.y1)
-      if (p.zones.some((z) => z.fx !== 0 && inLeg('volcano', z))) volcCur++
-      if (p.zones.some((z) => z.fog >= 0.5 && z.cold > 0 && inLeg('ice', z))) iceFog++
+      expect(n, bio).toBeGreaterThan(12)
+      return flow / n
     }
-    expect(snagLv).toBeGreaterThanOrEqual(11)
-    expect(jelly).toBeGreaterThan(10)
-    expect(volcCur).toBeGreaterThanOrEqual(4)
-    expect(iceFog).toBeGreaterThanOrEqual(3)
-    // 漂流網的中心在海水裡（不會埋在岩石裡）
-    for (const seed of [1, 2]) {
-      const w = level(seed)
-      for (const n of w.level!.plan.snags) expect(w.terrain.sdf(n.x, n.y), `種子 ${seed} 漂流網 ${n.x.toFixed(0)}`).toBeGreaterThan(0)
+    for (const s of [share('volcano', 'volcano'), share('vent', null)]) {
+      expect(s).toBeGreaterThan(0.15)
+      expect(s).toBeLessThan(0.7)
     }
-  }, 60_000)
+  })
 
-  it('冰水、濁水不常一起出現：冰層加濃霧大約 15% 的冰層段；濁水大約三成有強海流（一整片一起決定），其他的只剩緩流', () => {
-    let ice = 0
-    let iceFog = 0
+  it('冰洞裡只有冷泉：前景的冰牆已經擋掉大半的視線，不再疊上熱泉、火山、泥沙、濃煙、強海流、礦脈、斷崖、帶電的礦石', () => {
+    let brine = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      const p = planLevel(seed)
+      const over = (o: { x0: number; x1: number; y0: number; y1: number }): boolean =>
+        iceAreas(p).some((c) => o.x0 < c.x1 && o.x1 > c.x0 && o.y0 < c.y1 && o.y1 > c.y0)
+      const m = `種子 ${seed}`
+      for (const v of p.vents) if (inIce(p, v.x, v.floor)) expect(v.dir, `${m} 熱泉 ${v.x.toFixed(0)}`).toBe(-1)
+      for (const v of p.volcanoes) expect(inIce(p, v.x, v.y), `${m} 火山 ${v.x.toFixed(0)}`).toBe(false)
+      for (const v of p.veils) expect(inIce(p, v.x, v.y), `${m} 泥沙 ${v.x.toFixed(0)}`).toBe(false)
+      for (const o of [...p.ores, ...p.charges]) expect(over(o), `${m} 礦石 ${o.x0.toFixed(0)}`).toBe(false)
+      for (const c of p.cliffs) expect(over({ x0: c.x0, x1: c.x1, y0: c.yb, y1: c.yt }), `${m} 斷崖 ${c.x0.toFixed(0)}`).toBe(false)
+      for (const z of p.zones) if (over(z)) expect(z.smoke > 0 || z.fog >= 0.3 || z.surge > 0 || Math.hypot(z.fx, z.fy) > 1, `${m} 水域 ${z.x0.toFixed(0)}`).toBe(false)
+      if (p.vents.some((v) => inIce(p, v.x, v.floor))) brine++
+    }
+    // 冷泉還在：大部分的關都有
+    expect(brine).toBeGreaterThan(25)
+  })
+
+  it('濁水大約三成有強海流（一整片一起決定），其他的只剩緩流', () => {
     let murk = 0
     let strong = 0
     for (let seed = 1; seed <= 40; seed++) {
@@ -584,10 +606,6 @@ describe('關卡：危險的組合', () => {
       let inMurk = false
       let fast = false
       for (const l of [...p.legs, null]) {
-        if (l?.biome === 'ice') {
-          ice++
-          if (zonesAt(l).some((z) => z.fog > 0.3 && z.cold > 0)) iceFog++
-        }
         if (l?.biome === 'murk') {
           inMurk = true
           if (zonesAt(l).some((z) => Math.hypot(z.fx, z.fy) > BUSY_FLOW)) fast = true
@@ -598,9 +616,7 @@ describe('關卡：危險的組合', () => {
         }
       }
     }
-    // 以前：冰層段 43% 又冷又濁；濁水區 96% 有強海流
-    expect(iceFog / ice).toBeGreaterThan(0.05)
-    expect(iceFog / ice).toBeLessThan(0.3)
+    // 以前濁水區 96% 有強海流
     expect(strong / murk).toBeGreaterThan(0.15)
     expect(strong / murk).toBeLessThan(0.5)
   }, 60_000)
@@ -836,7 +852,22 @@ describe('關卡：帶電的礦石區', () => {
         if ((c.kind === 'h' ? c.x1 - c.x0 : c.y1 - c.y0) > CHG_W1 + 40) whole++
       }
     }
-    expect(whole).toBeGreaterThan(5)
+    expect(whole).toBeGreaterThanOrEqual(3)
+  })
+
+  it('不放在火山推得到的地方：一噴就被推去撞岩壁，小心開也躲不掉（使用者要求）', () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const p = planLevel(seed)
+      for (const c of p.charges) {
+        for (const r of inside(p, c)) {
+          for (const v of p.volcanoes) {
+            // 上下：山腳到噴發柱大概的高度（或洞頂）
+            if (r.y < v.floor || r.y > Math.min(v.top, v.y + 60 * v.s)) continue
+            expect(Math.abs(r.x - v.x), `種子 ${seed} 火山 ${v.x.toFixed(0)}`).toBeGreaterThan(10 + 30 * v.s ** 0.6)
+          }
+        }
+      }
+    }
   })
 
   it('區域裡的岩壁大部分是帶電的礦石、外面沒有；只換岩石的種類，地形的形狀（密度）一模一樣', () => {
@@ -966,6 +997,45 @@ describe('關卡：帶電的礦石區', () => {
   }, 60_000)
 })
 
+describe('關卡：結冰的岩石', () => {
+  it('冰的路段四周的岩壁幾乎都是冰、結冰的岩石，別的環境幾乎沒有；只換岩石的種類，地形的形狀（密度）一模一樣', () => {
+    for (const seed of [1, 2, 3, 4]) {
+      const p = planLevel(seed)
+      const a = new CaveShape(p)
+      // 同一關，但是把冰的路段當成一般的洞穴
+      const b = new CaveShape({ ...p, legs: p.legs.map((l) => (l.biome === 'ice' ? { ...l, biome: 'cave' as const } : l)) })
+      const n = { ice: 0, other: 0 }
+      const iced = { ice: 0, other: 0 }
+      const frost = { ice: 0, other: 0 }
+      for (const l of p.legs) {
+        const k = l.biome === 'ice' ? 'ice' : 'other'
+        for (const s of p.segs.slice(l.seg0, l.seg1)) {
+          for (let u = 0; u < 1; u += 0.25) {
+            const x = s.ax + (s.bx - s.ax) * u
+            const y = s.ay + (s.by - s.ay) * u
+            expect(a.column(x)).toBe(b.column(x))
+            for (let dy = -30; dy <= 30; dy += 0.75) {
+              const d = a.density(x, y + dy)
+              if (b.density(x, y + dy) !== d) throw new Error(`種子 ${seed}：形狀不一樣 (${x}, ${y + dy})`)
+              expect(b.mat).not.toBe(TMAT.ICED)
+              // 只看岩壁的表面
+              if (Math.abs(d) > 1.5) continue
+              n[k]++
+              if (a.mat === TMAT.ICED) iced[k]++
+              if (a.mat === TMAT.ICE) frost[k]++
+            }
+          }
+        }
+      }
+      const m = `種子 ${seed}`
+      expect(n.ice, m).toBeGreaterThan(100)
+      expect((iced.ice + frost.ice) / n.ice, m).toBeGreaterThan(0.85)
+      expect(iced.ice / n.ice, m).toBeGreaterThan(0.4)
+      expect(iced.other / n.other, m).toBeLessThan(0.05)
+    }
+  })
+})
+
 describe('關卡：海中斷崖', () => {
   /** 路線上在斷崖 c 裡面（離左右兩面 5 公尺以上、上下緣 3 公尺以上）的點 */
   const through = (p: LevelPlan, c: Cliff): { x: number; y: number }[] => {
@@ -1082,7 +1152,7 @@ describe('關卡：海中斷崖', () => {
     const make = (fog: number): World => {
       const p = planLevel(7)
       const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, smoke: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
-      const w = new World(7, 0, { ...p, vents: [], volcanoes: [], floes: [], veils: [], snags: [], zones: fog > 0 ? [zone] : [] })
+      const w = new World(7, 0, { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: fog > 0 ? [zone] : [] })
       w.autoPing = false
       w.sub.light = false
       const s = w.sub
@@ -1436,7 +1506,7 @@ function volcWorld(o: Partial<Volcano> = {}, seed?: number): { w: World; c: Volc
     flowL: 0, flowR: 0, fume: 0.5, degas: 0, clock: 77, quiet: 0, lag: 0, lagMax: 0, top: 300, ...o,
   }
   // seed：撞擊照關卡的種子擲會不會故障（換一個種子換一種結果）
-  const plan: LevelPlan = { ...p, vents: [], volcanoes: [c], floes: [], veils: [], zones: [], snags: [], seed: seed ?? p.seed }
+  const plan: LevelPlan = { ...p, vents: [], volcanoes: [c], floes: [], veils: [], zones: [], seed: seed ?? p.seed }
   const w = new World(1, 0, plan)
   w.autoPing = false
   w.terrain.sdf = () => 100
@@ -1919,7 +1989,7 @@ describe('關卡：危險怎麼影響開船', () => {
     // drift = d、潛水艇在 d 的時候在 x + d 看到的，跟 drift = 0、潛水艇在 0 的時候在 x 看到的一樣（泥沙團、紋路一起移）
     const p = planLevel(1)
     const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0.8, smoke: 0, ice: 0, top: 0, cold: 0, fx: 2.5, fy: 0, gust: 0, surge: 0, seed: 3 }
-    const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
+    const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], charges: [] }
     const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0, a: 0 }
     const E0 = frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, new EnvFrame(), 0)
     const d = 7.3
@@ -1966,7 +2036,7 @@ describe('關卡：危險怎麼影響開船', () => {
     const c: EnvCell = { m: 0, v: 0, mat: 0, shaft: 0, a: 0 }
     const murk = (fog: number, d: number): number => {
       const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, smoke: 0, ice: 0, top: 0, cold: fog > 0 ? 0 : 0.001, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
-      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
+      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], charges: [] }
       frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, E)
       let sum = 0
       for (let k = 0; k < 64; k++) {
@@ -1992,7 +2062,7 @@ describe('關卡：危險怎麼影響開船', () => {
     /** 離潛水艇 d 公尺那一圈平均：霧自己多亮（v）、聲納看到的被擋多少（a） */
     const ring = (fog: number, glare: number, d: number): { v: number; a: number } => {
       const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog, smoke: 0, ice: 0, top: 0, cold: fog > 0 ? 0 : 0.001, fx: 0, fy: 0, gust: 0, surge: 0, seed: 3 }
-      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags: [], charges: [] }
+      const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], charges: [] }
       frameEnv(plan, 5, 0, 0, -100, 100, -60, 60, 1, 0, 0, E)
       E.glare = glare
       let v = 0
@@ -2122,7 +2192,7 @@ describe('關卡：到了就過關、畫面', () => {
       return f.sm.reduce((a, m) => a + (m === MAT.LAVA ? 1 : 0), 0)
     }
     expect(lavaN(true)).toBeGreaterThan(lavaN(false) + 20)
-    // 冰層（浮冰、冰的岩石）
+    // 冰層（冰牆、冰的岩石）
     const ice = plan.zones.find((z) => z.ice > 0)!
     const xi = (ice.x0 + ice.x1) / 2
     const mi = mats(at(1, xi, routeYAt(plan, xi, ice.top - 30, ice.top), 3))

@@ -1,6 +1,6 @@
 /**
  * 故障與緊急搶修（core/fault.ts、World）：每一種都修得好、修法要真的照規則按、惡化、公平（同時最多兩種、修好隔一陣子才會再來）、
- * 冰封、撞擊的嚴重程度分佈、漂流網、海流扳舵、
+ * 冰封、撞擊的嚴重程度分佈、海流扳舵、被大火山噴穿（直接進水斷電，只剩修洞）、
  * 撞岩壁的損傷（不會消退、滿了破洞）、破洞三處（焊點、進度）、進水往下沉、兩成半斷電沉到底以後一樣修得好（點火碼、發動）、
  * 一次只修一種、帶電的礦石充電壓（滿了過載斷電、輸入開機碼、開機以後聲納重新啟動；剛好破洞斷電的話跟點火合併）。
  */
@@ -10,11 +10,13 @@ import {
   MAX_ACTIVE, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T, NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, SPOT_LEAK, SPOTS, TANGLE_WORSEN,
   WELD_EARLY, WELD_LATE, WELD_MAX, WELD_MIN, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
+import { hazardAt, newHaz, newVolcNow, volcNow } from '../src/core/level/env'
 import { RouteBot } from '../src/core/level/level'
-import { planLevel, type LevelPlan, type Snag, type Zone } from '../src/core/level/plan'
+import { PLATE_LEFT } from '../src/core/level/loot'
+import { planLevel, SUPER, type LevelPlan, type Volcano, type Zone } from '../src/core/level/plan'
 import { TMAT } from '../src/core/terrain'
 import {
-  DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOMAP, VOLT_NOPING, World,
+  DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOMAP, VOLT_NOPING, World, WRECK_JET,
 } from '../src/core/world'
 
 const step = (F: Faults, t0: number, s: number, throttle = 0): number => {
@@ -495,12 +497,12 @@ describe('故障：修法', () => {
   })
 })
 
-/** 一片沒有岩石、沒有火山熱泉的海（只有一個環境區域 o、漂流網 snags） */
-function sea(o: Partial<Zone>, snags: Snag[] = []): World {
+/** 一片沒有岩石、沒有熱泉的海（只有一個環境區域 o、火山 volcanoes） */
+function sea(o: Partial<Zone>, volcanoes: Volcano[] = []): World {
   const p = planLevel(1)
   const zone: Zone = { x0: -1e4, x1: 1e4, y0: -1e3, y1: 1e3, fog: 0, smoke: 0, ice: 0, top: 0, cold: 0, fx: 0, fy: 0, gust: 0, surge: 0, seed: 1, ...o }
   // 帶電的礦石區也拿掉：測試換掉了地形的形狀，岩石的種類還是照第 1 關（剛好在帶電礦石區裡的話一碰到牆就跳電）
-  const plan: LevelPlan = { ...p, vents: [], volcanoes: [], floes: [], veils: [], zones: [zone], snags, charges: [] }
+  const plan: LevelPlan = { ...p, vents: [], volcanoes, floes: [], veils: [], zones: [zone], charges: [] }
   const w = new World(1, 0, plan)
   w.terrain.sdf = () => 100
   w.autoPing = false
@@ -552,23 +554,19 @@ describe('故障：在世界裡', () => {
     expect(mild.hullIce).toBe(0)
   })
 
-  it('漂流網、纏絲水母：碰到就纏住螺旋槳（大的纏得比較嚴重），推不動；甩掉以後一陣子不會再纏', () => {
-    const net: Snag = { x: 40, y: 0, r: 2.5, amp: 0, sev: 2, kind: 0, seed: 3 }
-    const w = sea({}, [net])
-    run(w, 6, () => {
-      w.input.x = 1
-    })
+  it('螺旋槳纏住（路上已經沒有會纏住的東西，只剩 debugFault）：看得到纏著的東西、推不動；↑ ↓ 連按甩掉', () => {
+    const w = sea({})
+    w.debugFault('tangle', 2)
     expect(w.faults.sev[FAULT.TANGLE]).toBe(2)
     expect(w.pose().snag).toBeGreaterThan(0)
+    expect(w.thrustK).toBeLessThan(0.6)
     let n = 0
     while (w.faults.has(FAULT.TANGLE) && n < 40) {
       w.press(n++ % 2 ? 'up' : 'down')
       w.step(1 / 30)
     }
     expect(w.faults.has(FAULT.TANGLE)).toBe(false)
-    // 還在網子裡：REARM 秒內不會再纏
-    run(w, 1)
-    expect(w.faults.has(FAULT.TANGLE)).toBe(false)
+    expect(w.pose().snag).toBe(0)
   })
 
   it('系統當機：發不出聲納、燈全暗；空白鍵拿去重新開機，不會發聲納', () => {
@@ -983,5 +981,120 @@ describe('帶電的礦石、電壓、過載斷電（在世界裡）', () => {
     expect(w.faults.has(FAULT.SHOCK)).toBe(true)
     run(w, 3, () => bot.drive(w))
     expect(w.faults.has(FAULT.SHOCK)).toBe(false)
+  })
+})
+
+describe('故障：被大火山噴穿（直接進水 100%，只剩修洞一件事）', () => {
+  /** 火山口在 (0, 0)、大小 s 的火山 */
+  const volcano = (s: number): Volcano => ({
+    x: 0, y: 0, floor: -12, h: 12, halfL: 20, halfR: 20, crater: 2, s, period: 22, phase: 0, seed: 77,
+    flowL: 0, flowR: 0, fume: 0.5, degas: 0, clock: 77, quiet: 0, lag: 0, lagMax: 0, top: 300,
+  })
+  const BIG = volcano(SUPER + 0.5)
+  const SMALL = volcano(1.5)
+  /** 火山 c 第 20 秒以後第一次猛噴是第幾秒 */
+  const first = (c: Volcano): number => {
+    const o = newVolcNow()
+    let t = 20
+    while (t < 600 && volcNow(c, t, o).erupt < 0.9) t += 0.05
+    return t
+  }
+  /** 船停在火山 c 旁邊 (x, 25)，從它猛噴的前一秒開始 */
+  const beside = (c: Volcano, x: number): World => {
+    const w = sea({}, [c])
+    w.t = first(c) - 1
+    w.teleport(x, 25, 1)
+    return w
+  }
+  const others = (w: World): number => w.faults.sev.reduce((a, s, k) => a + (k !== FAULT.BREACH && s > 0 ? 1 : 0), 0)
+
+  it('超級火山正面噴到：直接一個最大的破洞、一秒左右灌滿水、斷電；本來的故障都不用修了；正在修的時候再被噴到不會重來', () => {
+    const w = beside(BIG, 0)
+    w.debugFault('jam,power')
+    expect(others(w)).toBe(2)
+    run(w, 3, () => {
+      if (w.wrecks === 0) expect(w.faults.has(FAULT.BREACH)).toBe(false)
+    })
+    expect(w.wrecks).toBe(1)
+    expect(w.faults.sev[FAULT.BREACH]).toBe(3)
+    expect(others(w)).toBe(0)
+    expect(w.flood).toBe(1)
+    expect(w.blackout).toBe(true)
+    // 一直不修、繼續被噴
+    run(w, 30)
+    expect(w.wrecks).toBe(1)
+    expect(w.faults.sev[FAULT.BREACH]).toBe(3)
+    expect(others(w)).toBe(0)
+  })
+
+  it('擦到邊、小的火山只會慢慢扣船殼；被火山噴到倒過來（多小的都算）也會噴穿；沒有火山自己倒過來不算', () => {
+    // 找一個擦得到邊的地方（噴發柱碰得到、但不是整艘在裡面）
+    const edge = beside(BIG, 0)
+    const H = newHaz()
+    const jet = (x: number): number => {
+      let m = 0
+      for (let t = edge.t; t < edge.t + 12; t += 0.1) m = Math.max(m, hazardAt(edge.level!.plan, x, 25, 0, 0, t, H).jet)
+      return m
+    }
+    let x = 20
+    while (x < 80 && jet(x) >= WRECK_JET * 0.9) x += 2
+    expect(jet(x)).toBeGreaterThan(0.1)
+    edge.teleport(x, 25, 1)
+    run(edge, 12, () => {
+      // 停在原地（不然會被水流沖進去、沖走）
+      edge.sub.x = x
+      edge.sub.y = 25
+    })
+    expect(edge.wrecks).toBe(0)
+    const small = beside(SMALL, 0)
+    run(small, 12)
+    expect(small.wrecks).toBe(0)
+    expect(small.dent).toBeGreaterThan(0.1)
+    const flipped = beside(SMALL, 0)
+    flipped.debugFault('tilt=100')
+    run(flipped, 3)
+    expect(flipped.wrecks).toBe(1)
+    const alone = sea({})
+    alone.debugFault('tilt=170')
+    run(alone, 6)
+    expect(alone.wrecks).toBe(0)
+  })
+
+  it('倒過來被噴穿：幾秒內就擺正（倒著看不懂要修哪裡），之後一直是正的', () => {
+    const w = sea({})
+    w.debugFault('tilt=170,wreck')
+    run(w, 4)
+    expect(Math.abs(w.tilt)).toBeLessThan(0.3)
+    run(w, 10, () => expect(Math.abs(w.tilt)).toBeLessThan(0.3))
+  })
+
+  it('修得好：補好、點著火以後，水抽完以前火山打不壞船（來得及開走）；抽完了還待著才會再被噴穿', () => {
+    const w = beside(BIG, 0)
+    const bot = new RouteBot(w.level!)
+    let safe = 0
+    run(w, 90, () => {
+      if (w.wrecks === 1 && w.flood >= 1) bot.drive(w, 1 / 30)
+      // 一直留在火山口上面
+      w.input.x = w.input.y = 0
+      w.sub.x = 0
+      if (w.wrecks !== 1 || w.wrecked) return
+      if (w.flood > 0) {
+        safe += 1 / 30
+        expect(w.faults.has(FAULT.BREACH)).toBe(false)
+        expect(w.dent).toBe(PATCH_LEFT)
+      }
+    })
+    expect(safe).toBeGreaterThan(15)
+    expect(w.wrecks).toBeGreaterThan(1)
+  })
+
+  it('撿到的鋼板擋得下來：不噴穿，量表退到 PLATE_LEFT，那一次噴發都打不壞船', () => {
+    const w = beside(BIG, 0)
+    w.level!.salvage.plates = 1
+    run(w, 14)
+    expect(w.level!.salvage.plates).toBe(0)
+    expect(w.wrecks).toBe(0)
+    expect(w.faults.has(FAULT.BREACH)).toBe(false)
+    expect(w.dent).toBe(PLATE_LEFT)
   })
 })

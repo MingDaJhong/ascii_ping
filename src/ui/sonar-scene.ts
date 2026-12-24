@@ -298,7 +298,7 @@ export class SonarScene {
   private lootRow!: HTMLElement
   private guide = new HomeGuide(() => this.showGuide(false), browserOf(navigator.userAgent, navigator.maxTouchPoints > 1))
   /**
-   * 以前還有一行警告（船殼受損、過熱、結冰、附近有漂流網…）和下面的搶修面板（壞了什麼、多嚴重），拿掉了：
+   * 以前還有一行警告（船殼受損、過熱、結冰…）和下面的搶修面板（壞了什麼、多嚴重），拿掉了：
    * 狀態看左上的船況、船上的 /!\，字只在真的要修（QTE）的時候出現，寫在船正上方的提示裡（keys.ts、gesture-prompt.ts）
    */
   private keys = new KeyPrompt()

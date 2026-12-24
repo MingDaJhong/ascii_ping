@@ -33,6 +33,29 @@ describe('GPU 版', () => {
     expect(n).toBeGreaterThan(0)
   })
 
+  it('每一段 shader 用到的 uniform、貼圖不超過 WebGL2 保證的數量（224 個 vec4、16 張）：超過的話有些裝置編不過，整個默默退回 Canvas 2D', () => {
+    for (const [name, src] of Object.entries(GLSL)) {
+      if (typeof src !== 'string') continue
+      const body = src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+      const size = new Map([...body.matchAll(/const int (\w+) = (\d+);/g)].map((m) => [m[1], Number(m[2])]))
+      let vec = 0
+      let tex = 0
+      for (const [, type, list] of body.matchAll(/uniform\s+(?:(?:highp|mediump|lowp)\s+)?(\w+)\s+([^;]+);/g)) {
+        for (const d of list.split(',')) {
+          const [, id, len] = /(\w+)\s*(?:\[(\w+)\])?/.exec(d)!
+          const n = len === undefined ? 1 : (size.get(len) ?? Number(len))
+          expect(n, `${name} 的 ${d.trim()}`).toBeGreaterThan(0)
+          // 宣告了沒用到的不佔位子（連結的時候會拿掉）
+          if (body.match(new RegExp(`\\b${id}\\b`, 'g'))!.length < 2) continue
+          if (type.includes('sampler')) tex += n
+          else vec += n
+        }
+      }
+      expect(vec, `${name} 的 uniform`).toBeLessThanOrEqual(224)
+      expect(tex, `${name} 的貼圖`).toBeLessThanOrEqual(16)
+    }
+  })
+
   it('傳完的 ping 留在 pastPings（回波記憶要用），ECHO_KEEP 秒以後才丟掉', () => {
     const w = new World(1, 0)
     w.autoPing = false

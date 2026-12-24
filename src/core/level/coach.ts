@@ -3,7 +3,7 @@
  * 這裡只決定「現在該講哪一句」（TIP），字在 ui/coach-text.ts（鍵盤、觸控講法不一樣）。
  *
  * 新手關的危險很少，一路開到底可能一次都沒壞過，等到正式關卡第一次故障就手忙腳亂。所以路上安排三次**演習**：
- * 附近沒有危險的時候讓船輕微故障一次，三種按法各練一次（連按、抓時機、照順序）。破洞最難，不演習，寫在說明頁。
+ * 附近沒有危險的時候讓船輕微故障一次，三種按法各練一次（照順序、抓時機、按住放開；從好上手的開始）。破洞最難，不演習，寫在說明頁。
  * 演習的故障不算進過關的故障次數（score.ts）。
  */
 import { FAULT } from '../fault'
@@ -14,7 +14,7 @@ export const TIP = { NONE: 0, MOVE: 1, PING: 2, BEACON: 3, VENT: 4, LIGHT: 5, LO
 export const NTIP = 10
 
 /** 演習：走到路線的幾成、哪一種故障 */
-const DRILLS: readonly [number, number][] = [[0.28, FAULT.TANGLE], [0.5, FAULT.FREEZE], [0.7, FAULT.JAM]]
+const DRILLS: readonly [number, number][] = [[0.28, FAULT.JAM], [0.5, FAULT.FREEZE], [0.7, FAULT.PROP]]
 /** 演習的時候附近幾公尺內不能有熱泉（專心修船） */
 const CALM_R = 38
 /** 每一句最少、最多顯示幾秒（照 TIP）；做到了、過了最少的秒數就收 */

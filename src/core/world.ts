@@ -21,7 +21,7 @@ import { Camera } from './camera'
 import { breachSev, CRACK_HL, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, propSev, SPOT_LEAK, SPOTS, type FaultKey } from './fault'
 import { blow, BLOW_OFF, BLOW_ON, BLOW_T, DAMP_U, hullSpin, K_HS, NSTRIP, planeK, planes, TANK_ARM } from './hydro'
 import { hash1 } from './noise'
-import { hazardAt, newHaz, newVentNow, newVolcNow, snagOn, snagPos, snagTouch, SNAG_LEAVE, ventNow, volcNow, type Haz } from './level/env'
+import { hazardAt, newHaz, newVentNow, newVolcNow, ventNow, volcNow, type Haz } from './level/env'
 import { Level } from './level/level'
 import { PLATE_LEFT } from './level/loot'
 import type { LevelPlan } from './level/plan'
@@ -211,6 +211,25 @@ export const HIT_DENT = 0.16
 const HIT_DENT_MAX = 0.5
 const HIT_V0 = 4
 const HIT_V = 8
+/**
+ * 被大火山噴穿（wreck；使用者決定的：以前被超級火山正面噴到只是慢慢扣船殼，噴那麼大一下看起來沒什麼事）：
+ * - 超級火山的噴發柱正面噴到（Haz.jet 到 WRECK_JET：整艘在柱子裡、正在猛噴；擦到邊是 0.2～0.8，不算）
+ * - 被任何一座火山噴到倒過來（斜超過 90°；火山的水流停了 WRECK_HOLD 秒以內都算是它噴的。熱泉不算：只有火山會弄壞船）
+ * 直接一個最大的破洞、WRECK_FILL 秒灌滿水、斷電沉到底，別的故障都不用修，只剩修洞一件事。
+ * 小的火山、衝擊波、火山彈照舊慢慢扣船殼（HIT_DENT）。
+ * 不會一直重來：正在修的時候再被噴到不算；修好以後水抽完以前（25 秒）火山打不壞船——船剛好沉在火山口上，
+ * 沒有這個的話還來不及開走就又被下一次噴穿。
+ * 撿到的鋼板一樣擋得下來：擋住的那一次噴發（PLATE_HOLD 秒）火山都打不壞船
+ */
+export const WRECK_JET = 1
+const WRECK_HOLD = 5
+const WRECK_FILL = 1
+const PLATE_HOLD = 15
+/**
+ * 噴穿以後船斜太多的話多快扳正（每秒，臨界阻尼：倒過來大約 3 秒扳回來）。這一段不照真的物理：真的船倒過來，
+ * 吹掉壓艙水也要十幾秒才擺得正（直立的時候沒有力臂），那十幾秒要倒著修洞，焊點、提示都看不懂在哪裡
+ */
+const WRECK_W = 1.6
 /** 海流很強（> CURRENT_JAM m/s）還全速頂著開：每 CURRENT_EVERY 秒有一次機會把舵扳到卡住 */
 export const CURRENT_JAM = 5
 const CURRENT_EVERY = 3
@@ -383,6 +402,14 @@ export class World {
   flood = 0
   blackout = false
   blackouts = 0
+  /** 被大火山噴穿了（見 WRECK_JET；到補好、點著火為止）、噴穿過幾次 */
+  wrecked = false
+  wrecks = 0
+  /** 噴穿的洞補好了、水還沒抽完；鋼板擋下來的那一次噴發到什麼時候：這兩段時間火山打不壞船（hullSafe） */
+  private drying = false
+  private plateHold = -Infinity
+  /** 火山上一次推到船是什麼時候（船倒過來是不是它噴的） */
+  private volcT = -Infinity
   /** 量表滿的那一下決定的破洞嚴重程度（同時已經有兩種故障的話先等著）、第幾次破洞（雜湊用） */
   private breachNext = 1
   private breachN = 0
@@ -396,9 +423,6 @@ export class World {
   private hitN = 0
   private currentT = 0
   private wasFrozen = false
-  private snagT = -Infinity
-  /** 上一次纏住的是哪一團漂流網（plan.snags 的第幾個）：離開它以前不會再被它纏上（-1 = 沒有） */
-  private snagLast = -1
   /**
    * 船殼的電壓（0～1，帶電的礦石充的；滿了過載斷電）、上一次碰到帶電礦石跳電壓的那一下是什麼時候（儀表閃一下、船殼的電弧）、
    * 過載跳電是什麼時候（畫面的電波紋）、跳電過幾次
@@ -635,7 +659,7 @@ export class World {
     for (let i = 0; i < n; i++) {
       const pk = planeK(this.tiltJ)
       const a = hullSpin(H.wy, vy, this.tiltJ, this.tiltW, s.k) + H.tq - K_HS * Math.sin(this.tiltJ - eq) - DAMP_U * u * pk * this.tiltW +
-        planes(this.tiltJ - eq, this.tiltW, pu, pk) + (bk > 0 ? bk * blow(this.tiltJ, this.tiltJ - eq, this.tiltW) : 0)
+        planes(this.tiltJ - eq, this.tiltW, pu, pk) + (bk > 0 ? bk * (this.wrecked ? -WRECK_W * (WRECK_W * (this.tiltJ - eq) + 2 * this.tiltW) : blow(this.tiltJ, this.tiltJ - eq, this.tiltW)) : 0)
       this.tiltW += a * h
       this.tiltJ += this.tiltW * h
     }
@@ -736,7 +760,6 @@ export class World {
     this.tiltJ = this.tiltW = this.tiltA = this.tiltRaw = 0
     this.blowing = false
     this.blowK = this.blowAcc = 0
-    this.snagLast = -1
     this.hullIce = 0
     this.jolt = 0
     this.dent = 0
@@ -746,6 +769,8 @@ export class World {
     this.propV = 0
     this.blackout = false
     this.wasBreached = false
+    this.wrecked = this.drying = false
+    this.volcT = this.plateHold = -Infinity
     this.leakAcc = this.drainAcc = 0
     this.patchSev = 0
     this.volt = 0
@@ -777,8 +802,8 @@ export class World {
 
   /**
    * 除錯（?fault=tangle、pnpm frame 的 FAULT=）：直接讓它故障（看樣子、比 GPU 和 CPU 用）。
-   * names：tangle freeze jam power breach prop shock，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、flood=0.5 進水、heat 過熱停機；
-   * 用逗號分開，例如 "jam,tangle"；sev 嚴重程度
+   * names：tangle freeze jam power breach prop shock，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、flood=0.5 進水、heat 過熱停機、
+   * wreck 被大火山噴穿（進水 100%）、tilt=170 船身斜幾度；用逗號分開，例如 "jam,tangle"；sev 嚴重程度
    */
   debugFault(names: string, sev = 2): void {
     if (!this.level) return
@@ -808,6 +833,15 @@ export class World {
           this.offT = SHUT_T
           this.shutdowns++
         }
+        continue
+      }
+      // 被大火山噴穿；tilt=170 先把船轉到幾度（看它怎麼扳正）
+      if (n === 'wreck') {
+        this.wreck()
+        continue
+      }
+      if (n === 'tilt') {
+        this.tiltJ = this.tiltA = ((Number(v) || 0) * Math.PI) / 180
         continue
       }
       const k = ['tangle', 'freeze', 'jam', 'power', 'breach', 'prop', 'shock'].indexOf(n)
@@ -1081,20 +1115,7 @@ export class World {
           const r = Math.hypot(dx, dy)
           if (r >= r0 && r < r1 && p.shade(dx, dy, r) > 0.5) this.blips.add(fi.x, fi.y, p.t0 + r / SPEED, ringAmp(r) * 0.9 + 0.2)
         }
-        // 漂流網、纏絲水母也有回波（混濁的水裡看不到，聲納看得到：提早知道在哪裡）
-        if (this.level) {
-          const snags = this.level.plan.snags
-          for (let j = 0; j < snags.length; j++) {
-            const n = snags[j]
-            if (Math.abs(n.x - p.ox) > r1 + n.amp + 2) continue
-            snagPos(n, t, this.tmp)
-            const dx = this.tmp.x - p.ox
-            const dy = this.tmp.y - p.oy
-            const r = Math.hypot(dx, dy)
-            if (r >= r0 && r < r1 && p.shade(dx, dy, r) > 0.5) this.blips.add(this.tmp.x, this.tmp.y, p.t0 + r / SPEED, ringAmp(r) + 0.3)
-          }
-          this.level.salvage.pinged(p, r0, r1, this.blips)
-        }
+        this.level?.salvage.pinged(p, r0, r1, this.blips)
       }
       updateEcho(terrain, p, t)
     }
@@ -1194,7 +1215,8 @@ export class World {
     // 船殼溫度：熱到 1 過熱停機，冷下來（而且停夠久）才重新啟動。重新啟動以後的引擎餘熱：推進也會熱（沒電的時候馬達沒在轉，不熱）
     const th = this.afterHeat > 0 && !this.powerless ? this.sub.throttle : 0
     const burn = H.burn + AFTER_BURN * th * th
-    this.heat = Math.max(0, Math.min(this.grace > 0 ? GRACE_MAX : 1, this.heat + (burn - COOL * this.heat) * dt))
+    // 噴穿了：整艘灌滿海水，不會再過熱停機（不然修好還要多等一次停機）
+    this.heat = Math.max(0, Math.min(this.grace > 0 || this.wrecked ? GRACE_MAX : 1, this.heat + (burn - COOL * this.heat) * dt))
     this.grace = Math.max(0, this.grace - dt)
     this.afterHeat = Math.max(0, this.afterHeat - dt)
     if (!this.off && this.heat >= 1) {
@@ -1215,7 +1237,7 @@ export class World {
   }
 
   /**
-   * 故障（fault.ts）：船殼結冰到冰封、火山撞擊、強烈海流扳舵、混濁的水裡的漂流網纏住螺旋槳。
+   * 故障（fault.ts）：船殼結冰到冰封、火山撞擊、強烈海流扳舵、螺旋槳打到岩石。
    * 會不會出事、哪一種、多嚴重都照雜湊（第幾次撞擊）決定：同樣的操作每次一樣
    */
   private faultsStep(dt: number, H: Haz): void {
@@ -1244,15 +1266,20 @@ export class World {
     }
     this.wasFrozen = F.has(FAULT.FREEZE)
     const seed = plan.seed
+    // 被大火山噴穿（見 WRECK_JET）
+    if (H.volc > 0) this.volcT = t
+    if (!this.wrecked && !this.hullSafe && (H.jet >= WRECK_JET || (Math.abs(this.tiltA) > Math.PI / 2 && t - this.volcT < WRECK_HOLD))) this.wreck()
+    const safe = this.hullSafe
     // 火山撞擊：船殼受損（停機的時候也會）；沒停機的話還可能故障，越強越容易出事、越嚴重
     if (H.hit > HIT_MIN && t - this.hitT > HIT_EVERY) {
       this.hitT = t
-      this.damage(Math.min(HIT_DENT_MAX, HIT_DENT * H.hit ** 1.6), HIT_V0 + HIT_V * H.hit)
+      if (!safe) this.damage(Math.min(HIT_DENT_MAX, HIT_DENT * H.hit ** 1.6), HIT_V0 + HIT_V * H.hit)
     }
     if (this.hitT === t && !this.off) {
       const n = ++this.hitN
       this.jolt = Math.min(1.5, this.jolt + 0.3 + 0.4 * H.hit)
-      const f = impactFault(n, seed, H.hit)
+      // 噴穿了只剩修洞一件事，不再加別的故障；剛修好、鋼板剛擋下來的時候也不會
+      const f = safe || this.wrecked ? -1 : impactFault(n, seed, H.hit)
       const k = f % 10
       const sev = Math.floor(f / 10)
       if (f >= 0 && F.start(k, sev, t)) this.burst(10 + 6 * sev, 1)
@@ -1266,16 +1293,6 @@ export class World {
         if (hash1(++this.hitN * 3, seed + 7013) < 0.3) F.start(FAULT.JAM, cur > 9 ? 2 : 1, t)
       }
     } else this.currentT = Math.max(0, this.currentT - dt)
-    // 漂流網、纏絲水母：碰到船尾就纏住螺旋槳（大的纏得比較嚴重）。
-    // 剛甩掉的那一團，離開它（SNAG_LEAVE 公尺外）以前不會再纏上：修的時候船停在網子裡、被海流沖得前前後後，
-    // 以前修好、過了 REARM 秒又被同一團纏住（照路線開大約兩成是同一團連著纏），玩起來像一直卡在同一個地方
-    if (this.snagLast >= 0 && !snagOn(plan.snags[this.snagLast], s.x, s.y, this.sub.k, t, SNAG_LEAVE)) this.snagLast = -1
-    const sn = snagTouch(plan, s.x, s.y, this.sub.k, t, this.snagLast)
-    if (sn >= 0 && t - this.snagT > 1 && F.start(FAULT.TANGLE, plan.snags[sn].sev, t)) {
-      this.snagT = t
-      this.snagLast = sn
-      this.burst(8, 2)
-    }
     // 撞岩壁的損傷滿了：破洞（同時已經有兩種故障的話先等著，量表停在滿的，一有空檔就破）
     if (this.dent >= 1 && !F.has(FAULT.BREACH) && F.start(FAULT.BREACH, this.breachNext, t)) this.burst(10 + 5 * this.breachNext, 3)
     // 螺旋槳打到、磨到岩石：磨損滿了就壞（已經壞了的不再算；同時已經有兩種故障的話停在快滿，一有空檔就壞）
@@ -1304,7 +1321,8 @@ export class World {
     // 焊的時候燒穿了水一下子衝進來一點
     const bs = F.sev[FAULT.BREACH]
     const leak = bs > 0 ? F.leak / FLOOD_T[bs] : 0
-    if (leak > 0 || F.surge > 0) this.flood = Math.min(1, this.flood + leak * dt + F.surge)
+    if (this.wrecked) this.flood = Math.min(1, this.flood + dt / WRECK_FILL)
+    else if (leak > 0 || F.surge > 0) this.flood = Math.min(1, this.flood + leak * dt + F.surge)
     else if (bs === 0 && !this.blackout) this.flood = Math.max(0, this.flood - DRAIN * dt)
     if (F.surge > 0) this.burst(6, 3)
     F.surge = 0
@@ -1320,6 +1338,13 @@ export class World {
     // 補好了：量表剩一點（補丁沒有原本的船殼硬）
     if (this.wasBreached && bs === 0) this.dent = PATCH_LEFT
     this.wasBreached = bs > 0
+    // 噴穿的洞補好、點著火了：跟過熱停機以後一樣緊急冷卻一下；水抽完以前火山打不壞船（來得及開走）
+    if (this.wrecked && bs === 0) {
+      this.wrecked = false
+      this.drying = true
+      this.grace = GRACE
+    }
+    if (this.flood <= 0) this.drying = false
     this.voltStep(dt)
   }
 
@@ -1396,6 +1421,34 @@ export class World {
     this.dent = Math.min(1, this.dent + d)
   }
 
+  /** 火山現在打不壞船嗎：噴穿的洞剛修好、水還沒抽完，或鋼板剛擋下來（見 WRECK_JET；撞岩壁照樣會壞） */
+  private get hullSafe(): boolean {
+    return this.drying || this.t < this.plateHold
+  }
+
+  /** 被大火山噴穿（見 WRECK_JET）：有鋼板的話擋下來，不然直接一個最大的破洞、斷電，水 WRECK_FILL 秒灌滿 */
+  private wreck(): void {
+    const t = this.t
+    this.jolt = 1.5
+    // 已經進水斷電、正在修的話鋼板補不上了（焊好的不會掉，見 Faults.wreck）
+    if (!this.blackout && this.level!.salvage.usePlate(t)) {
+      this.dent = PLATE_LEFT
+      this.plateHold = t + PLATE_HOLD
+      this.burst(10, 3)
+      return
+    }
+    this.faults.wreck(t)
+    this.wrecked = true
+    this.wrecks++
+    this.dent = 1
+    this.off = false
+    if (!this.blackout) {
+      this.blackout = true
+      this.blackouts++
+    }
+    this.burst(40, 3)
+  }
+
   /** 緊急吹除的時候，低的那一頭的水櫃從船底噴出一大團氣泡：看得出來是船自己在扶正 */
   private blowBubbles(dt: number): void {
     if (!this.blowing) {
@@ -1464,7 +1517,7 @@ export class World {
     }
   }
 
-  /** 出事的那一下：船身附近冒一陣氣泡（kind 0 冰封、1 撞擊、2 纏住、3 破洞：冒的地方不一樣） */
+  /** 出事的那一下：船身附近冒一陣氣泡（kind 0 冰封、1 撞擊、2 螺旋槳、3 破洞：冒的地方不一樣） */
   private burst(n: number, kind: number): void {
     const pose = this.pose()
     const seed = this.level ? this.level.plan.seed : 0

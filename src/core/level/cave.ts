@@ -14,6 +14,8 @@
  * 冰層：冰的區域（Zone.ice，一塊長方形）裡，冰層底（top - 2）以上的岩石都是冰；冰脊、冰柱也是冰（TMAT.ICE，畫面是淡藍色）
  * 礦脈區（plan.ores）：裡面的岩石（不是冰的）大部分是礦石（TMAT.ORE，聲納的回波只有一半）；邊界、中間夾的普通岩石照雜訊。
  * 只換岩石的種類，密度不變（地形的形狀跟沒有礦一樣）
+ * 結冰的岩石（TMAT.ICED）：冰的通道（路線那一格是冰的，加上接在旁邊的支線、房間）四周剩下的岩石。
+ * 兩種通道中間的岩石照離哪一種近，交界彎彎曲曲（跟前景冰牆的範圍一樣）：不會結到隔壁火山的牆上
  */
 import { clamp, fbm2, hash1, smoothstep } from '../noise'
 import { DMAX, TMAT, Y0, Y1, type Shape } from '../terrain'
@@ -21,8 +23,17 @@ import { allSegs, type Charge, CHG_EDGE, ED, EL, ER, EU, type LevelPlan, type Or
 
 /** 地形特徵影響多遠（跟 terrain.ts 的 REACH 一樣：距離記到 DMAX 為止） */
 const REACH = DMAX + 2
+
+/** 一段一段的折線（-0.5～0.5）：每隔 1 一個亂數高度，中間直直連過去（雜訊是彎彎的），轉折的地方是尖的 */
+function zigzag(u: number, seed: number): number {
+  const i = Math.floor(u)
+  const a = hash1(i, seed)
+  return a + (hash1(i + 1, seed) - a) * (u - i) - 0.5
+}
 /** 岩壁的起伏只在離岩壁多遠以內算 */
 const ROUGH = DMAX + 8
+/** 結冰的岩石跟一般岩石的交界，最多往兩邊彎幾公尺 */
+const ICED_EDGE = 5
 /**
  * 帶電的礦石區：雜訊超過多少才是帶電的礦石（0.6 + 雜訊 > CHG_FILL）。0.42 大約七成的岩壁表面是：
  * 一大片一大片的，中間留一點空隙（整面牆都是的話看起來像一條發光的管子，沒有礦脈的感覺）
@@ -118,6 +129,34 @@ export class Sweep {
   }
 }
 
+/** 路線的第 k 段是不是冰的通道 */
+function iceSeg(plan: LevelPlan, k: number): boolean {
+  for (const l of plan.legs) if (k >= l.seg0 && k < l.seg1) return l.biome === 'ice'
+  return false
+}
+
+/** 離 (x, y) 最近的那一段路線是不是冰的通道（支線、房間用） */
+function iceNear(plan: LevelPlan, x: number, y: number): boolean {
+  let best = Infinity
+  let ice = false
+  for (const l of plan.legs) {
+    for (let k = l.seg0; k < l.seg1; k++) {
+      const s = plan.segs[k]
+      const ex = s.bx - s.ax
+      const ey = s.by - s.ay
+      const t = clamp(((x - s.ax) * ex + (y - s.ay) * ey) / (ex * ex + ey * ey || 1), 0, 1)
+      const dx = x - s.ax - ex * t
+      const dy = y - s.ay - ey * t
+      const d = dx * dx + dy * dy
+      if (d < best) {
+        best = d
+        ice = l.biome === 'ice'
+      }
+    }
+  }
+  return ice
+}
+
 /** 平滑的聯集（兩塊水接起來的地方是圓的） */
 function smin(a: number, b: number, k: number): number {
   const h = Math.max(k - Math.abs(a - b), 0) / k
@@ -145,6 +184,11 @@ export class CaveShape implements Shape {
   private nvol: LevelPlan['volcanoes'] = []
   private nvent: LevelPlan['vents'] = []
   private nrough: number[] = []
+  /** 每一段、每個房間是不是冰的通道；這一欄附近的（跟 nv、nr 同一個順序） */
+  private readonly visIce: boolean[] = []
+  private readonly roomIce: boolean[] = []
+  private nvIce: boolean[] = []
+  private nrIce: boolean[] = []
   /** density() 用：每個房間的距離（不要每次配置） */
   private rd = new Float64Array(64)
   /** 這一欄碰得到的冰層（Zone.ice > 0） */
@@ -175,6 +219,10 @@ export class CaveShape implements Shape {
       this.rough.push(r.rough)
     }
     this.rd = new Float64Array(Math.max(1, plan.rooms.length))
+    // 支線、房間照離路線的哪一格最近（支線從那一格岔出去）
+    const icy = plan.legs.some((l) => l.biome === 'ice')
+    allSegs(plan).forEach((s, k) => this.visIce.push(icy && (k < plan.segs.length ? iceSeg(plan, k) : iceNear(plan, (s.ax + s.bx) / 2, (s.ay + s.by) / 2))))
+    for (const r of plan.rooms) this.roomIce.push(icy && iceNear(plan, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
     this.flat = allSegs(plan).filter((s) => s.ax !== s.bx)
   }
 
@@ -187,12 +235,14 @@ export class CaveShape implements Shape {
     nc.length = 0
     nr.length = 0
     this.nrough.length = 0
+    this.nvIce.length = this.nrIce.length = 0
     let lo = Infinity
     let hi = -Infinity
     for (let k = 0; k < this.vis.length; k++) {
       const s = this.vis[k]
       if (x >= s.x0 - R && x <= s.x1 + R) {
         nv.push(s)
+        this.nvIce.push(this.visIce[k])
         nc.push(this.core[k])
         lo = Math.min(lo, s.y0)
         hi = Math.max(hi, s.y1)
@@ -203,6 +253,7 @@ export class CaveShape implements Shape {
       const r = this.rooms[k]
       if (x >= r.x0 - R && x <= r.x1 + R) {
         nr.push(r)
+        this.nrIce.push(this.roomIce[k])
         this.nrough.push(this.rough[k])
         big = Math.max(big, this.rough[k])
         lo = Math.min(lo, r.y0)
@@ -251,10 +302,17 @@ export class CaveShape implements Shape {
     const seed = this.plan.seed
     // 1. 看得到的洞穴（到水的距離：岩石裡是正的）
     let F = 1e9
-    for (const s of this.nv) {
+    // 離最近的冰的通道、別的通道多遠（跳過的一定比最近的遠 6 公尺以上，當成很遠就好）
+    let dIce = Infinity
+    let dRest = Infinity
+    for (let k = 0; k < this.nv.length; k++) {
+      const s = this.nv[k]
       const bd = s.boxDist(x, y)
       if (bd > 0 && bd > F + 6) continue
-      F = smin(F, s.sd(x, y), 6)
+      const d = s.sd(x, y)
+      if (this.nvIce[k]) dIce = Math.min(dIce, d)
+      else dRest = Math.min(dRest, d)
+      F = smin(F, d, 6)
     }
     // 超大洞窟的牆：離這個房間最近的地方再加一層很大的凹凸。凹凸多大要慢慢變（房間的牆比別的牆近 4～12 公尺之間淡進來）：
     // 一下有一下沒有的話密度會跳，算出一道看不見的薄牆
@@ -266,6 +324,8 @@ export class CaveShape implements Shape {
       rd[k] = Infinity
       if (bd > 0 && bd > F + (this.nrough[k] > 0 ? 12 : 8)) continue
       rd[k] = r.sd(x, y)
+      if (this.nrIce[k]) dIce = Math.min(dIce, rd[k])
+      else dRest = Math.min(dRest, rd[k])
       F = smin(F, rd[k], 8)
     }
     let big = 0
@@ -297,12 +357,14 @@ export class CaveShape implements Shape {
       F += smoothstep(RB, RB - 8 - big, aw) * g
       // 細的紋路只加在岩壁表面附近（已經加上大的起伏以後，離岩壁 5 公尺以內）：加在水的中間的話，
       // 「距離 = 密度 / 斜率」的斜率被雜訊放大，水裡會算出一道看不見的牆
-      const near = wv + wc > 0 ? smoothstep(5, 1.5, Math.abs(F)) : 0
+      const near = wv + wc + wi > 0 ? smoothstep(5, 1.5, Math.abs(F)) : 0
       if (near > 0) {
         // 火山：尖尖的脊（雜訊取絕對值翻過來）
         if (wv > 0) F += near * wv * 2.2 * (0.3 - Math.abs(fbm2(x / 9, y / 7, 2, seed + 91)))
         // 地熱：一顆一顆的硬殼
         if (wc > 0) F += near * wc * 0.8 * fbm2(x / 2.6, y / 2.6, 2, seed + 97)
+        // 冰：直的邊、尖的角。冰是一片一片裂開的，不像岩石磨得圓圓的，所以用一段一段的折線（橫的、直的各一條，都有點斜）
+        if (wi > 0) F += near * wi * 1.7 * (zigzag(x / 6.5 + y / 19, seed + 101) + zigzag(y / 7.5 - x / 23, seed + 103))
       }
     }
     let mat: number = TMAT.ROCK
@@ -326,14 +388,23 @@ export class CaveShape implements Shape {
     for (const f of this.nb) {
       const dx = x - f.x
       const dy = y - f.y
-      const qx = dx / f.rx
-      const qy = dy / f.ry
-      const k0 = Math.sqrt(qx * qx + qy * qy)
-      const k1 = Math.sqrt((qx / f.rx) ** 2 + (qy / f.ry) ** 2)
-      let g = k1 > 1e-6 ? -(k0 * (k0 - 1)) / k1 : Math.min(f.rx, f.ry)
+      let g: number
+      if (f.ice) {
+        // 冰脊：歪歪的菱形（四條直的邊、尖尖的角），在原本的橢圓裡面，所以通道只會比較寬。
+        // 照座標決定往哪邊歪；歪了以後斜率變大，除回去才還是「離邊多遠」
+        const lean = 0.5 * (hash1(Math.round(f.x * 10), seed + 105) - 0.5)
+        const m = f.rx * f.ry / Math.sqrt(f.rx * f.rx + f.ry * f.ry) / (1 + Math.abs(lean))
+        g = (1 - Math.abs(dx - lean * dy) / f.rx - Math.abs(dy) / f.ry) * m
+      } else {
+        const qx = dx / f.rx
+        const qy = dy / f.ry
+        const k0 = Math.sqrt(qx * qx + qy * qy)
+        const k1 = Math.sqrt((qx / f.rx) ** 2 + (qy / f.ry) ** 2)
+        g = k1 > 1e-6 ? -(k0 * (k0 - 1)) / k1 : Math.min(f.rx, f.ry)
+      }
       g = Math.min(g, Math.max(f.rx, f.ry) - Math.sqrt(dx * dx + dy * dy))
-      // 冰比較平滑，岩石坑坑洞洞
-      if (g > -8) g += clamp((g + 8) / 3, 0, 1) * (f.ice ? 0.5 : 1.1) * fbm2(x / (f.ice ? 6 : 3.5), y / (f.ice ? 6 : 3.5), 2, seed + 57)
+      // 冰的邊是直的，岩石坑坑洞洞
+      if (g > -8 && !f.ice) g += clamp((g + 8) / 3, 0, 1) * 1.1 * fbm2(x / 3.5, y / 3.5, 2, seed + 57)
       if (g > F) {
         F = g
         mat = f.ice ? TMAT.ICE : TMAT.ROCK
@@ -407,6 +478,11 @@ export class CaveShape implements Shape {
           break
         }
       }
+    }
+    // 冰的通道四周剩下的岩石都結冰。跟別的通道交界的地方彎彎曲曲（不是一條直線切開）
+    if (mat === TMAT.ROCK && F < 10 && dIce < Infinity) {
+      const e = dRest - dIce
+      if (e > ICED_EDGE || (e > -ICED_EDGE && e + 2 * ICED_EDGE * fbm2(x / 9, y / 9, 2, seed + 107) > 0)) mat = TMAT.ICED
     }
     this.mat = mat
     this.clear = C < 0 ? -C : 0

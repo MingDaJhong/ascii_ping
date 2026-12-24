@@ -36,7 +36,6 @@ const clearance = (w: World): number => {
 const openLevel = (): World => {
   const plan = planLevel(1)
   plan.vents = []
-  plan.snags = []
   plan.volcanoes = []
   plan.zones = []
   // 帶電的礦石區也拿掉：測試換掉了地形的形狀，岩石的種類還是照第 1 關（剛好在帶電礦石區裡的話一碰到牆就跳電）

@@ -14,8 +14,8 @@ export const SX = 2
 export const SY = 4
 export const SN = SX * SY
 
-/** 取樣點是什麼東西 */
-export const OBJ = { WATER: 0, ROCK: 1, SUB: 2 } as const
+/** 取樣點是什麼東西（BOMB：火山彈，實心的，會蓋住後面的東西） */
+export const OBJ = { WATER: 0, ROCK: 1, SUB: 2, BOMB: 3 } as const
 
 export interface Field {
   W: number

@@ -13,7 +13,7 @@
  *   3. field   每個取樣點：海水、岩石、波前、潛水艇
  *   4. sprite  海雪（位置用雜湊在 shader 裡算）、魚的回波、魚、氣泡、熔岩碎塊疊上去（深度測試留下最亮的）
  *   5. codes   指定的字（魚、小氣泡）
- *   6. cell    疊上關卡的霧、浮冰、四周的暗，每格挑字、上色、發多少光（同時寫三張貼圖）
+ *   6. cell    疊上關卡的霧、黑煙、碎屑、冰牆、四周的暗，每格挑字、上色、發多少光（同時寫三張貼圖）
  *   7. blur    光暈模糊（橫、直各兩次）
  *
  * 要 WebGL2 + EXT_color_buffer_float（畫到 float 的貼圖上；現在的瀏覽器幾乎都有）。沒有的話 getGpu() 回傳 null，
@@ -23,7 +23,12 @@ import { SX, SY } from '../../core/field'
 import { MAT_COUNT } from '../../core/grid'
 import { GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
 import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, LUME_K, lumeK, makeAim, PL_DRIFT, PL_K, viewOf, type View } from '../../core/render'
-import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NFLOE, NLUME, NSNAG, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
+import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NCRATE, NFLOE, NLUME, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
+import { puffsFor, SITES } from '../../core/level/rock'
+import { FROST_N, FROST_TILE, ICE_Q } from '../../core/level/ice'
+import { iceTable, SHEET_N, type WallMap } from '../../core/level/icewall'
+import { relief, RELIEF_N } from '../../core/level/relief'
+import { CLUMP_F } from '../../core/level/smoke'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
 import { SubSprite, ZAP_HZ } from '../../core/sub'
@@ -34,7 +39,7 @@ import { GLOW } from '../screen'
 import { getWebGL, type WebGLScreen } from '../webgl'
 import {
   CELL_FRAG, CODES_FRAG, CODES_VERT, ECHO_FRAG, FIELD_FRAG, FULL_VERT, LIGHT_FRAG, BLUR_FRAG,
-  NP, NSLOT, SPRITE_FRAG, SPRITE_VERT,
+  NP, NSLOT, SPRITE_FRAG, SPRITE_VERT, ZONE_FRAG,
 } from './glsl'
 
 const FISH_MAX = 256
@@ -152,6 +157,7 @@ export class GpuRenderer {
   private ok = false
   private p!: {
     echo: Prog
+    zone: Prog
     light: Prog
     field: Prog
     sprite: Prog
@@ -161,10 +167,14 @@ export class GpuRenderer {
   }
   private tex = new Map<string, Tex>()
   private fbo = new Map<string, WebGLFramebuffer>()
+  /** 已經上傳的是哪一關的冰牆 */
+  private wallUp: WallMap | null = null
   private depth: WebGLRenderbuffer | null = null
   private depthW = 0
   private depthH = 0
   private nextUnit = 8
+  /** 每個單元現在是哪一張 */
+  private onUnit: WebGLTexture[] = []
   // 地形塊：第幾格放的是哪一塊
   private slotChunk: (Chunk | null)[] = new Array<Chunk | null>(NSLOT).fill(null)
   /** 那一格的地形塊已經傳了幾列（ROWS = 傳完了） */
@@ -197,9 +207,12 @@ export class GpuRenderer {
     volc: new Float32Array(NVOLC * 4), volc2: new Float32Array(NVOLC * 4), volc3: new Float32Array(NVOLC * 4),
     volc4: new Float32Array(NVOLC * 4), volc5: new Float32Array(NVOLC * 4), volc6: new Float32Array(NVOLC * 4), volc7: new Float32Array(NVOLC * 4),
     zone: new Float32Array(NZONE * 4), zone2: new Float32Array(NZONE * 4), zone3: new Float32Array(NZONE * 4),
+    zoneF: new Float32Array(NZONE * 4),
     floe: new Float32Array(NFLOE * 4), floe2: new Float32Array(NFLOE * 4),
+    smkN: new Float32Array(NVOLC * 4), smkP: new Float32Array(NVOLC * 4), smkL: new Float32Array(NVOLC * 4),
+    wallG: new Float32Array(6),
     veil: new Float32Array(NVEIL * 4), veil2: new Float32Array(NVEIL * 4),
-    snag: new Float32Array(NSNAG * 4), snag2: new Float32Array(NSNAG * 4),
+    crate: new Float32Array(NCRATE * 4),
     cliff: new Float32Array(NCLIFF * 4), cliff2: new Float32Array(NCLIFF * 4),
     lume: new Float32Array(NLUME * 4),
   }
@@ -260,6 +273,8 @@ export class GpuRenderer {
     this.depth = null
     this.depthW = this.depthH = 0
     this.nextUnit = 8
+    this.onUnit.length = 0
+    this.wallUp = null
     this.slotChunk.fill(null)
     this.slotRows.fill(0)
     this.pings.length = 0
@@ -275,7 +290,7 @@ export class GpuRenderer {
       this.settled = true
       return
     }
-    this.todo = [['field', FULL_VERT, FIELD_FRAG], ['light', FULL_VERT, LIGHT_FRAG], ['echo', FULL_VERT, ECHO_FRAG],
+    this.todo = [['field', FULL_VERT, FIELD_FRAG], ['light', FULL_VERT, LIGHT_FRAG], ['zone', FULL_VERT, ZONE_FRAG], ['echo', FULL_VERT, ECHO_FRAG],
       ['sprite', SPRITE_VERT, SPRITE_FRAG], ['codes', CODES_VERT, CODES_FRAG], ['cell', FULL_VERT, CELL_FRAG], ['blur', FULL_VERT, BLUR_FRAG]]
     // KHR_parallel_shader_compile：瀏覽器在別的執行緒編，問「好了沒」不會等（不問 COMPILE_STATUS 就不會卡住）
     this.par = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null
@@ -367,6 +382,12 @@ export class GpuRenderer {
     this.makeTex('hits', BINS, NP, gl.R32F, gl.RED, gl.FLOAT)
     this.makeTex('beam', BEAM_RAYS, 1, gl.R32F, gl.RED, gl.FLOAT)
     this.makeTex('data', DATA_W, DATA_H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    // 煙團、冰的切面的圖樣（跟 CPU 版查同一張表）
+    this.makeTex('relief', RELIEF_N, RELIEF_N, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE)
+    this.upload('relief', 0, 0, RELIEF_N, RELIEF_N, relief())
+    this.makeTex('iceTab', SHEET_N, SHEET_N, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE)
+    this.upload('iceTab', 0, 0, SHEET_N, SHEET_N, iceTable())
+    this.makeTex('wallM', 2, 2, gl.RG32F, gl.RG, gl.FLOAT)
     const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null
     this.timer = timer ? { ext: timer, q: [gl.createQuery()!, gl.createQuery()!, gl.createQuery()!], busy: [false, false, false], k: 0 } : null
     this.ok = true
@@ -377,12 +398,12 @@ export class GpuRenderer {
     const gl = this.gl
     let t = this.tex.get(name)
     if (!t) {
-      t = { t: gl.createTexture()!, unit: this.nextUnit++, w: 0, h: 0, fmt, format, type, linear }
+      const pal = SHARE[name] ? this.tex.get(SHARE[name]) : undefined
+      t = { t: gl.createTexture()!, unit: pal ? pal.unit : this.nextUnit++, w: 0, h: 0, fmt, format, type, linear }
       this.tex.set(name, t)
     }
     if (t.w !== w || t.h !== h) {
-      gl.activeTexture(gl.TEXTURE0 + t.unit)
-      gl.bindTexture(gl.TEXTURE_2D, t.t)
+      this.put(t)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, linear ? gl.LINEAR : gl.NEAREST)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, linear ? gl.LINEAR : gl.NEAREST)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -402,8 +423,7 @@ export class GpuRenderer {
   private upload(name: string, x: number, y: number, w: number, h: number, data: ArrayBufferView): void {
     const gl = this.gl
     const t = this.T(name)
-    gl.activeTexture(gl.TEXTURE0 + t.unit)
-    gl.bindTexture(gl.TEXTURE_2D, t.t)
+    this.put(t)
     gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, t.format, t.type, data)
   }
 
@@ -434,9 +454,19 @@ export class GpuRenderer {
     gl.viewport(0, 0, first.w, first.h)
   }
 
-  /** shader 的 sampler 指到那張貼圖的單元 */
+  /** 把貼圖放到它的單元上（傳資料之前） */
+  private put(t: Tex): void {
+    const gl = this.gl
+    gl.activeTexture(gl.TEXTURE0 + t.unit)
+    gl.bindTexture(gl.TEXTURE_2D, t.t)
+    this.onUnit[t.unit] = t.t
+  }
+
+  /** shader 的 sampler 指到那張貼圖的單元（跟別張共用單元的話，先換成這一張） */
   private bind(p: Prog, uniform: string, name: string): void {
-    p.i(uniform, this.T(name).unit)
+    const t = this.T(name)
+    if (this.onUnit[t.unit] !== t.t) this.put(t)
+    p.i(uniform, t.unit)
   }
 
   // ── 不常變的資料 ────────────────────────────────────────────────
@@ -662,6 +692,14 @@ export class GpuRenderer {
     this.makeTex('echo', EW, EH, gl.RG32F, gl.RG, gl.FLOAT)
     this.makeTex('light', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
     this.makeTex('env', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    this.makeTex('smk', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    this.makeTex('ice', W, H, gl.RG32F, gl.RG, gl.FLOAT)
+    // 這一關的冰牆（換關的時候才上傳）
+    if (E.wall && E.wall !== this.wallUp) {
+      this.makeTex('wallM', E.wall.nx, E.wall.ny, gl.RG32F, gl.RG, gl.FLOAT)
+      this.upload('wallM', 0, 0, E.wall.nx, E.wall.ny, E.wall.d)
+      this.wallUp = E.wall
+    }
     this.makeTex('field', SW, SH, gl.RG32F, gl.RG, gl.FLOAT)
     this.makeTex('over', SW, SH, gl.RG32F, gl.RG, gl.FLOAT)
     this.makeTex('codes', W, H, gl.R8, gl.RED, gl.UNSIGNED_BYTE)
@@ -693,6 +731,17 @@ export class GpuRenderer {
     pl.f('u_mps', mps).f('u_y0', y0).f('u_t', t)
     this.setEnv(pl)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+    if (E.smoky || E.walled) {
+      // 黑煙、前景的冰牆（畫面附近沒有就跳過）
+      const pz = P.zone.use()
+      this.target('zone', TG.zone)
+      pz.f('u_mps', mps).f('u_y0', y0)
+      this.bind(pz, 'u_wallM', 'wallM')
+      this.eu.wallG.set(E.wallG)
+      pz.v3('u_wallG', this.eu.wallG)
+      this.setEnv(pz)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+    }
 
     // 3. 每個取樣點
     const pf = P.field.use()
@@ -734,6 +783,8 @@ export class GpuRenderer {
     pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).f('u_sonar', pose.sonar ?? 1).i('u_lightOn', pose.light ? 1 : 0).i('u_power', pose.power ? 1 : 0)
     pf.f('u_prop', ((pose.prop % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)).f('u_propSpeed', pose.propSpeed)
     pf.f('u_portBurst', vnoise2(t * 0.6, 3.3, 99) > 0.62 ? 1 : 0)
+    this.bind(pf, 'u_relief', 'relief')
+    pf.i('u_icy', E.icy ? 1 : 0).f('u_iceU', (((x0 / ICE_Q) % RELIEF_N) + RELIEF_N) % RELIEF_N)
     this.setEnv(pf)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 
@@ -757,11 +808,17 @@ export class GpuRenderer {
     if (nFish > 0) gl.drawArrays(gl.POINTS, 0, nFish)
     ps.i('u_quads', 0).i('u_kind', 4)
     if (E.nVolc > 0) gl.drawArrays(gl.POINTS, 0, E.nVolc * EMBERS)
-    // 火山彈：一顆一個圓（方塊裡切成圓）
-    ps.i('u_quads', 1).i('u_kind', 5)
-    if (E.nVolc > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * E.nVolc * BOMBS)
+    if (E.nVolc > 0) {
+      // 火山彈後面拖的氣泡、火山彈（一顆一個方塊，裡面切出石頭的形狀）
+      const np = puffsFor(mps)
+      ps.i('u_kind', 7).i('u_maxPer', np)
+      gl.drawArrays(gl.POINTS, 0, E.nVolc * BOMBS * np)
+      ps.i('u_quads', 1).i('u_kind', 5).v4('u_site', SITES)
+      gl.drawArrays(gl.TRIANGLES, 0, 6 * E.nVolc * BOMBS)
+    }
     ps.i('u_quads', 1).i('u_kind', 3).i('u_dataAt', AT_BUBBLE)
     if (bu.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bu.n)
+    if (E.frosty) this.frost(ps, E, snowK, x0, y0, viewW, viewH)
     this.snow(ps, w, 2, snowK, x0, y0, viewW, viewH)
     gl.disable(gl.DEPTH_TEST)
 
@@ -798,6 +855,12 @@ export class GpuRenderer {
     for (let k = 0; k < this.pal.length; k++) this.pal[k] = k < pal.length ? pal[k] : 0
     pk.v3('u_pal', this.pal)
     this.bind(pk, 'u_env', 'env')
+    this.bind(pk, 'u_smk', 'smk')
+    this.bind(pk, 'u_ice', 'ice')
+    this.bind(pk, 'u_iceTab', 'iceTab')
+    pk.f4('u_wallT', E.wallT[0], E.wallT[1], E.wallT[2], E.wallT[3]).f3('u_wallX', E.wallX[0], E.wallX[1], E.wallX[2])
+    this.bind(pk, 'u_light', 'light')
+    this.bind(pk, 'u_relief', 'relief')
     pk.f('u_mps', mps).f('u_y0', y0).f('u_emi', w.emi).f('u_emiT', t).i2('u_emiN', SW, SH).i('u_emiK', Math.floor(t * EMI_HZ))
     this.setEnv(pk)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -880,6 +943,14 @@ export class GpuRenderer {
       u.volc7[4 * k + 1] = c.h
       u.volc7[4 * k + 2] = c.halfL
       u.volc7[4 * k + 3] = c.halfR
+      u.smkN[4 * k] = c.x - x0
+      u.smkN[4 * k + 1] = c.y
+      u.smkN[4 * k + 2] = c.s6
+      u.smkN[4 * k + 3] = c.seed
+      for (let n = 0; n < 4; n++) {
+        u.smkP[4 * k + n] = E.smkP[4 * k + n]
+        u.smkL[4 * k + n] = E.smkL[4 * k + n]
+      }
     }
     for (let k = 0; k < E.nZone; k++) {
       const z = E.zones[k]
@@ -895,6 +966,9 @@ export class GpuRenderer {
       u.zone3[4 * k + 1] = z.sw
       u.zone3[4 * k + 2] = z.sa
       u.zone3[4 * k + 3] = z.smoke
+      u.zoneF[4 * k] = z.frz
+      u.zoneF[4 * k + 1] = z.dim
+      u.zoneF[4 * k + 2] = z.chim
     }
     for (let k = 0; k < E.nFloe; k++) {
       const f = E.floes[k]
@@ -903,8 +977,7 @@ export class GpuRenderer {
       u.floe[4 * k + 2] = f.hx
       u.floe[4 * k + 3] = f.hy
       u.floe2[4 * k] = f.seed
-      u.floe2[4 * k + 1] = f.kind
-      u.floe2[4 * k + 2] = f.fa
+      u.floe2[4 * k + 1] = f.fa
     }
     for (let k = 0; k < E.nVeil; k++) {
       const v = E.veils[k]
@@ -914,13 +987,11 @@ export class GpuRenderer {
       u.veil[4 * k + 3] = v.ry
       u.veil2[4 * k] = v.d
     }
-    for (let k = 0; k < E.nSnag; k++) {
-      const n = E.snags[k]
-      u.snag[4 * k] = n.x - x0
-      u.snag[4 * k + 1] = n.y
-      u.snag[4 * k + 2] = n.r
-      u.snag[4 * k + 3] = n.kind
-      u.snag2[4 * k] = n.seed
+    for (let k = 0; k < E.nCrate; k++) {
+      const n = E.crates[k]
+      u.crate[4 * k] = n.x - x0
+      u.crate[4 * k + 1] = n.y
+      u.crate[4 * k + 2] = n.seed
     }
     for (let k = 0; k < E.nCliff; k++) {
       const c = E.cliffs[k]
@@ -944,7 +1015,8 @@ export class GpuRenderer {
     const E = this.env
     p.i('u_envOn', E.on ? 1 : 0)
     if (!E.on) {
-      p.i('u_nVent', 0).i('u_nVolc', 0).i('u_nZone', 0).i('u_nFloe', 0).i('u_nVeil', 0).i('u_nSnag', 0).i('u_nCliff', 0)
+      p.i('u_smoky', 0).i('u_icy', 0).i('u_walled', 0)
+      p.i('u_nVent', 0).i('u_nVolc', 0).i('u_nZone', 0).i('u_nFloe', 0).i('u_nVeil', 0).i('u_nCrate', 0).i('u_nCliff', 0)
       return
     }
     const x0 = this.view.x0
@@ -953,10 +1025,13 @@ export class GpuRenderer {
     p.i('u_nVent', E.nVent).v4('u_vent', u.vent).v4('u_vent2', u.vent2)
     p.i('u_nVolc', E.nVolc).v4('u_volc', u.volc).v4('u_volc2', u.volc2).v4('u_volc3', u.volc3).v4('u_volc4', u.volc4).v4('u_volc5', u.volc5)
     p.v4('u_volc6', u.volc6).v4('u_volc7', u.volc7)
-    p.i('u_nZone', E.nZone).v4('u_zone', u.zone).v4('u_zone2', u.zone2).v4('u_zone3', u.zone3)
+    p.i('u_nZone', E.nZone).v4('u_zone', u.zone).v4('u_zone2', u.zone2).v4('u_zone3', u.zone3).v4('u_zoneF', u.zoneF)
     p.i('u_nFloe', E.nFloe).v4('u_floe', u.floe).v4('u_floe2', u.floe2)
+    p.i('u_walled', E.walled ? 1 : 0)
+    p.i('u_smoky', E.smoky ? 1 : 0).v4('u_smkN', u.smkN).v4('u_smkP', u.smkP).v4('u_smkL', u.smkL)
+      .f4('u_flow', E.flow[0], E.flow[1], E.flow[2], E.flow[3]).f4('u_flow2', E.flow[4], E.flow[5], E.flow[6], E.flow[7])
     p.i('u_nVeil', E.nVeil).v4('u_veil', u.veil).v4('u_veil2', u.veil2)
-    p.i('u_nSnag', E.nSnag).v4('u_snag', u.snag).v4('u_snag2', u.snag2)
+    p.i('u_nCrate', E.nCrate).v4('u_crate', u.crate)
     p.i('u_nCliff', E.nCliff).v4('u_cliff', u.cliff).v4('u_cliff2', u.cliff2)
     p.f2('u_eye', E.ex - x0, E.ey)
     p.f('u_glare', E.glare)
@@ -966,9 +1041,11 @@ export class GpuRenderer {
     const nf = (x0 - E.drift) * FOG_F
     const ns = x0 * SHAFT_F
     const nt = (x0 - E.drift) * STREAK_F
+    const nk = x0 * CLUMP_F
     p.f2('u_nbF', Math.floor(nf), nf - Math.floor(nf))
     p.f2('u_nbS', Math.floor(ns), ns - Math.floor(ns))
     p.f2('u_nbT', Math.floor(nt), nt - Math.floor(nt))
+    p.f2('u_nbK', Math.floor(nk), nk - Math.floor(nk))
   }
 
   private setTerrain(p: Prog, xoff: number): void {
@@ -1010,6 +1087,20 @@ export class GpuRenderer {
     p.f2('u_snowOff', tx0 * TILE + sx - x0, ty0 * TILE + sy)
     p.f('u_bright', L.bright).i('u_front', L.front ? 1 : 0)
     this.gl.drawArrays(this.gl.POINTS, 0, n)
+  }
+
+  /** 冰晶（level/ice.ts 的 eachFrost）：一塊一塊擺，哪些看得到、在哪裡、閃多亮在 shader 裡算 */
+  private frost(p: Prog, E: EnvFrame, densK: number, x0: number, y0: number, viewW: number, viewH: number): void {
+    const T = FROST_TILE
+    const tx0 = Math.floor(x0 / T)
+    const ty0 = Math.floor((y0 - viewH) / T)
+    const ntx = Math.floor((x0 + viewW) / T) - tx0 + 1
+    const nty = Math.floor(y0 / T) - ty0 + 1
+    const per = Math.floor(FROST_N * densK)
+    p.i('u_quads', 0).i('u_kind', 6)
+    p.i2('u_tile0', tx0, ty0).i('u_ntx', ntx).i('u_maxPer', per).f('u_per', per)
+    p.f2('u_snowOff', tx0 * T - x0, ty0 * T).f('u_bright', ((E.drift % T) + T) % T)
+    this.gl.drawArrays(this.gl.POINTS, 0, ntx * nty * per)
   }
 
   // ── GPU 計時（?debug） ─────────────────────────────────────────
@@ -1069,9 +1160,15 @@ export class GpuRenderer {
   }
 }
 
+/**
+ * 共用單元的貼圖（後面那張一定先建好）：WebGL2 只保證 32 個單元，畫到畫面的那一步（platform/webgl.ts）用掉 8 個，
+ * 一張一個不夠用。只能是不會在同一步一起用到的
+ */
+const SHARE: Record<string, string> = { wallM: 'beam', iceTab: 'hits' }
+
 /** 每一步畫到哪幾張貼圖（先建好，每一格不用再配置） */
 const TG = {
-  echo: ['echo'], light: ['light', 'env'], field: ['field'], over: ['over'], codes: ['codes'],
+  echo: ['echo'], light: ['light', 'env'], zone: ['smk', 'ice'], field: ['field'], over: ['over'], codes: ['codes'],
   cell: ['cells', 'rgb', 'glowA', 'bg'], glowA: ['glowA'], glowB: ['glowB'], glow: ['glow'],
 }
 

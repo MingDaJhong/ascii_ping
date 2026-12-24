@@ -206,8 +206,8 @@ export class Classic {
             ve = 0.5 * (avg + hi)
           }
         }
-        // 4. 細的東西（只在海水裡：潛水艇、岩石的裡面是明暗漸層，照亮度挑就好）
-        if (!ch && hi > minLine && this.maskOf(so, OBJ.WATER) !== 0) {
+        // 4. 細的東西（只在海水裡：潛水艇、岩石的裡面是明暗漸層，照亮度挑就好）、火山彈的裂縫
+        if (!ch && hi > minLine && (this.maskOf(so, OBJ.WATER) !== 0 || this.maskOf(so, OBJ.BOMB) !== 0)) {
           ch = this.dot(v, hi) || this.line(v)
           ve = 0.5 * (avg + hi)
         }
