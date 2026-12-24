@@ -19,8 +19,8 @@ import {
   ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../src/core/level/env'
 import {
-  BODY_MID, bandOf, BUSY_FLOW, BUSY_FOG, type Charge, CHATTER, CHG_EDGE, CHG_MAX_EACH, CHG_W1, type Cliff, CLIFF_MAX, CLIFF_W0, CLIFF_W1, ED, EL, ER, EU, GEYSER, GOAL_R, iceAreas, LAYERS, LEVEL_1, type Ore, ORE_EDGE,
-  planLevel, PULSE, routeLength, STYLE, SUPER, type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
+  BODY_MID, bandOf, BUSY_FLOW, BUSY_FOG, type Charge, CHATTER, CHG_EDGE, CHG_MAX_EACH, type Cliff, CLIFF_MAX, CLIFF_W0, CLIFF_W1, ED, EL, ER, EU, GEYSER, GOAL_R, iceAreas, LAYERS, LEVEL_1, type Ore, ORE_EDGE,
+  planLevel, PULSE, routeLength, STYLE, SUPER, TRAIN_SEED, TRAINING, type LevelPlan, type Seg, type Spur, type Vent, type Volcano, type Zone, yOn,
 } from '../src/core/level/plan'
 import { CaveShape } from '../src/core/level/cave'
 import { chgNear, CHG_HULL, CHG_HULL_R, CHG_NEAR, LUME_LIT, lumeK, PL_R, Renderer } from '../src/core/render'
@@ -833,27 +833,41 @@ describe('關卡：帶電的礦石區', () => {
     }
     return out
   }
+  const inBox = (r: { x: number; y: number }, c: Charge): boolean => r.x > c.x0 && r.x < c.x1 && r.y > c.y0 && r.y < c.y1
+  /** 一格路線上每 4 公尺左右一個點 */
+  const legPoints = (p: LevelPlan, leg: LevelPlan['legs'][number]): { x: number; y: number }[] =>
+    p.segs.slice(leg.seg0, leg.seg1).flatMap((s) => {
+      const n = Math.max(1, Math.round(Math.hypot(s.bx - s.ax, s.by - s.ay) / 4))
+      return Array.from({ length: n }, (_, k) => ({ x: s.ax + ((s.bx - s.ax) * (k + 0.5)) / n, y: s.ay + ((s.by - s.ay) * (k + 0.5)) / n }))
+    })
 
-  it('橫的通道、豎井都有，一關各一到 CHG_MAX_EACH 塊；有時候整條隧道都是；路線從裡面穿過去；不在起點、不跟礦脈區疊在一起；同一個種子每次一樣', () => {
+  it('每一關至少一塊，橫的幾乎每一關都有、豎井大部分的關有（有些關的豎井都在熱泉、火山、冰洞、強海流裡），各最多 CHG_MAX_EACH 塊；常常整條通道都是；路線從裡面穿過去；不在起點、不跟礦脈區疊在一起；同一個種子每次一樣', () => {
     let whole = 0
+    let noFlat = 0
+    let noShaft = 0
     for (let seed = 1; seed <= 40; seed++) {
       const p = planLevel(seed)
       expect(planLevel(seed).charges).toEqual(p.charges)
-      for (const kind of ['h', 'v'] as const) {
-        const n = p.charges.filter((c) => c.kind === kind).length
-        expect(n, `種子 ${seed} ${kind}`).toBeGreaterThanOrEqual(1)
-        expect(n, `種子 ${seed} ${kind}`).toBeLessThanOrEqual(CHG_MAX_EACH)
-      }
+      const count = (kind: Charge['kind']): number => p.charges.filter((c) => c.kind === kind).length
+      expect(p.charges.length, `種子 ${seed}`).toBeGreaterThanOrEqual(1)
+      expect(Math.max(count('h'), count('v')), `種子 ${seed}`).toBeLessThanOrEqual(CHG_MAX_EACH)
+      if (count('h') === 0) noFlat++
+      if (count('v') === 0) noShaft++
+      // 整條通道都是：一格路線九成以上在帶電礦石區裡
+      if (p.legs.some((leg) => {
+        const pts = legPoints(p, leg)
+        return pts.filter((r) => p.charges.some((c) => inBox(r, c))).length > pts.length * 0.9
+      })) whole++
       for (const c of p.charges) {
         const msg = `種子 ${seed} ${c.kind} x ${c.x0.toFixed(0)}`
         expect(inside(p, c).length, msg).toBeGreaterThan(3)
         expect(p.start.x > c.x0 && p.start.x < c.x1 && p.start.y > c.y0 && p.start.y < c.y1, msg).toBe(false)
         for (const o of p.ores) expect(c.x0 < o.x1 && c.x1 > o.x0 && c.y0 < o.y1 && c.y1 > o.y0, msg).toBe(false)
-        // 一段的話最長 CHG_W1（加上兩邊各 10 公尺），比這長很多的是整條隧道
-        if ((c.kind === 'h' ? c.x1 - c.x0 : c.y1 - c.y0) > CHG_W1 + 40) whole++
       }
     }
-    expect(whole).toBeGreaterThanOrEqual(3)
+    expect(noFlat).toBeLessThanOrEqual(4)
+    expect(noShaft).toBeLessThanOrEqual(12)
+    expect(whole).toBeGreaterThanOrEqual(10)
   })
 
   it('不放在火山推得到的地方：一噴就被推去撞岩壁，小心開也躲不掉（使用者要求）', () => {
@@ -869,6 +883,30 @@ describe('關卡：帶電的礦石區', () => {
         }
       }
     }
+  })
+
+  it('地熱的路段一點都不放，零星的熱泉推得到的地方也不放（使用者要求）；新手關也一樣', () => {
+    let pairs = 0
+    for (let seed = 0; seed <= 40; seed++) {
+      const p = seed === 0 ? planLevel(TRAIN_SEED, TRAINING) : planLevel(seed)
+      const m = seed === 0 ? '新手關' : `種子 ${seed}`
+      for (const leg of p.legs) {
+        if (leg.biome !== 'vent') continue
+        for (const r of legPoints(p, leg)) expect(p.charges.some((c) => inBox(r, c)), `${m} 地熱 ${r.x.toFixed(0)}`).toBe(false)
+      }
+      for (const c of p.charges) {
+        for (const r of inside(p, c)) {
+          for (const v of p.vents) {
+            if (v.dir < 0 || r.y < v.floor || r.y > v.y + v.h) continue
+            pairs++
+            // 停著不動被噴，橫著差 24 公尺以外就完全推不動（用真的船量的）
+            expect(Math.abs(r.x - v.x), `${m} 熱泉 ${v.x.toFixed(0)}`).toBeGreaterThan(24)
+          }
+        }
+      }
+    }
+    // 真的有比到（不是剛好都在不同的高度）
+    expect(pairs).toBeGreaterThan(100)
   })
 
   it('區域裡的岩壁大部分是帶電的礦石、外面沒有；只換岩石的種類，地形的形狀（密度）一模一樣', () => {

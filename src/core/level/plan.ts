@@ -288,7 +288,8 @@ export const ORE_EDGE = 12
  * 中間有沒帶電的空隙，不是整面牆都是）。礦脈自己發著藍紫色的光、偶爾閃火花：不用探照燈也看得到，船靠近的時候更亮（快碰到了）。
  * 碰到一下船殼的電壓就跳一半（world.ts 的 VOLT_HIT），滿了過載斷電（fault.ts 的 SHOCK，兩輪開機碼才開得了機）。
  * 橫的通道、豎井都有；超大洞窟不放（一整片躲不掉），窄縫、很窄的豎井也不放（擠過去一定會碰到），
- * 火山推得到的地方也不放（throwBoxes：火山上面的通道只比船高幾公尺，一噴就被推去撞岩壁，躲不掉）
+ * 火山推得到的地方也不放（throwBoxes：火山上面的通道只比船高幾公尺，一噴就被推去撞岩壁，躲不掉），
+ * 地熱的路段、零星的熱泉旁邊也一樣（使用者要求）
  */
 export interface Charge {
   x0: number
@@ -1989,8 +1990,9 @@ function boxOf(ss: Seg[]): Box {
   }
   return o
 }
-/** 每一格冰的路段佔的範圍 */
-const iceBoxes = (plan: LevelPlan): Box[] => plan.legs.filter((l) => l.biome === 'ice').map((l) => boxOf(plan.segs.slice(l.seg0, l.seg1)))
+/** 這種環境的每一格路段佔的範圍 */
+const legBoxes = (plan: LevelPlan, bio: Biome): Box[] => plan.legs.filter((l) => l.biome === bio).map((l) => boxOf(plan.segs.slice(l.seg0, l.seg1)))
+const iceBoxes = (plan: LevelPlan): Box[] => legBoxes(plan, 'ice')
 const iceMemo = new WeakMap<LevelPlan, readonly Box[]>()
 /** 同上，給畫面用（每一格都要問，所以記著；藍圖做好以後才能用） */
 export function iceAreas(plan: LevelPlan): readonly Box[] {
@@ -2000,7 +2002,7 @@ export function iceAreas(plan: LevelPlan): readonly Box[] {
 }
 
 /**
- * 範圍 z 退到離 boxes（冰的路段、火山推得到的地方）左右 gx、上下 gy 公尺以外（往剩下最多的那個方向縮，
+ * 範圍 z 退到離 boxes（冰、地熱的路段，火山、熱泉推得到的地方）左右 gx、上下 gy 公尺以外（往剩下最多的那個方向縮，
  * 縮完至少要剩 minW 寬、minH 高）。沒有方向可以縮的話回傳 false
  */
 function leave(z: Box, boxes: Box[], gx: number, gy: number, minW = 0, minH = 0): boolean {
@@ -2029,13 +2031,22 @@ function leave(z: Box, boxes: Box[], gx: number, gy: number, minW = 0, minH = 0)
 const THROW_R0 = 10
 const THROW_R1 = 30
 const THROW_H = 62
-/** 路線、支線在火山推得到的範圍裡的每一截：那裡的船碰得到的岩壁 */
+/**
+ * 熱泉會把船推去撞岩壁的範圍：左右 VENT_R 公尺，上下從煙囪的根到噴得到的高度。
+ * 也是用真的船量的（停在路線上不動被噴）：橫著差 20 公尺偶爾還會撞到，24 公尺以外完全推不動；
+ * 再加上熱泉接到真的地板上的時候最多往旁邊挪 7 公尺（settle.ts，比這裡晚做）
+ */
+const VENT_R = 30
+/** 路線、支線在火山、熱泉推得到的範圍裡的每一截：那裡的船碰得到的岩壁 */
 function throwBoxes(plan: LevelPlan): Box[] {
+  const zones: Box[] = plan.volcanoes.map((v) => {
+    const r = THROW_R0 + THROW_R1 * v.s ** 0.6
+    return { x0: v.x - r, x1: v.x + r, y0: v.floor, y1: Math.min(v.top, v.y + THROW_H * v.s) }
+  })
+  for (const v of plan.vents) if (v.dir > 0) zones.push({ x0: v.x - VENT_R, x1: v.x + VENT_R, y0: v.floor - 6, y1: v.y + v.h })
   const out: Box[] = []
   const segs = allSegs(plan)
-  for (const v of plan.volcanoes) {
-    const r = THROW_R0 + THROW_R1 * v.s ** 0.6
-    const z = { x0: v.x - r, x1: v.x + r, y0: v.floor, y1: Math.min(v.top, v.y + THROW_H * v.s) }
+  for (const z of zones) {
     for (const s of segs) {
       const c = cutSeg(s, z)
       if (c) out.push(boxOf([c]))
@@ -2060,7 +2071,7 @@ function cutSeg(s: Seg, z: Box): Seg | null {
   return k0 > k1 ? null : { ...s, ax: s.ax + k0 * dx, ay: s.ay + k0 * dy, bx: s.ax + k1 * dx, by: s.ay + k1 * dy }
 }
 
-/** 礦脈、帶電礦石離冰的路段至少幾公尺；帶電礦石離火山推得到的地方也是（邊上 CHG_EDGE 公尺慢慢變少，所以那裡一叢都沒有） */
+/** 礦脈、帶電礦石離冰的路段至少幾公尺；帶電礦石離地熱的路段、火山和熱泉推得到的地方也是（邊上 CHG_EDGE 公尺慢慢變少，所以那裡一叢都沒有） */
 const ORE_GAP = 12
 /** 超大的冰洞裡海流只留這麼多（跟一般的冰洞一樣緩） */
 const ICE_CALM = 0.3
@@ -2155,34 +2166,45 @@ function combos(b: Builder): void {
 }
 
 /**
- * 帶電的礦石區：每一格路線（不放第一格、超大洞窟）照它是橫的還是豎井擲一次；橫的、豎井一關至少各一塊（有地方放的話），
- * 各最多 CHG_MAX_EACH 塊。礦脈區（吸收聲波的礦石）那幾格不放：兩種礦石疊在一起分不出來。
+ * 帶電的礦石區：每一格路線（不放第一格、超大洞窟）照它是橫的還是豎井擲一次；橫的、豎井各補到 CHG_WANT 塊（有地方放的話），
+ * 各最多 CHG_MAX_EACH 塊、一條通道最多一塊。礦脈區（吸收聲波的礦石）那幾格不放：兩種礦石疊在一起分不出來。
  * 有 CHG_WHOLE 的機會整條隧道（橫的那一整串、整根豎井）都是；不然橫的佔一段（CHG_W0～CHG_W1 公尺），豎井佔一段高度。
  * 整條都是也躲得掉：窄縫、很窄的豎井（隱藏通道）不放（只比船寬一點點，擠過去一定碰到），其他的通道小心開不會碰到岩壁。
  * 火山推得到的地方也不放（使用者要求：火山在窄的地方不要搭配帶電的礦石）：小心開也沒用，一噴就被推去撞。
- * 以前 40 關裡這種位置停著被噴，四、五個就有一個會觸電
+ * 以前 40 關裡這種位置停著被噴，四、五個就有一個會觸電。
+ * 地熱的路段、零星的熱泉旁邊也不放，同樣的道理（使用者要求）。
  * 最後才用亂數，前面的地形、危險、礦脈、斷崖都不會變
  */
 const CHG_P = { h: 0.3, v: 0.4 } as const
 export const CHG_MAX_EACH = 3
+/**
+ * 橫的、豎井各補到幾塊：冰洞、地熱、火山旁邊都不能放，只剩洞穴和濁水，光靠擲骰子的話常常一關只有一塊。
+ * 補到這麼多，經過洞穴、濁水的時候遇到的機會跟以前（地熱也放的時候）差不多，不會因為少了地方就擠在一起
+ */
+const CHG_WANT = 2
+/**
+ * 補的時候避開海流比這個強的地方（公尺／秒；緩流大約 1 以下，強海流 2 以上）：
+ * 放著不動幾秒就被沖去撞帶電的岩壁，跟熱泉是一樣的問題
+ */
+const CHG_FLOW = 1.5
 const CHG_WHOLE = 0.35
 export const CHG_W0 = 60
 export const CHG_W1 = 150
 /** 豎井的寬（padX）小於這個不放 */
 const CHG_NARROW = 2.2
-/** 退到冰洞、火山外面以後至少要剩這麼長（公尺，含往外多的一圈） */
+/** 退到冰洞、地熱、火山外面以後至少要剩這麼長（公尺，含往外多的一圈） */
 const CHG_MIN = 40
 function charges(b: Builder): void {
   const plan = b.plan
   const hit = (x0: number, x1: number, y0: number, y1: number): boolean =>
     plan.ores.some((o) => o.x0 < x1 && o.x1 > x0 && o.y0 < y1 && o.y1 > y0)
   const ice = iceBoxes(plan)
-  const volc = throwBoxes(plan)
+  const hot = [...legBoxes(plan, 'vent'), ...throwBoxes(plan)]
   // 每一格能放的路段：橫的接起來的一串（不含窄縫、豎井）；豎井整格（不含很窄的）
   const hs: Seg[][] = []
   const vs: Seg[][] = []
-  /** 冰洞裡的（亂數照樣用掉，但不放） */
-  const cold = new Set<Seg[]>()
+  /** 每一條在哪種環境 */
+  const bio = new Map<Seg[], Biome>()
   plan.legs.forEach((leg, k) => {
     if (k === 0 || leg.kind === 'vast') return
     const segs = plan.segs.slice(leg.seg0, leg.seg1)
@@ -2190,12 +2212,12 @@ function charges(b: Builder): void {
     if (leg.kind === 'v') {
       if (segs.some((s) => s.kind === 'squeeze' || (s.kind === 'shaft' && s.padX < CHG_NARROW))) return
       vs.push(segs)
-      if (leg.biome === 'ice') cold.add(segs)
+      bio.set(segs, leg.biome)
       return
     }
     const add = (ss: Seg[]): void => {
       hs.push(ss)
-      if (leg.biome === 'ice') cold.add(ss)
+      bio.set(ss, leg.biome)
     }
     let ss: Seg[] = []
     for (const s of segs) {
@@ -2207,15 +2229,17 @@ function charges(b: Builder): void {
     }
     if (ss.length > 0) add(ss)
   })
+  /** 冰洞、地熱裡的不放（亂數照樣用掉） */
+  const never = (ss: Seg[]): boolean => bio.get(ss) === 'ice' || bio.get(ss) === 'vent'
   // 往外多一圈：岩壁的起伏、旁邊的鐘乳石也算進去
   const pad = 10
-  const put = (ss: Seg[], kind: 'h' | 'v'): boolean => {
+  const put = (ss: Seg[], kind: 'h' | 'v', calm = false): boolean => {
     let { x0, x1, y0, y1 } = boxOf(ss)
     const seed = Math.floor(b.rnd() * 1000)
     const len = b.range(CHG_W0, CHG_W1)
     const at = b.rnd()
     const whole = b.chance(CHG_WHOLE)
-    if (cold.has(ss)) return false
+    if (never(ss)) return false
     if (kind === 'h') {
       // 橫的：路段夠長才放（至少 CHG_W0），佔其中一段
       let xa = Infinity
@@ -2249,21 +2273,37 @@ function charges(b: Builder): void {
       y0 = y0 + (y1 - y0 - hgt) * at
       y1 = y0 + hgt
     }
-    // 旁邊就是冰洞、火山的話往外退一點；退完太短就不放。只沿著通道縮（橫的縮左右、豎井縮上下），
+    // 旁邊就是冰洞、熱泉、火山的話往外退一點；退完太短就不放。只沿著通道縮（橫的縮左右、豎井縮上下），
     // 另一個方向最多縮掉外面多的那一圈：不然會剩洞頂上薄薄的一條，碰不到也看不到
     const c: Charge = { x0: x0 - pad, x1: x1 + pad, y0: y0 - pad, y1: y1 + pad, seed, kind }
     const minW = kind === 'h' ? CHG_MIN : x1 - x0
     const minH = kind === 'h' ? y1 - y0 : CHG_MIN
-    if (![ice, volc].every((bs) => leave(c, bs, ORE_GAP, ORE_GAP, minW, minH))) return false
+    if (![ice, hot].every((bs) => leave(c, bs, ORE_GAP, ORE_GAP, minW, minH))) return false
     if (hit(c.x0, c.x1, c.y0, c.y1)) return false
+    if (calm && plan.zones.some((z) => Math.hypot(z.fx, z.fy) > CHG_FLOW && z.x0 < c.x1 && z.x1 > c.x0 && z.y0 < c.y1 && z.y1 > c.y0)) return false
     plan.charges.push(c)
     return true
   }
   for (const [list, kind] of [[hs, 'h'], [vs, 'v']] as const) {
     let n = 0
-    for (const ss of list) if (n < CHG_MAX_EACH && b.chance(CHG_P[kind]) && put(ss, kind)) n++
-    // 一關至少一塊（挑幾次，都不行就算了）
-    for (let k = 0; k < 12 && n === 0 && list.length > 0; k++) if (put(list[Math.floor(b.rnd() * list.length)], kind)) n++
+    /** 還可以放的通道（一條最多放一塊） */
+    let rest = list.filter((ss) => !never(ss))
+    const tryPut = (ss: Seg[], calm = false): void => {
+      if (!put(ss, kind, calm)) return
+      n++
+      rest = rest.filter((o) => o !== ss)
+    }
+    for (const ss of list) if (n < CHG_MAX_EACH && b.chance(CHG_P[kind])) tryPut(ss)
+    /** 不到 want 塊的話從 ok 的通道裡再挑幾次（都不行就算了） */
+    const fill = (want: number, ok: (ss: Seg[]) => boolean): void => {
+      for (let k = 0; k < 24 && n < want; k++) {
+        const from = rest.filter(ok)
+        if (from.length > 0) tryPut(from[Math.floor(b.rnd() * from.length)], true)
+      }
+    }
+    // 先挑洞穴；濁水本來就看不清楚、又有海流，一塊都沒有的時候才再往那裡放
+    fill(CHG_WANT, (ss) => bio.get(ss) !== 'murk')
+    fill(1, () => true)
   }
 }
 
