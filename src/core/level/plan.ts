@@ -29,6 +29,7 @@
 import { hash1 } from '../noise'
 import { hitEnvelope } from '../sub'
 import { Y0, Y1 } from '../terrain'
+import { settle } from './settle'
 
 /** 碰撞框沿著路線掃過去以後，核心再往外多留多少（距離場是估的、會有一點誤差） */
 export const CORE_PAD = 0.9
@@ -128,6 +129,8 @@ export interface Blob {
   rx: number
   ry: number
   ice: boolean
+  /** 故意浮在水裡的（超大洞窟）：不用接到岩壁上（settle.ts） */
+  free?: boolean
 }
 
 /** 熱泉噴的方式：一陣一陣（pulse）、一下一下很短的（chatter）、很久才噴一次但很大的（geyser） */
@@ -1280,7 +1283,7 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
     const rx = b.range(8, 18)
     const rr = b.range(5, 10)
     const y = b.chance(0.5) ? ry + EU + 16 + rr + b.range(0, 30) : ry - ED - 16 - rr - b.range(0, 30)
-    if (y - rr > yb + 10 && y + rr < yt - 10) b.plan.blobs.push({ x, y, rx, ry: rr, ice: false })
+    if (y - rr > yb + 10 && y + rr < yt - 10) b.plan.blobs.push({ x, y, rx, ry: rr, ice: false, free: true })
   }
   const fx = b.range(-3, 3)
   // 濁水的超大洞窟：強的話海流加倍，不然跟緩緩的濁水一樣小
@@ -1517,6 +1520,16 @@ function complete(p: LevelPlan, def: LevelDef): boolean {
  * 一定有很深的豎井（往上、往下各一口 34 公尺以上）：沒有的話用同一串亂數再產一次，指定一格夠高的直格子做成豎井
  */
 export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
+  const p = pick(seed, def)
+  // 地形定案了才整理（都不用亂數）：石頭、熱泉、冷泉接到真的挖出來的岩石上，再清掉濁水的邊、起點附近、冰洞裡不該有的
+  settle(p)
+  trimMurk(p)
+  safeStart(p)
+  iceAlone(p)
+  return p
+}
+
+function pick(seed: number, def: LevelDef): LevelPlan {
   let first: LevelPlan | null = null
   for (let salt = 0; salt < 40; salt++) {
     let p = build(seed, def, salt, false, false)
@@ -1900,9 +1913,6 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
     } else if (b.chance(0.08)) b.keyhole(s, s.ax + (s.bx - s.ax) * b.range(0.3, 0.7))
   }
   combos(b)
-  trimMurk(plan)
-  safeStart(plan)
-  iceAlone(plan)
   return plan
 }
 
@@ -2063,7 +2073,8 @@ const ICE_CALM = 0.3
 function iceAlone(plan: LevelPlan): void {
   const ice = iceBoxes(plan)
   const near = (x: number, y: number, r: number): boolean => ice.some((c) => x > c.x0 - r && x < c.x1 + r && y > c.y0 - r && y < c.y1 + r)
-  plan.vents = plan.vents.filter((v) => v.dir < 0 || !near(v.x, v.floor, 0))
+  // 根、噴口只要有一個在冰洞裡就不行：貼到真的地板以後（settle.ts），根可能在冰洞的範圍外面、噴口還在裡面
+  plan.vents = plan.vents.filter((v) => v.dir < 0 || !(near(v.x, v.floor, 0) || near(v.x, v.y, 0)))
   plan.veils = plan.veils.filter((v) => !near(v.x, v.y, 0))
   plan.zones = plan.zones.filter((z) => {
     const harsh = z.smoke > 0 || z.fog >= 0.3 || z.surge > 0 || Math.hypot(z.fx, z.fy) > 1

@@ -75,7 +75,8 @@ describe('世界', () => {
       expect(w.sub.x).toBeGreaterThan(1000)
       expect(w.terrain.sdf(w.sub.x, w.sub.y)).toBeGreaterThan(1)
     }
-  })
+    // 五個種子各開 120 秒，沿路要算一公里多的地形：單獨跑 10 秒，整套測試一起跑、電腦忙的時候會超過 20 秒
+  }, 60_000)
 
   /**
    * 手感（world.ts 的 THRUST、LIFT）：全速大約 21 m/s（TOP_SPEED），升降最快大約 11 m/s（TOP_LIFT）。

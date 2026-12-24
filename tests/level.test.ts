@@ -535,13 +535,13 @@ describe('關卡：開得過去', () => {
       expect(bot.waited).toBeGreaterThan(10)
       expect(ice).toBeGreaterThan(0.3)
       expect(bot.shakes).toBeGreaterThanOrEqual(1)
-      // 路上會出故障（每一次都修好了才開得到終點）
-      expect(w.faults.total).toBeGreaterThan(0)
+      // 路上出的故障，每一次都修好了才開得到終點（次數四關一起看：種子 1 比較簡單，有時候一次都沒有）
       for (let k = 0; k < seenFaults.length; k++) seenFaults[k] += w.faults.seen[k]
     }, 90_000)
   }
 
-  it('這幾關開下來各種故障都遇過（冰封、舵卡死、當機、破洞…，至少四種）；路上沒有會纏住螺旋槳的東西', () => {
+  it('這幾關開下來各種故障都遇過（冰封、舵卡死、當機、破洞…，至少四種，平均一關兩次以上）；路上沒有會纏住螺旋槳的東西', () => {
+    expect(seenFaults.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(8)
     expect(seenFaults.filter((n) => n > 0).length).toBeGreaterThanOrEqual(4)
     expect(seenFaults[FAULT.TANGLE]).toBe(0)
   })
@@ -579,13 +579,14 @@ describe('關卡：危險的組合', () => {
       const over = (o: { x0: number; x1: number; y0: number; y1: number }): boolean =>
         iceAreas(p).some((c) => o.x0 < c.x1 && o.x1 > c.x0 && o.y0 < c.y1 && o.y1 > c.y0)
       const m = `種子 ${seed}`
-      for (const v of p.vents) if (inIce(p, v.x, v.floor)) expect(v.dir, `${m} 熱泉 ${v.x.toFixed(0)}`).toBe(-1)
+      for (const v of p.vents) if (inIce(p, v.x, v.floor) || inIce(p, v.x, v.y)) expect(v.dir, `${m} 熱泉 ${v.x.toFixed(0)}`).toBe(-1)
       for (const v of p.volcanoes) expect(inIce(p, v.x, v.y), `${m} 火山 ${v.x.toFixed(0)}`).toBe(false)
       for (const v of p.veils) expect(inIce(p, v.x, v.y), `${m} 泥沙 ${v.x.toFixed(0)}`).toBe(false)
       for (const o of [...p.ores, ...p.charges]) expect(over(o), `${m} 礦石 ${o.x0.toFixed(0)}`).toBe(false)
       for (const c of p.cliffs) expect(over({ x0: c.x0, x1: c.x1, y0: c.yb, y1: c.yt }), `${m} 斷崖 ${c.x0.toFixed(0)}`).toBe(false)
       for (const z of p.zones) if (over(z)) expect(z.smoke > 0 || z.fog >= 0.3 || z.surge > 0 || Math.hypot(z.fx, z.fy) > 1, `${m} 水域 ${z.x0.toFixed(0)}`).toBe(false)
-      if (p.vents.some((v) => inIce(p, v.x, v.floor))) brine++
+      // 照噴口算：冰柱的根插在真的冰層裡（settle.ts），常常比冰洞的範圍高一點
+      if (p.vents.some((v) => inIce(p, v.x, v.y))) brine++
     }
     // 冷泉還在：大部分的關都有
     expect(brine).toBeGreaterThan(25)
