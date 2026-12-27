@@ -26,6 +26,7 @@ import { blink } from '../sub'
 import { wallFrame, type WallMap } from './icewall'
 import type { Loot } from './loot'
 import { heatOpen } from './melt'
+import { smokeHeat } from './smoke'
 import { BODY_MID, CHATTER, type Cliff, FLOE_PAR, GEYSER, GOAL_R, iceAreas, type LevelPlan, type Lume, PULSE, STYLE, SUPER, type Vent, type Volcano, type Zone } from './plan'
 
 const mod = (a: number, b: number): number => ((a % b) + b) % b
@@ -161,7 +162,7 @@ export const QUIET_C = 3.5
 export const QUIET_S = 1.8
 export const quietOf = (c: { s: number }): number => QUIET_C + QUIET_S * Math.max(0, c.s - 1)
 /**
- * 船殼每秒熱多少（burn，乘在「被噴到多少」上）：噴發柱、火山彈打到、衝擊波經過、火山口附近、熔岩流上面、熱的火山灰。
+ * 船殼每秒熱多少（burn，乘在「被噴到多少」上）：噴發柱、火山彈打到、衝擊波經過、火山口附近、熔岩流上面、熱的火山灰、一直冒的煙。
  * 散熱是 world.ts 的 COOL × 溫度：噴發柱的正中間一秒多就過熱，邊上熱不到停機
  */
 export const BURN_PLUME = 1.3
@@ -170,6 +171,13 @@ export const BURN_SHOCK = 2.5
 export const BURN_CRATER = 0.5
 export const BURN_FLOW = 0.22
 export const BURN_ASH = 0.2
+/**
+ * 沒在噴的時候一直冒的煙：火山口剛冒出來的有多燙（乘 smoke.ts 的 smokeHeat，離火山口越遠越涼），最多熱多少。
+ * 上限 SMOKE_MAX 讓船溫最多到六成：沒噴的時候是留給玩家通過的空檔，光是煙不能讓船停機；
+ * 也要比重新啟動的溫度（world.ts 的 RESTART）低，不然停機以後泡在煙裡永遠開不起來
+ */
+export const BURN_SMOKE = 0.56
+export const SMOKE_MAX = 0.21
 /**
  * 熱泉（一串加起來）、噴發柱最多推多大力（公尺／秒²）：再大的話潛水艇被壓在天花板上，碰撞每一步推出來的追不上，
  * 會陷進岩石裡（每秒 30 格的時候大約陷 2 × 加速度 / 900 公尺）
@@ -766,6 +774,11 @@ export function hazardAt(
   o.burn += Math.min(VENT_BURN, vb)
   o.ay += Math.max(-PUSH_MAX, Math.min(PUSH_MAX, vay))
   o.ax += Math.max(-0.4 * PUSH_MAX, Math.min(0.4 * PUSH_MAX, vax))
+  // 火山口、火山灰加起來多熱；一直冒的煙多熱（好幾座取最熱的）
+  let near = 0
+  let smk = 0
+  // 這裡的濃煙水域多濃（碰得到煙才算）
+  let thick = -1
   for (let ic = 0; ic < plan.volcanoes.length; ic++) {
     const c = plan.volcanoes[ic]
     // 洞頂上面（隔著岩石的上一層）碰不到
@@ -814,7 +827,20 @@ export function hazardAt(
       const dy = y + BODY_MID - c.y
       const R = 4 * s.s6
       const d = Math.sqrt(dx * dx + dy * dy)
-      if (d < 8 * R) o.burn += BURN_CRATER * s.glow * Math.exp(-d / R) * heatOpen(c, x, y)
+      if (d < 8 * R) near += BURN_CRATER * s.glow * Math.exp(-d / R) * heatOpen(c, x, y)
+    }
+    // 一直冒的煙：主要看船殼最燙的那一段（會不會停機看最燙的地方），再加整艘的平均（只有船頭伸進去的話熱得少一點）
+    if (s.fume > 0.02 && y < c.y + 1.5 * fumeH(s) + 5) {
+      if (thick < 0) thick = smokeZone(plan, x, y)
+      const cur = plumeCur(plan, s)
+      let q = 0
+      let top = 0
+      for (let ip = 0; ip < NPT; ip++) {
+        const a = smokeHeat(s, thick, cur, x + PU[ip], y + PW[ip])
+        q += a / NPT
+        top = Math.max(top, a)
+      }
+      if (q > 0) smk = Math.max(smk, BURN_SMOKE * (0.6 * top + 0.4 * q) * heatOpen(c, x, y))
     }
     // 在熔岩流上面（離熔岩幾公尺以內）
     if (s.flowA > 0) {
@@ -834,7 +860,7 @@ export function hazardAt(
       // 只看直線多遠的話會穿過岩石，把隔壁洞裡的船燙到停機
       const g = s.ashD * Math.exp(-(dx * dx + dy * dy * 1.8) / (s.ashR * s.ashR)) * heatOpen(c, x, y)
       o.drag += 0.9 * g
-      o.burn += BURN_ASH * g
+      near += BURN_ASH * g
     }
     // 脫氣：火山口上面一柱氣泡，水變輕，潛水艇往下掉
     if (s.degas > 0) {
@@ -913,6 +939,8 @@ export function hazardAt(
       }
     }
   }
+  // 煙、火山口、火山灰是同一團熱水：取最熱的，不疊上去（煙不會讓本來就燙的地方更燙）
+  o.burn += Math.max(near, Math.min(SMOKE_MAX, smk))
   if (volcOnly) return o
   const yc = y + BODY_MID
   for (let iz = 0; iz < plan.zones.length; iz++) {
@@ -1206,6 +1234,16 @@ function plumeCur(plan: LevelPlan, c: VolcNow): number {
     const z = plan.zones[i]
     if (z.fx === 0 || c.x < z.x0 - 15 || c.x > z.x1 + 15) continue
     for (let k = 1; k < 4; k++) s += (z.fx * zoneW(z, c.x, c.y + 0.25 * k * H)) / 3
+  }
+  return s
+}
+
+/** (x, y) 的濃煙水域多濃：跟畫煙的時候（envRow）一樣，越低越濃 */
+function smokeZone(plan: LevelPlan, x: number, y: number): number {
+  let s = 0
+  for (let i = 0; i < plan.zones.length; i++) {
+    const z = plan.zones[i]
+    if (z.smoke > 0) s += zoneW(z, x, y) * z.smoke * (0.5 + 0.5 * sst(z.y0 + 50, z.y0 + 5, y))
   }
   return s
 }

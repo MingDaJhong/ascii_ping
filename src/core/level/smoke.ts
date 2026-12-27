@@ -28,7 +28,7 @@
  */
 import { type Field, OBJ, SX, SY } from '../field'
 import { MAT } from '../grid'
-import { type EnvFrame, fumeH, PLUME_W, plumeSway, sst } from './env'
+import { type EnvFrame, fumeH, PLUME_W, plumeSway, sst, type VolcNow } from './env'
 import { relief, RELIEF_M, RELIEF_N } from './relief'
 
 export const SMOKE = {
@@ -250,6 +250,39 @@ export function spreadAt(E: EnvFrame, x: number, y: number, smoke: number, chim:
   }
   if (chim > 0) e = Math.max(e, 0.6 * n1 + 0.2 + 0.2 * Math.sin(k * y - E.flow[7] + 3 * n1) - 1 + chim)
   return Math.min(3 * e, 0.95)
+}
+
+/** 煙離火山口 HOT_R 公尺（乘 s^0.6）的地方，剩下剛冒出來的三成熱：火山越大，一次冒的熱水越多，熱得越遠 */
+const HOT_R = 8
+
+/**
+ * 一直冒的煙在 (x, y) 多熱（0～1；1 = 火山口剛冒出來的）。只有畫面上看得到煙的地方會熱：煙柱、散開的煙的形狀跟畫的一樣
+ * （smoke、cur：那裡的濃煙水域多濃、把煙吹歪的海流）。
+ * 往上衝的熱水一路捲進冷的海水：真的熱水柱溫度照高度的 −5/3 次方往下掉，貼著火山口很燙，上面幾十公尺就差不多涼了
+ */
+export function smokeHeat(c: VolcNow, smoke: number, cur: number, x: number, y: number): number {
+  const cap = fumeH(c)
+  const h = y - c.y
+  if (c.fume <= 0.02 || h < -2 || h > 1.5 * cap) return 0
+  const up = Math.max(h, 0)
+  // 吹歪多少、上下游各多寬：跟 smokeFrame 一樣
+  const raw = cur / (SMOKE.RISE * Math.sqrt(c.s6))
+  const lean = Math.max(-LEAN_MAX, Math.min(LEAN_MAX, raw))
+  const dx = x - c.x - lean * Math.min(up, LEAN_TOP * cap)
+  const al = Math.abs(raw)
+  let k = 0
+  if (h < cap) {
+    const w = fumeHalfW(c, up, up / cap)
+    k = sst(1.3 * w, 0.6 * w, Math.abs(dx))
+  }
+  if (smoke > 0) {
+    const w = flareW(Math.min(up, cap), cap, c.s6) * (dx * raw < 0 ? Math.max(0.25, 1 - 1.2 * al) : 1 + 0.3 * Math.min(1, al))
+    const l = dx / w
+    if (l > -1 && l < 1) k = Math.max(k, (1 - l * l) * Math.min(1, smoke / 0.1) * sst(1.5 * cap, 1.1 * cap, h))
+  }
+  if (k <= 0) return 0
+  const r = Math.sqrt(dx * dx + up * up)
+  return k * sst(-2, 3, h) * (0.6 + 0.4 * Math.min(1, 1.5 * c.fume)) * Math.pow(1 + r / (HOT_R * c.s6), -5 / 3)
 }
 
 /** spreadRow 一座火山幾個數字 */

@@ -2,10 +2,11 @@
 import { describe, expect, it } from 'vitest'
 import { hullSpin, U_G } from '../../src/core/hydro'
 import {
-  bombAt, BOMBS, BURST, envCell, EnvFrame, frameEnv, hazardAt, newHaz, newVentNow, newVolcNow, surgeNow, ventNow, volcNow, type EnvCell, type SurgeNow,
+  bombAt, BOMBS, BURST, envCell, EnvFrame, frameEnv, hazardAt, newHaz, newVentNow, newVolcNow, SMOKE_MAX, surgeNow, ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../../src/core/level/env'
+import { smokeHeat } from '../../src/core/level/smoke'
 import { BODY_MID, planLevel, type LevelPlan, type Volcano, type Zone } from '../../src/core/level/plan'
-import { AFTER_T, GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../../src/core/world'
+import { AFTER_T, COOL, GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../../src/core/world'
 import { run, sea } from './util'
 
 /** 這座火山第一次「一下爆開」（衝擊波最強）的噴發是第幾秒開始 */
@@ -156,6 +157,65 @@ describe('關卡：危險怎麼影響開船', () => {
       hold()
     })
     expect(w.heat).toBeLessThan(h1)
+  })
+
+  it('沒在噴的時候一直冒的煙：越靠近火山口越熱、火山越大熱得越遠、煙外面不熱、隔著岩石的不熱', () => {
+    const o = newVolcNow()
+    const H = newHaz()
+    // 一輪很長：一開始都沒在噴。世界只做一次（做一個要一秒左右），換大小直接改火山
+    const { w, c } = volcWorld({ period: 1e4 })
+    /** 大小 s 的火山，火山口旁邊 dx、上面 h 公尺每秒熱多少 */
+    const burn = (s: number, dx: number, h: number, reach?: Volcano['reach']): number => {
+      c.s = s
+      c.reach = reach
+      expect(volcNow(c, 1, o).erupt).toBe(0)
+      return hazardAt(w.level!.plan, dx, h, 0, 0, 1, H).burn
+    }
+    let last = Infinity
+    for (const h of [5, 10, 15, 25]) {
+      const b = burn(1.5, 0, h)
+      expect(b, `${h} 公尺`).toBeLessThan(last)
+      expect(b, `${h} 公尺`).toBeGreaterThan(0)
+      last = b
+      expect(burn(5, 0, h), `大的火山 ${h} 公尺`).toBeGreaterThan(b)
+    }
+    // 差很多才看得出來：貼著火山口船溫五成上下，上面 25 公尺兩成以下
+    expect(burn(1.5, 0, 5) / COOL).toBeGreaterThan(0.4)
+    expect(burn(1.5, 0, 25) / COOL).toBeLessThan(0.25)
+    expect(burn(1.5, 80, 15)).toBeLessThan(0.002)
+    expect(burn(1.5, 0, 10, [])).toBe(0)
+    // 海流往右吹：煙歪到右邊，熱也跟著歪
+    c.s = 1.5
+    const n = volcNow(c, 1, o)
+    expect(smokeHeat(n, 0, 1.5, 8, 20)).toBeGreaterThan(smokeHeat(n, 0, 1.5, -8, 20))
+    expect(smokeHeat(n, 0, 0, 8, 20)).toBeCloseTo(smokeHeat(n, 0, 0, -8, 20))
+  })
+
+  it('停在一直冒的煙裡：船溫慢慢升上去、最多六成，光是煙不會停機；停機以後泡在煙裡也開得起來', () => {
+    const { w, c } = volcWorld({ s: 4, fume: 0.85, period: 1e4 })
+    const hold = (): void => {
+      w.input.x = w.input.y = 1e-4
+      w.sub.x = c.x
+      w.sub.y = c.y + 5
+      w.sub.vx = w.sub.vy = 0
+    }
+    w.teleport(c.x, c.y + 5)
+    run(w, 1, hold)
+    expect(w.heat).toBeGreaterThan(0.05)
+    expect(w.heat).toBeLessThan(0.3)
+    run(w, 14, hold)
+    expect(w.heat).toBeGreaterThan(0.45)
+    expect(w.heat).toBeLessThanOrEqual(SMOKE_MAX / COOL + 0.02)
+    expect(w.shutdowns).toBe(0)
+    w.debugFault('heat', 2)
+    expect(w.off).toBe(true)
+    run(w, SHUT_T + 2, hold)
+    expect(w.off).toBe(false)
+    // 離開煙：冷下來
+    w.teleport(c.x + 200, c.y + 5)
+    w.heat = 0.6
+    run(w, 6, () => (w.input.x = w.input.y = 1e-4))
+    expect(w.heat).toBeLessThan(0.15)
   })
 
   it('地熱再怎麼噴都不會過熱停機（船殼最熱一半以下）：火山的危險等級比地熱高很多', () => {

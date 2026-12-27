@@ -89,7 +89,7 @@ const MORE_TOUCH: readonly (readonly [string, string])[] = [
 const PLACES: readonly Place[] = [
   { name: '打撈箱', pic: 'crate', key: '停在上面 2 秒', note: '在死路的盡頭，亮黃燈' },
   { name: '熱泉', pic: 'vent', key: '等噴完再過', note: '冒泡就是要噴了。會推歪船，不會弄壞' },
-  { name: '火山群', pic: 'volcano', key: '等安靜，一口氣衝過', note: '被打到會壞，待太久引擎過熱' },
+  { name: '火山群', pic: 'volcano', key: '等安靜，一口氣衝過', note: '被打到會壞。黑煙也會熱，越近越燙' },
   { name: '超級火山', pic: 'super', key: '離遠，貼著洞頂走', note: '正面被噴到，直接進水 100%' },
   { name: '冰層', pic: 'ice', key: '不要停太久', note: '會整艘凍住。冰牆擋眼睛，不擋聲納' },
   { name: '濁水', pic: [['murk-on', '開燈'], ['murk-off', '關燈']], key: ['按〔L〕關燈，靠聲納', '點〔燈〕關燈，靠聲納'], note: '燈會被泥沙反光，開著反而看不遠' },
