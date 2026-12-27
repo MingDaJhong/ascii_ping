@@ -37,6 +37,8 @@ export class Stage {
   readonly el: HTMLDivElement
   readonly screen: AsciiScreen
   private dirty = true
+  /** 重新決定過幾次大小（canvas 的大小一設定就會清空，就算格數一樣也要重畫） */
+  fits = 0
   /** 畫面（canvas）在畫面區裡的位置、大小（CSS 像素）：畫面上看得到的世界剛好鋪滿這一塊（疊在畫面上的 DOM 照這個對位置） */
   readonly box = { x: 0, y: 0, w: 0, h: 0 }
   private ro: ResizeObserver
@@ -74,6 +76,7 @@ export class Stage {
     const rect = this.el.getBoundingClientRect()
     if (rect.width < 10 || rect.height < 10) return false
     const changed = this.screen.fit(rect.width, rect.height, this.fitOptions())
+    this.fits++
     // 置中，並對齊實體像素（不然字會糊）
     const cssW = this.screen.canvas.width / dpr
     const cssH = this.screen.canvas.height / dpr

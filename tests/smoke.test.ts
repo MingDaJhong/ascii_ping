@@ -1,7 +1,7 @@
 /**
  * 火山的樣子：黑煙（core/level/smoke.ts）、煙團的圖樣（relief.ts）、燒紅的火山彈（rock.ts）。
  * 只管看起來對不對：煙從火山口往外、往上流，邊緣銳利（跟濁水軟軟的霧分得開），不會把船蓋掉；
- * 火山彈是一塊會冷下來的石頭，打得到船的範圍都看得到石頭。危險的部分（推力、溫度）在 level.test.ts
+ * 火山彈是一塊會冷下來的石頭，打得到船的範圍都看得到石頭。危險的部分（推力、溫度）在 tests/level/hazard.test.ts
  */
 import { describe, expect, it } from 'vitest'
 import { makeField, OBJ, SX, SY, type Field } from '../src/core/field'

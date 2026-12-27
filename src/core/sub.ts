@@ -263,8 +263,8 @@ export const BV0 = -4.6
 export const BV1 = 12.4
 const BW = STERNP_S // GPU 版直接用 STERNP_S
 
-/** 潛水艇在世界座標裡的範圍（畫的時候只看這個框裡的取樣點） */
-export function subBounds(p: SubPose): [number, number, number, number] {
+/** 潛水艇在世界座標裡的範圍（畫的時候只看這個框裡的取樣點）：x0、y0、x1、y1 寫到 out（每一格都要算，不要每次配一個陣列） */
+export function subBounds(p: SubPose, out: Float64Array): void {
   // 畫面座標的框：船身沿著 k 投影，再加上最寬的地方沿著 kz 投影
   const a = BU0 * p.k
   const b = BU1 * p.k
@@ -281,7 +281,10 @@ export function subBounds(p: SubPose): [number, number, number, number] {
   const cy = p.y + cu * s + cv * c
   const ex = hu * Math.abs(c) + hv * Math.abs(s)
   const ey = hu * Math.abs(s) + hv * Math.abs(c)
-  return [cx - ex, cy - ey, cx + ex, cy + ey]
+  out[0] = cx - ex
+  out[1] = cy - ey
+  out[2] = cx + ex
+  out[3] = cy + ey
 }
 
 /** 建表的時候（SubSprite）：會閃的東西一律標上它的材質，查表時看到這些材質就改成每格現算 */
@@ -432,7 +435,7 @@ export const CRACK_R = 2.8
 export const PATCH_K = 1.4
 /**
  * 船殼被撞得多爛（wear = World.dent）：越撞越破。只往裡面壞（變暗、刮花、凹下去），不往外長：
- * 畫面上的船身跟碰撞框差不多大（tests/level.test.ts 查），往外長的話看起來會陷進岩壁。
+ * 畫面上的船身跟碰撞框差不多大（tests/level/ 查），往外長的話看起來會陷進岩壁。
  *   WEAR_SCR 以上   刮痕：沿著船身的細線（刮過岩壁、漆刮掉露出亮的鋼板），越破範圍越大
  *   WEAR_DENT 以上  凹痕：一塊一塊暗的（凹下去照不到光），上緣一條亮邊（彎起來的鋼板邊），越破越多越大
  *   WEAR_TEAR 以上  凹痕裡破了幾個黑的小洞（撕開了，還沒漏：漏的是破洞那三處）
@@ -624,7 +627,7 @@ export interface SubTable {
 /**
  * 碰撞用的圓（局部座標 u、v 和半徑）：照側面看的樣子擺（船身、指揮塔和上面的水平舵、桅杆、潛望鏡、船尾的舵、螺旋槳、
  * 船頭下面的探照燈）。每個圓都在輪廓裡面（最多凸出去 0.45 公尺），輪廓沒被圓蓋到的地方最多 0.45 公尺（舵的尖角），
- * 所以畫面上的潛水艇不會陷進岩壁，也不會被看不到的東西卡住。tests/level.test.ts 會檢查這兩個數字。
+ * 所以畫面上的潛水艇不會陷進岩壁，也不會被看不到的東西卡住。tests/level/ 會檢查這兩個數字。
  * 這些圓是程式量輪廓、挑圓蓋滿算出來的（每個圓 = 輪廓裡的一點 + 到輪廓邊的距離），再手動補細的桅杆、水平舵。
  * 轉身的時候圓心照 k 縮（側面看船身變短）：船身的圓本身就有船的半徑那麼寬，正對鏡頭的時候剛好蓋住圓圓的船頭
  */

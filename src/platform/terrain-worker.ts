@@ -32,9 +32,9 @@ self.onmessage = (e: MessageEvent<Msg>): void => {
   // 形狀的快取（峽谷的地形特徵）只留這一塊附近的：潛水艇一直往前開，快取不會一直變大
   const x = m.k * CHUNK_M
   terrain.shape.prune(x - 600, x + 600)
-  const { sdf, mat, nx, ny, echoT, echoA } = ch
+  const { sdf, mat, nx, ny } = ch
   // 要轉移的陣列用舊的寫法（第二個參數直接給陣列）：每個瀏覽器都支援（{ transfer } 的寫法舊的 Safari 不認得，
   // 會整個丟錯誤，背景執行緒就廢了，地形全部回到主執行緒算）
   const post = self.postMessage as unknown as (msg: unknown, transfer: Transferable[]) => void
-  post.call(self, { gen, k: m.k, ms, sdf, mat, nx, ny, echoT, echoA }, [sdf.buffer, mat.buffer, nx.buffer, ny.buffer, echoT.buffer, echoA.buffer])
+  post.call(self, { gen, k: m.k, ms, sdf, mat, nx, ny }, [sdf.buffer, mat.buffer, nx.buffer, ny.buffer])
 }

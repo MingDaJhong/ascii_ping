@@ -26,7 +26,7 @@ import { Level } from './level/level'
 import { PLATE_LEFT } from './level/loot'
 import type { LevelPlan } from './level/plan'
 import { Blips, Bubbles, fishNear, type Fish } from './ocean'
-import { cast, ECHO_KEEP, ECHO_PINGS, LIFE, Ping, RANGE, ringAmp, SPEED, updateEcho } from './sonar'
+import { cast, ECHO_KEEP, ECHO_PINGS, LIFE, Ping, RANGE, replayEcho, ringAmp, SPEED, updateEcho } from './sonar'
 import { DECK_H, DOME_U, HITBOX, hullHalf, SAIL_TOP, SAIL_U0, SAIL_U1, toWorld, type SubPose } from './sub'
 import { Terrain, TMAT } from './terrain'
 
@@ -166,6 +166,10 @@ export const STALL_K = 0.3
  * （還在噴發柱裡的話一直停著，噴完才冷得下來）。熱泉最多熱到 0.4（env.ts 的 VENT_BURN），只有火山會讓船過熱停機
  */
 export const COOL = 0.35
+/** 冷的水裡散熱快幾倍（1 + COLD_COOL × 冷度）：冰洞裡引擎餘熱再怎麼全速也不會又過熱停機 */
+export const COLD_COOL = 2.5
+/** 船殼熱到這裡以上就不會結冰，已經冰封的話冰殼也會融開：不會一邊冰封、一邊過熱 */
+export const ICE_HOT = 0.5
 export const SHUT_T = 6
 export const RESTART = 0.7
 /**
@@ -338,6 +342,8 @@ export class World {
    * 要知道它們在哪裡發的、往每個方向碰到岩石多遠。舊的在前面
    */
   readonly pastPings: Ping[] = []
+  /** 回波要不要記在地形上（setEcho） */
+  private echoOn = true
   pingCount = 0
   lastPing = -Infinity
   /** 聲納快充好的時候按了 ping（PING_BUF）：充好了馬上發 */
@@ -381,6 +387,8 @@ export class World {
   /** 重新啟動以後還有幾秒緊急冷卻、引擎餘熱還有幾秒（AFTER_T） */
   grace = 0
   afterHeat = 0
+  /** 這次停機是引擎餘熱自己燒的（不是火山）：重新啟動以後不再有餘熱，不然全速開會一直停機、重新啟動，永遠出不去 */
+  private selfHot = false
   /** 故障（fault.ts；只有關卡會發生）、船殼的冰（0～1）、被猛烈撞擊的晃動（加在畫面晃動上，慢慢停） */
   readonly faults: Faults
   hullIce = 0
@@ -524,6 +532,19 @@ export class World {
     const x = this.sub.x
     this.terrain.prefetch(x - RANGE - 40, x + RANGE + 60, budget)
     return this.terrain.readyFrac(x - RANGE - 40, x + RANGE + 60)
+  }
+
+  /**
+   * 回波要不要記在地形上（Chunk.echoT、echoA）：只有 CPU 版的畫面會讀，GPU 版直接從最近幾個 ping 算，不用記
+   * （省一塊 1.3 MB）。打開的時候從最近幾個 ping 重算，所以換畫質的那一格回波不會不見
+   */
+  setEcho(on: boolean): void {
+    if (on === this.echoOn) return
+    this.echoOn = on
+    this.terrain.dropEcho()
+    if (!on) return
+    replayEcho(this.terrain, this.pastPings)
+    replayEcho(this.terrain, this.pings)
   }
 
   static readonly MANUAL_HOLD = 8
@@ -756,6 +777,7 @@ export class World {
     this.offT = 0
     this.grace = 0
     this.afterHeat = 0
+    this.selfHot = false
     this.faults.clear()
     this.tiltJ = this.tiltW = this.tiltA = this.tiltRaw = 0
     this.blowing = false
@@ -1117,7 +1139,8 @@ export class World {
         }
         this.level?.salvage.pinged(p, r0, r1, this.blips)
       }
-      updateEcho(terrain, p, t)
+      if (this.echoOn) updateEcho(terrain, p, t)
+      else if (r1 > r0) p.lastR = r1
     }
     this.blips.prune(t)
     const past = this.pastPings
@@ -1216,13 +1239,14 @@ export class World {
     const th = this.afterHeat > 0 && !this.powerless ? this.sub.throttle : 0
     const burn = H.burn + AFTER_BURN * th * th
     // 噴穿了：整艘灌滿海水，不會再過熱停機（不然修好還要多等一次停機）
-    this.heat = Math.max(0, Math.min(this.grace > 0 || this.wrecked ? GRACE_MAX : 1, this.heat + (burn - COOL * this.heat) * dt))
+    this.heat = Math.max(0, Math.min(this.grace > 0 || this.wrecked ? GRACE_MAX : 1, this.heat + (burn - COOL * (1 + COLD_COOL * Math.min(1, H.cold)) * this.heat) * dt))
     this.grace = Math.max(0, this.grace - dt)
     this.afterHeat = Math.max(0, this.afterHeat - dt)
     if (!this.off && this.heat >= 1) {
       this.off = true
       this.offT = SHUT_T
       this.shutdowns++
+      this.selfHot = this.afterHeat > 0 && H.burn < burn - H.burn
       this.afterHeat = 0
     }
     if (this.off) {
@@ -1230,7 +1254,8 @@ export class World {
       if (this.offT <= 0 && this.heat < RESTART) {
         this.off = false
         this.grace = GRACE
-        this.afterHeat = AFTER_T
+        this.afterHeat = this.selfHot ? 0 : AFTER_T
+        this.selfHot = false
       }
     }
     this.faultsStep(dt, H)
@@ -1247,9 +1272,10 @@ export class World {
     const plan = this.level!.plan
     F.step(dt, t, s.throttle)
     // 船殼結冰：很冷的地方才結；結滿就冰封。冰封的時候每抓準一次冰裂開一些
+    if (this.heat > ICE_HOT) F.thaw(t)
     if (!F.has(FAULT.FREEZE)) {
       this.hullGrace = Math.max(0, this.hullGrace - dt)
-      const grow = this.hullGrace > 0 ? 0 : HULL_RATE * Math.max(0, H.cold - HULL_COLD)
+      const grow = this.hullGrace > 0 || this.heat > ICE_HOT ? 0 : HULL_RATE * Math.max(0, H.cold - HULL_COLD)
       const melt = (H.cold < HULL_COLD ? HULL_THAW : 0) + H.heat * MELT
       this.hullIce = Math.max(0, Math.min(1, this.hullIce + (grow - melt) * dt))
       if (this.hullIce >= 1) {

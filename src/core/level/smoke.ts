@@ -227,16 +227,15 @@ export function spreadAt(E: EnvFrame, x: number, y: number, smoke: number, chim:
   let B = 0
   let rw = 0
   if (smoke > 0) {
-    const S = E.smkS
-    for (let k = 0; k < E.nVolc; k++) {
-      if (x < S[4 * k] || x > S[4 * k + 1] || y < S[4 * k + 2] || y > S[4 * k + 3]) continue
-      const c = E.volcs[k]
-      const cap = E.smkP[4 * k]
-      const h = y - c.y
-      const dx = x - c.x - leanAt(E, k, h, cap)
-      const l = dx / (flareW(Math.min(Math.max(h, 0), cap), cap, c.s6) * E.smkL[4 * k + (dx < 0 ? 2 : 3)])
+    if (y !== E.sprY) spreadRow(E, y)
+    const R = E.sprR
+    for (let r = 0; r < SPR_ROW * E.nSpr; r += SPR_ROW) {
+      if (x < R[r] || x > R[r + 1]) continue
+      const dx = x - R[r + 2] - R[r + 3]
+      const l = dx / (dx < 0 ? R[r + 4] : R[r + 5])
       if (l > 1 || l < -1) continue
-      const a = (1 - l * l) * sst(1.5 * cap, 1.1 * cap, h) * sst(-2, 3, h) * (0.7 + 0.5 * Math.min(1, 1.5 * Math.max(c.fume, c.erupt)))
+      const a = (1 - l * l) * R[r + 6] * R[r + 7] * R[r + 8]
+      const h = R[r + 9]
       B += a
       rw += a * Math.sqrt(dx * dx + h * h)
     }
@@ -253,6 +252,38 @@ export function spreadAt(E: EnvFrame, x: number, y: number, smoke: number, chim:
   return Math.min(3 * e, 0.95)
 }
 
+/** spreadRow 一座火山幾個數字 */
+const SPR_ROW = 10
+
+/**
+ * spreadAt 的一列（高度 y）：散開的煙畫得到這一列的火山，只跟高度有關的先算好。每座 SPR_ROW 個：
+ * 0／1 框的左右、2 火山的 x、3 被海流吹歪多少、4／5 左半邊、右半邊多寬、6～8 快到頂、火山口下面淡掉多少、冒得多濃、9 離火山口多高
+ */
+function spreadRow(E: EnvFrame, y: number): void {
+  E.sprY = y
+  E.nSpr = 0
+  const S = E.smkS
+  const R = E.sprR
+  for (let k = 0; k < E.nVolc; k++) {
+    if (y < S[4 * k + 2] || y > S[4 * k + 3]) continue
+    const c = E.volcs[k]
+    const cap = E.smkP[4 * k]
+    const h = y - c.y
+    const w = flareW(Math.min(Math.max(h, 0), cap), cap, c.s6)
+    const r = SPR_ROW * E.nSpr++
+    R[r] = S[4 * k]
+    R[r + 1] = S[4 * k + 1]
+    R[r + 2] = c.x
+    R[r + 3] = leanAt(E, k, h, cap)
+    R[r + 4] = w * E.smkL[4 * k + 2]
+    R[r + 5] = w * E.smkL[4 * k + 3]
+    R[r + 6] = sst(1.5 * cap, 1.1 * cap, h)
+    R[r + 7] = sst(-2, 3, h)
+    R[r + 8] = 0.7 + 0.5 * Math.min(1, 1.5 * Math.max(c.fume, c.erupt))
+    R[r + 9] = h
+  }
+}
+
 /** 同一列（y 一樣）的格子都一樣的數字，每座火山 ROW 個（smokeRow 填） */
 const ROW = 16
 
@@ -263,6 +294,8 @@ const ROW = 16
  */
 function smokeRow(E: EnvFrame, y: number): void {
   E.smkY = y
+  E.smkX0 = Infinity
+  E.smkX1 = -Infinity
   const t = E.t
   for (let k = 0; k < E.nVolc; k++) {
     const c = E.volcs[k]
@@ -272,6 +305,10 @@ function smokeRow(E: EnvFrame, y: number): void {
     const h = y - c.y
     const hp = Math.max(0, h)
     Q[o + 15] = y < E.smkB[4 * k + 2] || y > E.smkB[4 * k + 3] ? 0 : 1
+    if (Q[o + 15] === 1) {
+      E.smkX0 = Math.min(E.smkX0, E.smkB[4 * k])
+      E.smkX1 = Math.max(E.smkX1, E.smkB[4 * k + 1])
+    }
     // 在別層的火山（隔著岩石）不算；比煙升得到的地方高很多的話，影響變小
     Q[o] = h < -14 || h > c.room + 25 ? 0
       : c.s6 * c.s6 * sst(-14, -4, h) * sst(c.room + 25, c.room + 5, h) * (0.04 + 0.96 * sst(2 * cap, 1.2 * cap, h))
@@ -353,9 +390,17 @@ const genY = (n: number, i: number): number => (n * 317 + i * 139) & RELIEF_M
  * dry：整格都是岩石，只要知道蓋滿多少（smokeDim 用），往哪裡流不用算。回傳這一格有沒有煙
  */
 export function smokeCell(E: EnvFrame, x: number, y: number, spread: number, chim: number, dry: boolean, o: SmokeCell): boolean {
+  if (!smokeCover(E, x, y, spread, o)) return false
+  if (!dry) smokeFill(E, x, y, chim, o)
+  return true
+}
+
+/** smokeCell 的前半：這一格蓋滿多少（o.s、o.f），回傳有沒有煙。大部分的格子沒有，在這裡就結束 */
+export function smokeCover(E: EnvFrame, x: number, y: number, spread: number, o: SmokeCell): boolean {
   o.s = Math.max(0, spread)
   o.f = 0
   if (y !== E.smkY) smokeRow(E, y)
+  if (x < E.smkX0 || x > E.smkX1) return o.s > 0
   const B = E.smkB
   const Q = E.smkR
   // 一團一團的濃淡（火山灰用）：要用到才查
@@ -399,8 +444,11 @@ export function smokeCell(E: EnvFrame, x: number, y: number, spread: number, chi
       if (e > o.s) o.s = e
     }
   }
-  if (o.s <= 0 && o.f <= 0) return false
-  if (dry) return true
+  return o.s > 0 || o.f > 0
+}
+
+/** smokeCell 的後半（有煙、不是整格岩石的格子）：被熔岩照多紅、往哪裡流、三代煙團各走到哪裡 */
+export function smokeFill(E: EnvFrame, x: number, y: number, chim: number, o: SmokeCell): void {
   // 熔岩從底下照上來（離火山口很遠的照不到，不用算）
   let g = 0
   for (let k = 0; k < E.nVolc; k++) {
@@ -444,7 +492,6 @@ export function smokeCell(E: EnvFrame, x: number, y: number, spread: number, chi
       o.jl[4 * i + 3] = 255 * r * r * r
     }
   }
-  return true
 }
 
 /** 煙自己的明暗（灰）跟熔岩的紅光疊在一起：強的那個當主角，弱的只加四成。直接相加的話，岩漿旁邊的黑煙會亮成灰白色的蒸氣 */
@@ -502,6 +549,17 @@ export function smokeOver(E: EnvFrame, f: Field, k0: number, xl: number, yt: num
   const needJ = 255 * (1 - c.f / SMOKE.K)
   const needS = 255 * (1 - c.s / SMOKE.K)
   const edge = SMOKE.K / (255 * SMOKE.EDGE)
+  // 每個取樣點都要用的先拿出來
+  const jet = c.f > 0
+  const fume = c.s > 0
+  const { vol, hot, glow } = c
+  const j0 = J[3]
+  const j1 = J[7]
+  const j2 = J[11]
+  const l0 = L[2]
+  const l1 = L[5]
+  const l2 = L[8]
+  const full = SMOKE.A
   for (let j = 0; j < SY; j++) {
     for (let i = 0, k = k0 + j * SW; i < SX; i++, k++) {
       const thru = SMOKE_THRU[sm[k]]
@@ -512,17 +570,17 @@ export function smokeOver(E: EnvFrame, f: Field, k0: number, xl: number, yt: num
       let over = 0
       let lit = 0
       let red = 0
-      if (c.f > 0) {
+      if (jet) {
         let at = jy[j] + jx[i]
-        let top = R[at] - J[3]
+        let top = R[at] - j0
         const b = jy[SY + j] + jx[SX + i]
-        const tb = R[b] - J[7]
+        const tb = R[b] - j1
         if (tb > top) {
           top = tb
           at = b
         }
         const d = jy[2 * SY + j] + jx[2 * SX + i]
-        const td = R[d] - J[11]
+        const td = R[d] - j2
         if (td > top) {
           top = td
           at = d
@@ -531,23 +589,23 @@ export function smokeOver(E: EnvFrame, f: Field, k0: number, xl: number, yt: num
         over = top - needJ
         if (over > 0) {
           const z = 1 - top / 255
-          lit = LIT[R[at + 1]] * crevice(top) * c.vol + lamp * LAMP[R[at + 1]]
+          lit = LIT[R[at + 1]] * crevice(top) * vol + lamp * LAMP[R[at + 1]]
           // 噴發柱裡面是燙的：越深的縫越亮
-          red = c.hot * (0.12 + 1.25 * z * z) + 0.6 * c.glow * DOWN[R[at + 2]]
+          red = hot * (0.12 + 1.25 * z * z) + 0.6 * glow * DOWN[R[at + 2]]
         }
       }
       if (over <= 0) {
-        if (c.s <= 0) continue
+        if (!fume) continue
         let at = gy[j] + gx[i]
-        let top = R[at] - L[2]
+        let top = R[at] - l0
         const b = gy[SY + j] + gx[SX + i]
-        const tb = R[b] - L[5]
+        const tb = R[b] - l1
         if (tb > top) {
           top = tb
           at = b
         }
         const d = gy[2 * SY + j] + gx[2 * SX + i]
-        const td = R[d] - L[8]
+        const td = R[d] - l2
         if (td > top) {
           top = td
           at = d
@@ -557,9 +615,9 @@ export function smokeOver(E: EnvFrame, f: Field, k0: number, xl: number, yt: num
         if (over <= 0) continue
         lit = LIT[R[at + 1]] * crevice(top) + lamp * LAMP[R[at + 1]]
         // 朝下的那一面被熔岩照紅
-        red = c.glow * (0.08 + 0.92 * DOWN[R[at + 2]])
+        red = glow * (0.08 + 0.92 * DOWN[R[at + 2]])
       }
-      let a = SMOKE.A * Math.min(1, over * edge)
+      let a = full * Math.min(1, over * edge)
       if (so[k] === OBJ.SUB) a *= SMOKE.SUB
       else if (so[k] === OBJ.BOMB) a *= SMOKE.BOMB
       const v = sv[k] * (1 - a * thru)

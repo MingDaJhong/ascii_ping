@@ -5,7 +5,7 @@
  * - 每 32 公尺切一塊（Chunk），第一次用到才算：每 0.25 公尺一格，存「到岩壁的距離」（sdf，岩石裡是負的）和
  *   往外的法向量。距離用 F / |∇F| 估（只有靠近岩壁的地方準，聲納、畫面也只用到那裡）
  * - 每一塊另外記回波（echoT、echoA）：聲納的波打到岩壁的哪裡、什麼時候、多強（sonar.ts 寫、render.ts 讀），
- *   等於一張會慢慢褪色的「聲納記憶」
+ *   等於一張會慢慢褪色的「聲納記憶」。只有 CPU 版的畫面會讀，第一次要寫的時候才配（Chunk.wakeEcho）
  *
  * 座標：x 往右、y 往上，單位公尺。y 只算 Y0～Y1，外面都當成岩石。
  *
@@ -20,7 +20,7 @@ export const CHUNK_M = CHUNK * TEX // 一塊幾公尺寬（32）
 /**
  * 上下的範圍：關卡是上下四層的洞穴網路（每層之間隔一層岩石），還要放得下兩百多公尺高的大洞窟。
  * 每一欄只算形狀說的那一段（Shape.lo～hi），距離、法向量也只算整塊裡有用到的那幾列，外面直接當成很深的岩石，
- * 所以範圍大不會變慢（記憶體大一點：一塊大約 3.5 MB）
+ * 所以範圍大不會變慢（記憶體大一點：一塊大約 2 MB，CPU 版的畫面加上回波記憶 3.3 MB）
  */
 export const Y0 = -160
 export const Y1 = 160
@@ -99,9 +99,10 @@ export interface ChunkData {
   mat: Uint8Array
   nx: Float32Array
   ny: Float32Array
-  echoT: Float32Array
-  echoA: Float32Array
 }
+
+/** 還沒有回波記憶的塊共用的空陣列 */
+const NO_ECHO = new Float32Array(0)
 
 export class Chunk implements ChunkData {
   /** 到岩壁的距離（公尺，岩石裡是負的），STRIDE × ROWS */
@@ -111,9 +112,12 @@ export class Chunk implements ChunkData {
   /** 往外（岩石 → 海水）的法向量 */
   readonly nx: Float32Array
   readonly ny: Float32Array
-  /** 回波：什麼時候被打到（秒）、多強；CHUNK × ROWS */
-  readonly echoT: Float32Array
-  readonly echoA: Float32Array
+  /**
+   * 回波：什麼時候被打到（秒）、多強；CHUNK × ROWS。長度 0 = 還沒有回波：GPU 版的回波直接從最近幾個 ping 算，
+   * 用不到這兩個（一塊 1.3 MB），所以波真的打到、而且要記的時候才配
+   */
+  echoT: Float32Array = NO_ECHO
+  echoA: Float32Array = NO_ECHO
 
   readonly k: number
 
@@ -124,8 +128,12 @@ export class Chunk implements ChunkData {
     this.mat = d?.mat ?? new Uint8Array(STRIDE * ROWS)
     this.nx = d?.nx ?? new Float32Array(STRIDE * ROWS)
     this.ny = d?.ny ?? new Float32Array(STRIDE * ROWS)
-    this.echoT = d?.echoT ?? new Float32Array(CHUNK * ROWS).fill(-1e9)
-    this.echoA = d?.echoA ?? new Float32Array(CHUNK * ROWS)
+  }
+
+  /** 第一次要寫回波：配好 */
+  wakeEcho(): void {
+    this.echoT = new Float32Array(CHUNK * ROWS).fill(-1e9)
+    this.echoA = new Float32Array(CHUNK * ROWS)
   }
 }
 
@@ -194,8 +202,9 @@ export class Terrain {
   readonly coarse: boolean
 
   /**
-   * coarse（簡化的地形，手機用）：密度只在奇數欄、每隔一列算（四分之一的點），其他的點用旁邊的內插。
-   * 一塊少算四分之三：手機的背景執行緒（大多跑在省電的小核心上）才追得上，也比較不會發熱降頻。
+   * coarse（簡化的地形，手機用）：密度先在奇數欄、每隔一列算（四分之一的點），其他的點能用旁邊的內插就不算。
+   * 實際上岩石深處、離岩壁很遠的海水才能內插（見 DEEP），岩壁附近照樣每一點都算：關卡的一塊少算四成的點、快三成左右，
+   * 手機的背景執行緒（大多跑在省電的小核心上）比較追得上，也比較不會發熱降頻。
    * 岩壁少了最細的紋路（0.25 公尺的坑洞變平滑一點），形狀、路線、核心都一樣（核心照樣最後挖出來）。
    * 同一個裝置上主執行緒和背景執行緒要一樣（terrain-farm.ts 照這個傳給 Worker），算出來才會一模一樣
    */
@@ -340,6 +349,11 @@ export class Terrain {
 
   get size(): number {
     return this.chunks.size
+  }
+
+  /** 回波記憶全部丟掉（換成 GPU 版的畫面，不用記了；換回來的時候 sonar.ts 的 replayEcho 重算） */
+  dropEcho(): void {
+    for (const ch of this.chunks.values()) ch.echoT = ch.echoA = NO_ECHO
   }
 
   /** 開始算第 k 塊 */

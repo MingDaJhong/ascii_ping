@@ -26,6 +26,7 @@ import { type Field, OBJ, SX, SY } from '../field'
 import { MAT } from '../grid'
 import { hash1, hash2, vnoise1, vnoise2 } from '../noise'
 import type { EnvFrame } from './env'
+import { meltDist } from './melt'
 import { type LevelPlan, type Room, STYLE, type Zone } from './plan'
 
 export const WALL = {
@@ -311,7 +312,12 @@ function stops(plan: LevelPlan): Stop[] {
       const dy = s.by - s.ay
       const len = Math.sqrt(dx * dx + dy * dy)
       if (len < 1e-6) continue
-      for (; left < len; left += STEP) out.push({ x: s.ax + (dx * left) / len, y: s.ay + (dy * left) / len, tx: dx / len, ty: dy / len, ice: leg.biome === 'ice' })
+      for (; left < len; left += STEP) {
+        const x = s.ax + (dx * left) / len
+        const y = s.ay + (dy * left) / len
+        // 火山的熱傳得到的那一段沒有冰牆（melt.ts）
+        out.push({ x, y, tx: dx / len, ty: dy / len, ice: leg.biome === 'ice' && meltDist(plan, x, y) > 0 })
+      }
       left -= len
     }
   }
@@ -374,7 +380,7 @@ function build(plan: LevelPlan): WallMap | null {
         const sep = Math.hypot(a.p.x - b.p.x, a.p.y - b.p.y) || 1
         r = Math.min(r, (0.75 * (b.d2 - a.d2)) / sep)
       }
-      for (const o of rooms) r = Math.max(r, ROOM_PAD + Math.min(x - o.x0, o.x1 - x, y - o.y0, o.y1 - y))
+      for (const o of rooms) r = Math.max(r, Math.min(meltDist(plan, x, y), ROOM_PAD + Math.min(x - o.x0, o.x1 - x, y - o.y0, o.y1 - y)))
       reg[j * cx + i] = r
       di[j * cx + i] = Math.sqrt(a.d2)
     }
@@ -681,6 +687,57 @@ export function wallAt(E: EnvFrame, k: number, px: number, y: number): number {
   return p + (q - p) * (v - j)
 }
 
+/** wallCells 用：每一欄在格子的第幾格、離那一格多少（前層、後層用同一份，輪流填） */
+let cellI = new Int32Array(0)
+let cellU = new Float64Array(0)
+
+/**
+ * 整個畫面每一格的 wallAt（格子中心；px = (i + 0.5) × cw、y = y0 - (j + 0.5) × ch，cw、ch 是 2、4 個取樣點）：
+ * 第幾格、離多少，同一欄、同一列都一樣，先算好。算出來跟 wallAt 一模一樣
+ */
+export function wallCells(E: EnvFrame, W: number, H: number, mps: number, y0: number, F: Float32Array, B: Float32Array): void {
+  const m = E.wall!
+  const { nx, ny, d } = m
+  const G = E.wallG
+  if (cellI.length < W) {
+    cellI = new Int32Array(W)
+    cellU = new Float64Array(W)
+  }
+  for (let k = 0; k < 2; k++) {
+    const out = k ? B : F
+    for (let i = 0; i < W; i++) {
+      const u = G[3 * k] + (i + 0.5) * SX * mps * G[3 * k + 2]
+      const c = Math.floor(u)
+      cellI[i] = c < 0 || c >= nx - 1 ? -1 : c
+      cellU[i] = u - c
+    }
+    for (let j = 0, q = 0; j < H; j++) {
+      const v = G[3 * k + 1] + (y0 - (j + 0.5) * SY * mps) * G[3 * k + 2]
+      const b = Math.floor(v)
+      if (b < 0 || b >= ny - 1) {
+        out.fill(-CAP, q, q + W)
+        q += W
+        continue
+      }
+      const fv = v - b
+      const r0 = 2 * b * nx + k
+      for (let i = 0; i < W; i++, q++) {
+        const c = cellI[i]
+        if (c < 0) {
+          out[q] = -CAP
+          continue
+        }
+        const at = r0 + 2 * c
+        const n = at + 2 * nx
+        const fu = cellU[i]
+        const p = d[at] + (d[at + 2] - d[at]) * fu
+        const r = d[n] + (d[n + 2] - d[n]) * fu
+        out[q] = p + (r - p) * fv
+      }
+    }
+  }
+}
+
 /**
  * 冰擋得住後面的東西幾成（乘在 FA、BA 上），查表：聲納看到的（聲波穿得過去）、自己會發光的（危險、目標、船上的燈）擋得少
  */
@@ -711,22 +768,51 @@ function ice(f: Field, k: number, v: number, op: number, m: number, vig: number)
 const rowF = new Int32Array(SY)
 const rowB = new Int32Array(SY)
 const rowY = new Float64Array(SY)
+/** 每一欄取樣點在花紋表的第幾欄（前層、後層；已經乘 4）；整個畫面每一列都一樣，畫面動了（colKey 變了）才重算 */
+let colF = new Int32Array(0)
+let colB = new Int32Array(0)
+const colKey = new Float64Array(3)
+
+function wallCols(E: EnvFrame, SW: number): void {
+  const G = E.wallT
+  const mps = E.mps
+  if (colF.length === SW && colKey[0] === G[0] && colKey[1] === G[2] && colKey[2] === mps) return
+  if (colF.length !== SW) {
+    colF = new Int32Array(SW)
+    colB = new Int32Array(SW)
+  }
+  colKey[0] = G[0]
+  colKey[1] = G[2]
+  colKey[2] = mps
+  for (let c = 0; c < SW; c++) {
+    const sx = c % SX
+    const x = (c - sx + SX / 2) * mps + (sx + 0.5 - SX / 2) * mps
+    colF[c] = 4 * (Math.floor(G[0] + x / WALL.QF) & SHEET_M)
+    colB[c] = 4 * (Math.floor(G[2] + x / WALL.QB) & SHEET_M)
+  }
+}
 
 /**
  * 把冰牆疊到第 j 列的取樣點上（整列一起算：高度、花紋的第幾列整列都一樣）。
  * F、B：每一格中心離前層、後層的洞緣幾公尺（wallAt；斜率照左右、上下鄰居算）；lamp：每一格的探照燈（從後面照過來）；vig：這一列每一格畫面四周的暗
  */
 export function wallOver(E: EnvFrame, f: Field, j: number, F: Float32Array, B: Float32Array, lamp: Float32Array, vig: Float32Array): void {
-  const { W, H, SW, so } = f
+  const { W, H, SW, so, sv, sm } = f
   const mps = E.mps
   const tab = iceTable()
+  wallCols(E, SW)
+  // 迴圈裡每個取樣點都要用：先拿出來（每次都從 WALL 讀的話慢不少）
+  const {
+    B0, B1, BA, BE, BEDGE, F0, F1, FA0, FA1, FE, FEDGE, FROSTB, FROSTF, HALO, HALO_R, LAMP, QB, QF, RIMB, RIMF, SHADE, SHADE_R,
+    WHITE,
+  } = WALL
   const G = E.wallT
   const yc = E.wallY - (j * SY + SY / 2) * mps
   for (let sy = 0; sy < SY; sy++) {
     const oy = (SY / 2 - 0.5 - sy) * mps
     rowY[sy] = oy
-    rowF[sy] = (Math.floor(G[1] + (yc + oy) / WALL.QF) & SHEET_M) * SHEET_N
-    rowB[sy] = (Math.floor(G[3] + (yc + oy) / WALL.QB) & SHEET_M) * SHEET_N
+    rowF[sy] = 4 * (Math.floor(G[1] + (yc + oy) / QF) & SHEET_M) * SHEET_N
+    rowB[sy] = 4 * (Math.floor(G[3] + (yc + oy) / QB) & SHEET_M) * SHEET_N
   }
   // 水光：冰面、霜慢慢晃的明暗
   const wave = 1.7 * Math.sin(yc * 0.12 + E.t * 0.31) + E.t * 0.45
@@ -749,22 +835,31 @@ export function wallOver(E: EnvFrame, f: Field, j: number, F: Float32Array, B: F
     const lum = 1 + 0.14 * Math.sin((E.wallX[0] + xc) * 0.19 + wave)
     // 前層後面是後層的洞（通道）的話暗一點：隔著冰隱約看得出通道
     const front = lum * (0.78 + 0.22 * clamp01(0.5 + 0.25 * db))
-    const glow = lamp[q] * WALL.LAMP
+    const glow = lamp[q] * LAMP
     const vg = vig[i]
     const k0 = j * SY * SW + i * SX
-    if (df - (Math.abs(fx) * (SX / 2) + Math.abs(fy) * (SY / 2)) * mps > WALL.FE) {
+    const slack = (Math.abs(fx) * (SX / 2) + Math.abs(fy) * (SY / 2)) * mps
+    if (df - slack > FE) {
       // 整格都在前層裡面（畫面上大部分是這種）：沒有洞緣要畫，公式跟下面一樣，只是少了 e、rim
-      const base = WALL.F0 * front + glow * 0.35
-      const gain = (WALL.F1 * front + glow * 0.65) / 255
-      const frost = (WALL.FROSTF * lum) / 255
-      for (let sx = 0; sx < SX; sx++) {
-        const u = Math.floor(G[0] + (xc + (sx + 0.5 - SX / 2) * mps) / WALL.QF) & SHEET_M
-        for (let sy = 0; sy < SY; sy++) {
-          const at = 4 * (rowF[sy] + u)
+      const base = F0 * front + glow * 0.35
+      const gain = (F1 * front + glow * 0.65) / 255
+      const frost = (FROSTF * lum) / 255
+      for (let sy = 0; sy < SY; sy++) {
+        for (let sx = 0, k = k0 + sy * SW; sx < SX; sx++, k++) {
+          const at = rowF[sy] + colF[i * SX + sx]
           const tn = tab[at]
           const fr = tab[at + 1]
           const v = base + gain * tn + frost * fr
-          ice(f, k0 + sy * SW + sx, v, WALL.FA1, v > WALL.WHITE ? MAT.ICE : fr > 63 || tn > 153 ? MAT.ICE_FG : MAT.ICE_DEEP, vg)
+          const m = v > WHITE ? MAT.ICE : fr > 63 || tn > 153 ? MAT.ICE_FG : MAT.ICE_DEEP
+          if (so[k] === OBJ.SUB) {
+            ice(f, k, v, FA1, m, vg)
+            continue
+          }
+          // 跟 ice() 一樣（不是船的那一半），直接寫在這裡比較快
+          const w = sv[k] * (1 - FA1 * ICE_THRU[sm[k]])
+          const vv = v * vg
+          if (vv > w) sm[k] = m
+          sv[k] = w + vv
         }
       }
       f.glyph[q] = 0
@@ -772,6 +867,26 @@ export function wallOver(E: EnvFrame, f: Field, j: number, F: Float32Array, B: F
     }
     const bx = (B[r] - B[l]) * kx
     const by = (B[q - up] - B[q + dn]) * ky
+    if (df + slack <= 0 && db - (Math.abs(bx) * (SX / 2) + Math.abs(by) * (SY / 2)) * mps > Math.max(BE, lw)) {
+      // 整格都看到後層的裡面（第二多的一種）：沒有洞緣、亮線，只剩花紋和前層落下來的影子
+      const dark = df + slack > -SHADE_R
+      for (let sy = 0; sy < SY; sy++) {
+        for (let sx = 0, k = k0 + sy * SW; sx < SX; sx++, k++) {
+          const at = rowB[sy] + colB[i * SX + sx]
+          const tn = tab[at + 2] / 255
+          let v = (B0 + B1 * tn) * lum
+          if (dark) {
+            const a = df + fx * ((sx + 0.5 - SX / 2) * mps) + fy * rowY[sy]
+            const s = a > -SHADE_R ? 1 + a / SHADE_R : 0
+            v *= 1 - SHADE * s * s
+          }
+          v = v + glow * (0.4 + 0.6 * tn) + FROSTB * (tab[at + 3] / 255) * lum
+          ice(f, k, v, BA, v > WHITE ? MAT.ICE : MAT.ICE_SEA, vg)
+        }
+      }
+      f.glyph[q] = 0
+      continue
+    }
     const fg = Math.sqrt(fx * fx + fy * fy) + 1e-6
     const bg = Math.sqrt(bx * bx + by * by) + 1e-6
     // 洞緣這一邊多亮：朝上（窗台）、朝左的邊照得到光，洞頂那一邊暗
@@ -789,14 +904,14 @@ export function wallOver(E: EnvFrame, f: Field, j: number, F: Float32Array, B: F
         let op = 0
         let m: number = MAT.ICE_DEEP
         if (a > 0) {
-          const at = 4 * (rowF[sy] + (Math.floor(G[0] + (xc + ox) / WALL.QF) & SHEET_M))
+          const at = rowF[sy] + colF[i * SX + sx]
           const tn = tab[at] / 255
           const fr = tab[at + 1] / 255
-          const e = a < WALL.FE ? (1 - a / WALL.FE) * (1 - a / WALL.FE) : 0
+          const e = a < FE ? (1 - a / FE) * (1 - a / FE) : 0
           const rim = Math.max(0, 1 - a / lw)
-          v = (WALL.F0 + WALL.F1 * tn) * front + WALL.FEDGE * e + WALL.RIMF * rim * upF + glow * (0.35 + 0.65 * tn) + WALL.FROSTF * fr * lum
-          op = WALL.FA1 + (WALL.FA0 - WALL.FA1) * e
-          m = v > WALL.WHITE ? MAT.ICE : rim > 0 || fr > 0.25 || tn > 0.6 ? MAT.ICE_FG : MAT.ICE_DEEP
+          v = (F0 + F1 * tn) * front + FEDGE * e + RIMF * rim * upF + glow * (0.35 + 0.65 * tn) + FROSTF * fr * lum
+          op = FA1 + (FA0 - FA1) * e
+          m = v > WHITE ? MAT.ICE : rim > 0 || fr > 0.25 || tn > 0.6 ? MAT.ICE_FG : MAT.ICE_DEEP
         } else {
           const b = db + bx * ox + by * oy
           let tip = -1
@@ -813,22 +928,22 @@ export function wallOver(E: EnvFrame, f: Field, j: number, F: Float32Array, B: F
           }
           if (tip >= 0) {
             v = 0.34 + 0.3 * (1 - tip) + glow
-            op = WALL.BA
+            op = BA
             m = MAT.ICE
           } else if (b > 0) {
-            const at = 4 * (rowB[sy] + (Math.floor(G[2] + (xc + ox) / WALL.QB) & SHEET_M))
+            const at = rowB[sy] + colB[i * SX + sx]
             const tn = tab[at + 2] / 255
             const fr = tab[at + 3] / 255
-            const e = b < WALL.BE ? (1 - b / WALL.BE) * (1 - b / WALL.BE) : 0
+            const e = b < BE ? (1 - b / BE) * (1 - b / BE) : 0
             const rim = Math.max(0, 1 - b / lw)
-            const s = a > -WALL.SHADE_R ? 1 + a / WALL.SHADE_R : 0
-            v = ((WALL.B0 + WALL.B1 * tn) * lum + WALL.BEDGE * e) * (1 - WALL.SHADE * s * s) + WALL.RIMB * rim * upB + glow * (0.4 + 0.6 * tn) + WALL.FROSTB * fr * lum
-            op = WALL.BA
-            m = v > WALL.WHITE ? MAT.ICE : MAT.ICE_SEA
+            const s = a > -SHADE_R ? 1 + a / SHADE_R : 0
+            v = ((B0 + B1 * tn) * lum + BEDGE * e) * (1 - SHADE * s * s) + RIMB * rim * upB + glow * (0.4 + 0.6 * tn) + FROSTB * fr * lum
+            op = BA
+            m = v > WHITE ? MAT.ICE : MAT.ICE_SEA
           } else {
             // 洞裡：靠近洞緣的海水被冰照亮一點
-            if (so[k] !== OBJ.WATER || b < -WALL.HALO_R) continue
-            v = WALL.HALO * (1 + b / WALL.HALO_R) * (1 + b / WALL.HALO_R)
+            if (so[k] !== OBJ.WATER || b < -HALO_R) continue
+            v = HALO * (1 + b / HALO_R) * (1 + b / HALO_R)
             m = MAT.ICE_SEA
           }
         }

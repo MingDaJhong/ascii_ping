@@ -228,6 +228,20 @@ export function updateEcho(terrain: Terrain, p: Ping, t: number): void {
   const r0 = p.lastR
   if (r1 <= r0) return
   p.lastR = r1
+  sweep(terrain, p, r0, r1, t)
+}
+
+/**
+ * 回波記憶從頭重算：這幾個 ping（舊的在前面）到現在掃過的整個範圍再寫一次。平常 GPU 版的畫面不記回波（World.setEcho），
+ * 換回 CPU 版的那一刻用。跟一格一格累積的幾乎一樣：比舊的回波剩多亮的時候用波打到那裡的時間，不是那一格的時間（GPU 版也是這樣算）
+ */
+export function replayEcho(terrain: Terrain, pings: readonly Ping[]): void {
+  for (const p of pings) if (p.lastR > 0) sweep(terrain, p, 0, p.lastR, NaN)
+}
+
+/** 半徑 r0～r1 那一圈的岩壁表面寫進回波記憶；t：現在（跟舊的回波比誰亮用），NaN = 照波打到每一點的時間 */
+function sweep(terrain: Terrain, p: Ping, r0: number, r1: number, t: number): void {
+  const live = !Number.isNaN(t)
   const { ox, oy } = p
   const r1s = r1 * r1
   const r0s = r0 * r0
@@ -269,8 +283,9 @@ export function updateEcho(terrain: Terrain, p: Ping, t: number): void {
         const A = (0.3 + 0.7 * Math.max(0, face)) * Math.exp(-r / ATTEN) * (ore ? ORE_ECHO : 1)
         const e = b * CHUNK + a
         const tHit = p.t0 + r / SPEED
+        if (ch.echoA.length === 0) ch.wakeEcho()
         // 舊的回波現在剩多亮（礦石褪得快：畫面也是照 ORE_FADE 倍的時間褪）
-        const cur = ch.echoA[e] * echoDecay((t - ch.echoT[e]) * (ore ? ORE_FADE : 1))
+        const cur = ch.echoA[e] * echoDecay(((live ? t : tHit) - ch.echoT[e]) * (ore ? ORE_FADE : 1))
         if (A >= cur) {
           ch.echoA[e] = A
           ch.echoT[e] = tHit

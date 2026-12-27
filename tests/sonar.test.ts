@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BINS, binOf, cast, echoDecay, echoDecayFast, echoNotes, LIFE, Ping, RANGE, ringAmp, ringProfile, SHADOW, SPEED, updateEcho } from '../src/core/sonar'
 import { CHUNK, CHUNK_M, Terrain, TEX, Y0 } from '../src/core/terrain'
+import { World } from '../src/core/world'
 
 describe('聲納', () => {
   it('波前：半徑照速度往外推', () => {
@@ -119,5 +120,37 @@ describe('聲納', () => {
       if (ch.echoA[b * CHUNK + a] > 0) found = true
     }
     expect(found).toBe(true)
+  })
+
+  it('回波記憶關掉（GPU 版在畫）的時候不佔記憶體，切回 CPU 版的時候補算，跟一直記著的看起來一樣', () => {
+    const on = new World(3)
+    const off = new World(3)
+    off.setEcho(false)
+    for (let i = 0; i < 12 * 60; i++) {
+      on.step(1 / 60)
+      off.step(1 / 60)
+    }
+    const k0 = Math.floor(on.sub.x / CHUNK_M)
+    expect(on.pingCount).toBeGreaterThan(1)
+    for (let k = k0 - 1; k <= k0 + 1; k++) expect(off.terrain.chunk(k).echoA.length).toBe(0)
+    off.setEcho(true)
+    /** 第 k 塊的第 i 點現在看起來多亮（暗到看不見的當成 0） */
+    const seen = (w: World, k: number, i: number): number => {
+      const ch = w.terrain.chunk(k)
+      const v = ch.echoA.length > 0 && ch.echoA[i] > 0 ? ch.echoA[i] * echoDecay(w.t - ch.echoT[i]) : 0
+      return v < 0.02 ? 0 : v
+    }
+    let lit = 0
+    let bad = 0
+    for (let k = k0 - 1; k <= k0 + 1; k++) {
+      for (let i = 0; i < on.terrain.chunk(k).echoA.length; i++) {
+        const a = seen(on, k, i)
+        const b = seen(off, k, i)
+        if (a > 0 || b > 0) lit++
+        if (Math.abs(a - b) > 0.05) bad++
+      }
+    }
+    expect(lit).toBeGreaterThan(300)
+    expect(bad / lit).toBeLessThan(0.02)
   })
 })

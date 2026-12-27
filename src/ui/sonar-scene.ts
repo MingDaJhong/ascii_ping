@@ -35,7 +35,7 @@
  * ?seed=3 地形、?x=500 從哪裡出發、?t=12 先跑幾秒、?pause 暫停、?noping 不自動發聲納、?dark 關探照燈、?debug 顯示每格花多久、
  * ?gpu=0 精緻模式也用 CPU 算（比對、找問題用）。?debug 的時候按 K 把這一格 GPU、CPU 挑的字比一次（結果在畫面左下、console）。
  * ?help 一打開就是說明。關卡：?train 新手關、?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
- * ?fault=flip,tangle,ice=0.6（&sev=3）直接讓它故障（heat：過熱停機，看重新啟動以後的引擎餘熱）。?lite=1 簡化的地形（手機預設開；?lite=0 關）
+ * ?fault=tangle,breach,ice=0.6（&sev=3）直接讓它故障（heat：過熱停機，看重新啟動以後的引擎餘熱）。?lite=1 簡化的地形（手機預設開；?lite=0 關）
  */
 import { Classic } from '../core/classic'
 import { EDGE_GLYPHS } from '../core/edge'
@@ -58,7 +58,7 @@ import { canFullscreen, isFullscreen, isHandheld, isStandalone, onFullscreen, to
 import { bindTap, inputMode, onInputMode } from '../platform/input'
 import { keepLevel, reloadFresh, takeLevel, updateReady } from '../platform/update'
 import { bestOf, saveResult } from '../platform/records'
-import { crtAllowed, cycleLook, display, MODES, type Mode, onDisplay, prefs, savePrefs, toggleCrt, toggleGlow, type Prefs } from '../platform/settings'
+import { crtAllowed, cycleLook, display, LOOKS, MODES, type Mode, onDisplay, prefs, savePrefs, toggleCrt, toggleGlow, type Prefs } from '../platform/settings'
 import { farmInfo, farmTerrain } from '../platform/terrain-farm'
 import { getWebGL } from '../platform/webgl'
 import { ChartView, type ChartInfo } from './chart-view'
@@ -191,7 +191,7 @@ export class SonarScene {
   private lastLevel = randomSeed()
   /** ?bot：照路線開的自動駕駛 */
   private botOn = false
-  /** 簡化的地形（手機預設開；?lite=0 關、?lite=1 開）：一塊地形少算四分之三（見 Terrain 的 coarse） */
+  /** 簡化的地形（手機預設開；?lite=0 關、?lite=1 開）：一塊地形少算四成的點、快三成左右（見 Terrain 的 coarse） */
   private lite = false
   private bot: RouteBot | null = null
   /** 路線上走到哪裡了（公尺） */
@@ -310,6 +310,9 @@ export class SonarScene {
   private stickY = 0
   /** 選單打開的時候暫停 */
   private menuOpen = false
+  /** 選單開著的時候，畫面上那一格是照什麼畫的（still()）；shownOf 是哪個世界，null = 一定要重畫 */
+  private readonly shown = new Float64Array(12)
+  private shownOf: World | null = null
   /** 潛水艇在世界的哪裡（onSub() 用，先配好） */
   private subAt = { x: 0, y: 0 }
   /** 直的畫面：觸控的時候蓋一層「轉成橫的」，同時暫停 */
@@ -390,7 +393,7 @@ export class SonarScene {
     if (q.has('noping')) this.world.autoPing = false
     if (q.has('dark')) this.world.sub.light = false
     if (q.has('pause')) this.playing = false
-    // 除錯：?fault=flip,tangle,ice=0.6（&sev=3）直接讓它故障，看樣子、比 GPU 和 CPU
+    // 除錯：?fault=tangle,breach,ice=0.6（&sev=3）直接讓它故障，看樣子、比 GPU 和 CPU
     if (q.has('fault')) this.world.debugFault(q.get('fault') ?? '', Number(q.get('sev')) || 2)
     const warm = Math.min(120, Number(q.get('t')) || 0)
     if (warm > 0) {
@@ -1002,6 +1005,8 @@ export class SonarScene {
       this.manual.update(gap)
       this.fps += (1 / Math.max(gap, 1e-3) - this.fps) * 0.05
       this.worstNow = Math.max(this.worstNow, gap)
+      // 停了一陣子（切到別的分頁、手機鎖螢幕）：有些瀏覽器回來的時候 canvas 是空的，選單開著也重畫一次
+      if (gap > 0.5) this.shownOf = null
       this.worstT += gap
       if (this.worstT > 2) {
         this.worst = this.worstNow
@@ -1044,12 +1049,21 @@ export class SonarScene {
       this.chartView.update(w, now)
       return
     }
-    // 直的拿著：蓋著「橫著拿」，不用畫
-    if (this.blocked()) return
+    // 直的拿著：蓋著「橫著拿」；說明開著：不透明、整個蓋住。後面的畫面都看不到，不用畫（手機省電、比較不燙）
+    if (this.blocked() || this.manual.isOpen) {
+      this.shownOf = null
+      return
+    }
     const t1 = performance.now()
     this.stage.update()
     const { cols, rows } = this.stage.screen
     if (cols === 0 || rows === 0) return
+    // 選單開著：世界停著，後面的畫面跟上一格一樣就留著，只更新儀表的文字
+    if (!this.menuOpen) this.shownOf = null
+    else if (this.still(cols, rows)) {
+      this.hud(cols, rows)
+      return
+    }
     const densK = DENSITIES[this.density]
     // 精緻模式：能用 GPU 就整個在 GPU 上算（這裡只送指令、傳一點資料），畫面直接拿 GPU 上的貼圖畫
     const hq = this.quality
@@ -1059,6 +1073,8 @@ export class SonarScene {
       const pal = this.stage.screen.palette
       if (gpu.render(w, cols, rows, densK, this.styleOf(hq), pal, display.look, display.glow)) {
         const t2 = performance.now()
+        // GPU 版的回波直接從 ping 算：不用記在地形上
+        w.setEcho(false)
         this.stage.drawGpu(gpu.out)
         this.mps = gpu.mps
         this.path = 'GPU'
@@ -1066,6 +1082,7 @@ export class SonarScene {
         return
       }
     }
+    w.setEcho(true)
     const f = this.renderer.render(w, cols, rows, densK)
     this.mps = this.renderer.mps
     this.path = 'CPU'
@@ -1085,6 +1102,40 @@ export class SonarScene {
       this.stage.draw(g)
     }
     this.timing(t0, t1, t2, performance.now(), cols, rows)
+  }
+
+  /**
+   * 選單開著的時候：會影響畫面的東西跟上一次畫的時候都一樣（不用重畫）？順便記下這一次的。
+   * 選單裡、鍵盤改得到的（畫質、密度、顏色、光暈、CRT、燈）、視窗大小、字型載好、背景執行緒剛算好的地形、WebGL 的 context
+   * 掉了又還回來，都要重畫。CRT 的閃爍在選單後面停住（世界也停著，看不太出來）
+   */
+  private still(cols: number, rows: number): boolean {
+    const w = this.world
+    const { stage } = this
+    const { screen } = stage
+    const gl = getWebGL()
+    let same = this.shownOf === w
+    this.shownOf = w
+    same = this.keepShown(0, w.t) && same
+    same = this.keepShown(1, w.sub.light ? 1 : 0) && same
+    same = this.keepShown(2, w.terrain.size) && same
+    same = this.keepShown(3, stage.fits) && same
+    same = this.keepShown(4, cols * 10000 + rows) && same
+    same = this.keepShown(5, QUALITIES.indexOf(this.quality) * 10 + this.density) && same
+    same = this.keepShown(6, LOOKS.indexOf(display.look)) && same
+    same = this.keepShown(7, (display.glow ? 1 : 0) + (display.crt ? 2 : 0)) && same
+    same = this.keepShown(8, screen.atlasVersion) && same
+    same = this.keepShown(9, screen.paletteVersion) && same
+    same = this.keepShown(10, gl ? (gl.isLost ? -1 : gl.generation) : 0) && same
+    same = this.keepShown(11, screen.dpr) && same
+    return same
+  }
+
+  /** 記下第 k 個數字，回傳跟上一次是不是一樣 */
+  private keepShown(k: number, v: number): boolean {
+    const same = this.shown[k] === v
+    this.shown[k] = v
+    return same
   }
 
   /** 這一格各花多久（CPU 的時間：GPU 版的「畫」是送指令、傳資料的時間，GPU 實際算多久另外量） */
@@ -1123,6 +1174,7 @@ export class SonarScene {
     }
     const g = new Uint16Array(cols * rows)
     gpu.readGlyphs(g)
+    w.setEcho(true)
     const f = this.renderer.render(w, cols, rows, densK)
     w.terrain.farm = farm
     const hf = new HiFrame(cols, rows)

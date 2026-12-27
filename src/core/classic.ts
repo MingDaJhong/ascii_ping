@@ -80,12 +80,48 @@ export function approxCovers(): Covers {
 /** 描邊的字多亮：跟精緻模式一樣（hifi.ts 的 edgeTone） */
 const toneCode = (v: number): number => GRAY_OF[Math.max(0, Math.min(255, Math.trunc(edgeTone(v) * 255)))]
 
+/** 第 q 格照字面畫一個字（描邊的字、氣泡、魚） */
+function put(out: Grid, tones: Int16Array | null, q: number, ch: number, m: number, ve: number): void {
+  out.chars[q] = ch
+  out.mat[q] = m | LITERAL
+  if (tones) tones[q] = toneCode(ve)
+}
+
+/** 第 q 格照亮度 x 挑字（sol：潛水艇的格子，再暗也至少畫一點） */
+function ramp(out: Grid, tones: Int16Array | null, q: number, x: number, m: number, sol: number): void {
+  out.mat[q] = m
+  if (tones) {
+    let k = 0
+    let tb = 0
+    if (x > 0) {
+      const mm = Math.min(TONE_RES, Math.trunc((x * TONE_RES) / TONE_MAX))
+      k = TONE_K[mm]
+      tb = TONE_B[mm]
+    }
+    if (sol && k < 1) {
+      k = 1
+      tb = 0.3
+    }
+    out.chars[q] = CHAR_CODES[k]
+    tones[q] = GRAY_OF[Math.max(0, Math.min(255, Math.trunc(tb * 255)))]
+  } else {
+    let k = Math.min(15, Math.trunc(x * 15 + 0.5))
+    if (sol && k < 1) k = 1
+    out.chars[q] = CHAR_CODES[k]
+  }
+}
+
 export class Classic {
   private codes: number[] = []
   private E: Float32Array
   private cache = new Map<number, number>()
   private v = new Float32Array(SN)
   private win = new Int32Array(24)
+  /** 窗格裡哪些取樣點是哪一種東西（window() 一次全部算好；第 k 個是 OBJ k） */
+  private readonly masks = new Int32Array(8)
+  /** brightest() 的結果：平均亮度、最亮的那個的材質（不要每次配一個陣列） */
+  private bv = 0
+  private bm = -1
 
   constructor(covers: Covers | null) {
     const cov = covers ?? approxCovers()
@@ -105,47 +141,18 @@ export class Classic {
 
   /** f → out（tone = 灰階、彩色模式；單色模式是 false） */
   toGrid(f: Field, tone: boolean, out: Grid): void {
-    const { W, H, SW, sv, sm, so, sr, val, mat, glyph, solid, edge } = f
-    const chars = out.chars
+    const { W, H, SW, sv, sm, sr, val, mat, glyph, solid, edge } = f
     const tones = tone ? out.tone : null
-    const omat = out.mat
     const v = this.v
-    const win = this.win
+    const { win, masks } = this
     const minLine = tones ? 0.06 : 0.14 // 單色模式沒有灰階：太暗的描邊字乾脆不畫
-    const put = (q: number, ch: number, m: number, ve: number): void => {
-      chars[q] = ch
-      omat[q] = m | LITERAL
-      if (tones) tones[q] = toneCode(ve)
-    }
-    const ramp = (q: number, x: number, m: number, sol: number): void => {
-      omat[q] = m
-      if (tones) {
-        let k = 0
-        let tb = 0
-        if (x > 0) {
-          const mm = Math.min(TONE_RES, Math.trunc((x * TONE_RES) / TONE_MAX))
-          k = TONE_K[mm]
-          tb = TONE_B[mm]
-        }
-        if (sol && k < 1) {
-          k = 1
-          tb = 0.3
-        }
-        chars[q] = CHAR_CODES[k]
-        tones[q] = GRAY_OF[Math.max(0, Math.min(255, Math.trunc(tb * 255)))]
-      } else {
-        let k = Math.min(15, Math.trunc(x * 15 + 0.5))
-        if (sol && k < 1) k = 1
-        chars[q] = CHAR_CODES[k]
-      }
-    }
     for (let j = 0, q = 0; j < H; j++) {
       for (let i = 0; i < W; i++, q++) {
         const avg = val[q]
         const fixed = glyph[q]
         if (!edge[q] && !fixed) {
           // 大部分的格子：整格差不多一樣，照亮度挑（不用看取樣點）
-          ramp(q, avg, mat[q] & 0x7f, solid[q])
+          ramp(out, tones, q, avg, mat[q] & 0x7f, solid[q])
           continue
         }
         const base = j * SY * SW + i * SX
@@ -160,7 +167,7 @@ export class Classic {
           }
         }
         if (fixed) {
-          put(q, fixed, mat[q] & 0x7f, Math.max(avg, hi * 0.8))
+          put(out, tones, q, fixed, mat[q] & 0x7f, Math.max(avg, hi * 0.8))
           continue
         }
         this.window(f, i, j)
@@ -168,24 +175,24 @@ export class Classic {
         let ve = 0
         let m = sm[hk] & 0x7f
         // 1. 潛水艇的輪廓
-        let mask = this.maskOf(so, OBJ.SUB)
+        let mask = masks[OBJ.SUB]
         if (mask !== 0 && mask !== EDGE_ALL) {
           ch = edgeChar(mask, 'ascii')
           if (ch) {
-            const [vs, ms] = this.brightest(f, base, OBJ.SUB, avg)
-            ve = vs
-            if (ms >= 0) m = ms
+            this.brightest(f, base, OBJ.SUB, avg)
+            ve = this.bv
+            if (this.bm >= 0) m = this.bm
           }
         }
         // 2. 亮著的岩壁
         if (!ch) {
-          mask = this.maskOf(so, OBJ.ROCK)
+          mask = masks[OBJ.ROCK]
           if (mask !== 0 && mask !== EDGE_ALL) {
-            const [vr, mr] = this.brightest(f, base, OBJ.ROCK, 0)
-            if (vr > minLine && mr >= 0) {
+            this.brightest(f, base, OBJ.ROCK, 0)
+            if (this.bv > minLine && this.bm >= 0) {
               ch = edgeChar(mask, 'ascii')
-              ve = vr
-              m = mr
+              ve = this.bv
+              m = this.bm
             }
           }
         }
@@ -207,38 +214,37 @@ export class Classic {
           }
         }
         // 4. 細的東西（只在海水裡：潛水艇、岩石的裡面是明暗漸層，照亮度挑就好）、火山彈的裂縫
-        if (!ch && hi > minLine && (this.maskOf(so, OBJ.WATER) !== 0 || this.maskOf(so, OBJ.BOMB) !== 0)) {
+        if (!ch && hi > minLine && (masks[OBJ.WATER] !== 0 || masks[OBJ.BOMB] !== 0)) {
           ch = this.dot(v, hi) || this.line(v)
           ve = 0.5 * (avg + hi)
         }
-        if (ch && ve > minLine * 0.5) put(q, ch, m, ve)
-        else ramp(q, Math.max(avg, 0.55 * hi), m, solid[q])
+        if (ch && ve > minLine * 0.5) put(out, tones, q, ch, m, ve)
+        else ramp(out, tones, q, Math.max(avg, 0.55 * hi), m, solid[q])
       }
     }
   }
 
-  /** 第 (i, j) 格的 4 × 6 窗格：每個位置是哪個取樣點（畫面外的用最近的） */
+  /**
+   * 第 (i, j) 格的 4 × 6 窗格：每個位置是哪個取樣點（畫面外的用最近的），順便記下哪些是潛水艇、岩石、海水…
+   * （masks；edge.ts 的位元順序：第 b 列第 a 個是第 b * 4 + a 位）
+   */
   private window(f: Field, i: number, j: number): void {
-    const SW = f.SW
+    const { win, masks } = this
+    const { SW, so } = f
     const SH = f.H * SY
+    masks.fill(0)
     for (let b = 0, s = 0; b < 6; b++) {
-      const y = Math.max(0, Math.min(SH - 1, j * SY - 1 + b))
+      const row = Math.max(0, Math.min(SH - 1, j * SY - 1 + b)) * SW
       for (let a = 0; a < 4; a++, s++) {
-        const x = Math.max(0, Math.min(SW - 1, i * SX - 1 + a))
-        this.win[s] = y * SW + x
+        const k = row + Math.max(0, Math.min(SW - 1, i * SX - 1 + a))
+        win[s] = k
+        masks[so[k]] |= 1 << s
       }
     }
   }
 
-  /** 窗格裡哪些取樣點是 obj（edge.ts 的位元順序：第 b 列第 a 個是第 b * 4 + a 位） */
-  private maskOf(so: Uint8Array, obj: number): number {
-    let mask = 0
-    for (let s = 0; s < 24; s++) if (so[this.win[s]] === obj) mask |= 1 << s
-    return mask >>> 0
-  }
-
-  /** 這一格裡 obj 的取樣點：平均亮度、最亮的那個的材質（這一格沒有的話：fallback 的一半、材質 -1） */
-  private brightest(f: Field, base: number, obj: number, fallback: number): [number, number] {
+  /** 這一格裡 obj 的取樣點：平均亮度、最亮的那個的材質，寫到 bv、bm（這一格沒有的話：fallback 的一半、材質 -1） */
+  private brightest(f: Field, base: number, obj: number, fallback: number): void {
     let sum = 0
     let n = 0
     let hv = -1
@@ -253,8 +259,8 @@ export class Classic {
         hm = f.sm[k] & 0x7f
       }
     }
-    if (n === 0) return [fallback * 0.5, -1]
-    return [sum / n, hm]
+    this.bv = n === 0 ? fallback * 0.5 : sum / n
+    this.bm = n === 0 ? -1 : hm
   }
 
   /**

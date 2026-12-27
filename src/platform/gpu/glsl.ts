@@ -2731,6 +2731,7 @@ bool sprite(int id, out ivec2 k, out int n) {
     if (t < 0.0) return false;
     float r;
     vec4 B = bombAt(nv, kk, t, r);
+    if (B.y < u_volc7[nv].x) return false; // 掉到山腳就沒了
     float s6 = pow(u_volc4[nv].x, 0.6);
     float life = 5.0 * sqrt(s6);
     int cyc = int(u_volc2[nv].z);
@@ -2783,6 +2784,7 @@ bool sprite(int id, out ivec2 k, out int n) {
     if (fade <= 0.0) return false;
     float r;
     vec4 B = bombAt(nv, kk, born, r);
+    if (B.y < u_volc7[nv].x) return false;
     float an = 6.28 * hash2(i, 8 * kk, sd);
     float d = sqrt(hash2(i, 8 * kk + 1, sd)) * (0.8 * r + 0.7 * age);
     k = sampleOf(B.x + B.z * 0.1 * age + cos(an) * d, B.y + B.w * 0.1 * age + sin(an) * d + 0.9 * age);

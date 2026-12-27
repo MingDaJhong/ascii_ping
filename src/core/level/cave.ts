@@ -19,7 +19,7 @@
  */
 import { clamp, fbm2, hash1, smoothstep } from '../noise'
 import { DMAX, TMAT, Y0, Y1, type Shape } from '../terrain'
-import { allSegs, type Charge, CHG_EDGE, ED, EL, ER, EU, type LevelPlan, type Ore, ORE_EDGE, type Seg, STYLE, type Zone, yOn } from './plan'
+import { allSegs, type Box, type Charge, CHG_EDGE, ED, EL, ER, EU, type LevelPlan, type Ore, ORE_EDGE, type Seg, STYLE, type Zone, yOn } from './plan'
 
 /** 地形特徵影響多遠（跟 terrain.ts 的 REACH 一樣：距離記到 DMAX 為止） */
 const REACH = DMAX + 2
@@ -34,6 +34,9 @@ function zigzag(u: number, seed: number): number {
 const ROUGH = DMAX + 8
 /** 結冰的岩石跟一般岩石的交界，最多往兩邊彎幾公尺 */
 const ICED_EDGE = 5
+/** 冰退掉的地方（plan.melts）四周的岩石一起退幾公尺、邊界彎彎曲曲多少 */
+const BARE = 9
+const BARE_ROUGH = 7
 /**
  * 帶電的礦石區：雜訊超過多少才是帶電的礦石（0.6 + 雜訊 > CHG_FILL）。0.42 大約七成的岩壁表面是：
  * 一大片一大片的，中間留一點空隙（整面牆都是的話看起來像一條發光的管子，沒有礦脈的感覺）
@@ -197,6 +200,8 @@ export class CaveShape implements Shape {
   private nsty: Zone[] = []
   private nstyW: number[] = []
   /** 這一欄碰得到的礦脈區、在這一欄左右的權重 */
+  /** 這一欄附近冰退掉的地方（melt.ts） */
+  private nbare: Box[] = []
   private nore: Ore[] = []
   private noreW: number[] = []
   /** 這一欄碰得到的帶電礦石區、在這一欄左右的權重 */
@@ -274,6 +279,8 @@ export class CaveShape implements Shape {
     for (const f of this.plan.vents) if (f.dir > 0 && Math.abs(x - f.x) < 1.25 * f.w + REACH) this.nvent.push(f)
     this.nice.length = 0
     for (const z of this.plan.zones) if (z.ice > 0 && x >= z.x0 - 6 && x <= z.x1 + 6) this.nice.push(z)
+    this.nbare.length = 0
+    for (const b of this.plan.melts) if (x > b.x0 - BARE - BARE_ROUGH && x < b.x1 + BARE + BARE_ROUGH) this.nbare.push(b)
     this.nsty.length = 0
     this.nstyW.length = 0
     for (const z of this.plan.zones) {
@@ -483,6 +490,18 @@ export class CaveShape implements Shape {
     if (mat === TMAT.ROCK && F < 10 && dIce < Infinity) {
       const e = dRest - dIce
       if (e > ICED_EDGE || (e > -ICED_EDGE && e + 2 * ICED_EDGE * fbm2(x / 9, y / 9, 2, seed + 107) > 0)) mat = TMAT.ICED
+    }
+    // 火山的熱傳得到的那一段：冰、結冰的岩石變回普通的岩石（只換種類，形狀不變）。邊界彎彎曲曲，像融到一半
+    if ((mat === TMAT.ICE || mat === TMAT.ICED) && F < 10 && this.nbare.length > 0) {
+      const edge = BARE + BARE_ROUGH * 2 * fbm2(x / 8, y / 8, 2, seed + 109)
+      for (const b of this.nbare) {
+        const dx = Math.max(b.x0 - x, x - b.x1, 0)
+        const dy = Math.max(b.y0 - y, y - b.y1, 0)
+        if (dx * dx + dy * dy < edge * edge && edge > 0) {
+          mat = TMAT.ROCK
+          break
+        }
+      }
     }
     this.mat = mat
     this.clear = C < 0 ? -C : 0

@@ -25,6 +25,7 @@ import { fbm1, hash2, vnoise1, VNoise } from '../noise'
 import { blink } from '../sub'
 import { wallFrame, type WallMap } from './icewall'
 import type { Loot } from './loot'
+import { heatOpen } from './melt'
 import { BODY_MID, CHATTER, type Cliff, FLOE_PAR, GEYSER, GOAL_R, iceAreas, type LevelPlan, type Lume, PULSE, STYLE, SUPER, type Vent, type Volcano, type Zone } from './plan'
 
 const mod = (a: number, b: number): number => ((a % b) + b) % b
@@ -499,8 +500,11 @@ export const degasH = (c: VolcNow): number => Math.min(25 * c.s6 + 10, 0.9 * c.r
 export const fumeH = (c: VolcNow): number => Math.min(26 * c.s6 + 8, 0.9 * c.room)
 export const degasHalfW = (c: VolcNow, hp: number): number => (2.2 + 0.25 * hp) * c.s6
 
+/** 山坡有小的起伏：比算出來的坡面低這麼多（公尺）以內還是當成貼著熔岩 */
+const FLOW_IN = 3
 /**
- * (px, py) 在熔岩流上面多高（公尺；在岩石裡是 0，不在熔岩流上面是 -1）：熔岩流貼著山坡從火山口流到 flowL、flowR 那麼遠
+ * (px, py) 在熔岩流上面多高（公尺；貼著坡面是 0，不在熔岩流上面是 -1）。在坡面下面的不算：以前不管多深都當成貼著熔岩，
+ * 火山正下方隔著一整層岩石的通道（冰洞）裡，船一直被燙到停機，怎麼等都不會冷。熔岩流貼著山坡從火山口流到 flowL、flowR 那麼遠
  * （山坡照 cave.ts 的直線斜坡算，不管小的起伏）
  */
 export function flowAbove(c: VolcNow, px: number, py: number): number {
@@ -509,7 +513,7 @@ export function flowAbove(c: VolcNow, px: number, py: number): number {
   const ad = Math.abs(dx)
   if (L <= 0 || ad > L) return -1
   const top = c.floor + c.h - (dx < 0 ? c.h / c.halfL : c.h / c.halfR) * ad
-  return Math.max(0, py - top)
+  return py < top - FLOW_IN ? -1 : Math.max(0, py - top)
 }
 
 /** 一顆火山彈在哪裡、多大、多亮、往哪裡飛 */
@@ -552,7 +556,8 @@ export function bombAt(c: VolcNow, k: number, o: Bomb, at = -1): boolean {
   o.vy = vy0 - BOMB_G * tau
   o.r = (0.35 + 0.45 * hr) * sq
   o.v = 1.3 - (0.25 * tau) / sq
-  return true
+  // 掉到山腳就沒了：不然會穿過地板，從下面那一層的洞頂掉出來打到船
+  return o.y >= c.floor
 }
 
 // ── 海流、濁流 ─────────────────────────────────────────────────────
@@ -809,7 +814,7 @@ export function hazardAt(
       const dy = y + BODY_MID - c.y
       const R = 4 * s.s6
       const d = Math.sqrt(dx * dx + dy * dy)
-      if (d < 8 * R) o.burn += BURN_CRATER * s.glow * Math.exp(-d / R)
+      if (d < 8 * R) o.burn += BURN_CRATER * s.glow * Math.exp(-d / R) * heatOpen(c, x, y)
     }
     // 在熔岩流上面（離熔岩幾公尺以內）
     if (s.flowA > 0) {
@@ -826,7 +831,8 @@ export function hazardAt(
     if (s.ashD > 0.05) {
       const dx = x - c.x
       const dy = y + BODY_MID - (c.y + s.rise)
-      const g = s.ashD * Math.exp(-(dx * dx + dy * dy * 1.8) / (s.ashR * s.ashR))
+      // 只看直線多遠的話會穿過岩石，把隔壁洞裡的船燙到停機
+      const g = s.ashD * Math.exp(-(dx * dx + dy * dy * 1.8) / (s.ashR * s.ashR)) * heatOpen(c, x, y)
       o.drag += 0.9 * g
       o.burn += BURN_ASH * g
     }
@@ -902,7 +908,7 @@ export function hazardAt(
           o.tq += SPIN_K * STRIP_W[i] * SR[i] * ((ai * (ey * ca - ex * sa)) / di)
         }
         o.hit = Math.max(o.hit, s.sh * f)
-        o.burn += BURN_SHOCK * s.sh * f
+        o.burn += BURN_SHOCK * s.sh * f * heatOpen(c, x, y)
         o.turb = Math.max(o.turb, Math.min(1, s.sh * f))
       }
     }
@@ -1086,7 +1092,14 @@ export class EnvFrame {
   /** 同一列都一樣的先算好（smokeRow）：每座火山 16 個數字，現在是哪一列 */
   readonly smkR = new Float64Array(NVOLC * 16)
   smkY = NaN
+  /** 這一列煙柱、噴發柱、火山灰的框左右到哪裡（全部火山合起來；沒有的話左邊比右邊大） */
+  smkX0 = 0
+  smkX1 = -1
   readonly flow = new Float64Array(8)
+  /** 散開的煙（spreadAt）：現在是哪一列、這一列碰得到的火山、每座的數字（smoke.ts 的 spreadRow 填） */
+  sprY = NaN
+  nSpr = 0
+  readonly sprR = new Float64Array(NVOLC * 10)
   flowX = 0
   /** envCell 順便算的（smoke.ts 的 spreadAt 用，水域的權重不用再算一次）：剛剛那一格的濃煙水域多濃、在盆地上面的豎井裡多濃 */
   cellSmoke = 0
@@ -1123,12 +1136,21 @@ export class EnvFrame {
   readonly zFlow = new VNoise()
   readonly zFlowS = new VNoise()
   readonly zFloe: VNoise[] = Array.from({ length: NFLOE * 2 }, () => new VNoise())
-  // 熱水柱、噴發柱這一列（y）左右擺多少（一列算一次 sin）
-  readonly swY = new Float64Array(NVENT + NVOLC).fill(NaN)
-  readonly sw = new Float64Array(NVENT + NVOLC)
+  /** 熱水柱、噴發柱：現在是哪一列（y）、噴到這一列的有幾個、每個的數字（jetRow 填） */
+  jetY = NaN
+  nJet = 0
+  readonly jetR = new Float64Array((NVENT + NVOLC) * JET_ROW)
   // 水域權重左右那一半（zoneW 的前兩個 sst）：一欄一欄算的時候同一欄都一樣，x 變了才重算
   wxAt = NaN
   readonly wx = new Float64Array(NZONE)
+  /** 同一件事，一列一列算的時候每一欄先算好（envCols；第 i 欄的第 k 個水域在 i × NZONE + k） */
+  wxCol = new Float64Array(0)
+  /** envCell 現在是哪一列、這一列有哪幾個水域、熱泉留下的煙（envRow 填） */
+  envY = NaN
+  nZoneY = 0
+  nVentY = 0
+  readonly envR = new Float64Array(NZONE * ENV_ROW)
+  readonly envV = new Float64Array(NVENT * ENV_VENT)
 }
 
 /**
@@ -1218,8 +1240,8 @@ export function frameEnv(
   E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nCrate = E.nCliff = E.nLume = 0
   E.on = plan !== null
   E.beacon = E.smoky = E.icy = E.frosty = E.walled = false
-  E.swY.fill(NaN)
-  E.wxAt = NaN
+  E.jetY = NaN
+  E.wxAt = E.envY = E.sprY = NaN
   if (!plan) return E
   E.wallY = yt
   wallFrame(E, plan, camX, camY, x0, x1, yb, yt)
@@ -1382,7 +1404,7 @@ export interface EnvCell {
  * 三種水一眼就要分得出來：軟軟的、沒有邊界的霧只有濁水有。火山的濃煙在這裡只讓遠的岩壁變暗，看得到的是 smoke.ts 一球一球的黑煙；
  * 冰層的水很清，看得到的是一道一道的光、一顆一顆的冰晶（ice.ts），只有冰晶暴（Zone.frz）會讓遠的地方白茫茫看不清楚
  */
-export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvCell): EnvCell {
+export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvCell, col = -1): EnvCell {
   o.m = 0
   o.v = 0
   o.mat = MAT.SILT
@@ -1390,6 +1412,7 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   o.a = 0
   E.cellSmoke = E.cellChim = 0
   if (!E.on) return o
+  if (y !== E.envY) envRow(E, y)
   // 水域（混濁、濃煙、冰層、冰晶暴、濁流）
   let fog = 0
   let smoke = 0
@@ -1399,28 +1422,29 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   let top = 0
   let wTop = 0
   let surge = 0
-  if (x !== E.wxAt) {
+  const R = E.envR
+  const wx = col < 0 ? E.wx : E.wxCol
+  const w0 = col < 0 ? 0 : col * NZONE
+  if (col < 0 && x !== E.wxAt) {
     E.wxAt = x
-    for (let k = 0; k < E.nZone; k++) {
-      const z = E.zones[k]
-      E.wx[k] = x < z.x0 - 15 || x > z.x1 + 15 ? 0 : sst(z.x0 - 15, z.x0 + 15, x) * sst(z.x1 + 15, z.x1 - 15, x)
-    }
+    for (let k = 0; k < E.nZone; k++) E.wx[k] = zoneWx(E.zones[k], x)
   }
-  for (let k = 0; k < E.nZone; k++) {
-    const z = E.zones[k]
-    // 跟 zoneW(z, x, y) 一模一樣（乘的順序也一樣）
-    const wx = E.wx[k]
-    if (wx <= 0 || y < z.y0 - 10 || y > z.y1 + 10) continue
-    const w = wx * sst(z.y0 - 10, z.y0 + 10, y) * sst(z.y1 + 10, z.y1 - 10, y)
+  // 跟 zoneW(z, x, y) 一模一樣（乘的順序也一樣）
+  for (let r = 0; r < ENV_ROW * E.nZoneY; r += ENV_ROW) {
+    const k = R[r]
+    const wk = wx[w0 + k]
+    if (wk <= 0) continue
+    const w = wk * R[r + 1] * R[r + 2]
     if (w <= 0) continue
+    const z = E.zones[k]
     fog += w * z.fog
     frz += w * z.frz
     dim += w * z.dim
     // 火山的濃煙：越低越濃（盆地底下積著一層）
     if (z.smoke > 0) {
-      smoke += w * z.smoke * (0.5 + 0.5 * sst(z.y0 + 50, z.y0 + 5, y))
+      smoke += w * z.smoke * R[r + 3]
       E.cellSmoke += w * z.smoke
-      E.cellChim += w * Math.min(0.8, 0.3 + 2 * z.smoke) * sst(z.chim - 14, z.chim + 4, y) * sst(z.chim + 130, z.chim + 40, y)
+      E.cellChim += w * R[r + 4] * R[r + 5] * R[r + 6]
     }
     ice += w * z.ice
     if (w * z.ice > wTop) {
@@ -1432,15 +1456,14 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   // 熱泉噴完留下的煙、冷泉的冷霧（不用雜訊）先算：什麼都沒有的話這一格是空的（雜訊也不用算）
   let ma = 0
   let mc = 0
-  for (let k = 0; k < E.nVent; k++) {
-    const v = E.vents[k]
-    const h = (y - v.y) * v.dir
-    const hm = v.h * 0.9
-    if (v.smoke <= 0.01 || h < -2 || h > hm) continue
-    const hp = Math.max(h, 0)
-    const dx = (x - v.x) / ((1.4 + 0.45 * hp) * (v.w / 1.6))
-    const s = v.smoke * 0.5 * Math.exp(-dx * dx) * (1 - hp / hm)
-    if (v.dir > 0) ma = Math.max(ma, s)
+  const V = E.envV
+  for (let r = 0; r < ENV_VENT * E.nVentY; r += ENV_VENT) {
+    const dx = (x - V[r]) / V[r + 1]
+    const d2 = dx * dx
+    // 離太遠的 exp 剛好是 0，不用算
+    if (d2 > 750) continue
+    const s = V[r + 2] * Math.exp(-d2) * V[r + 3]
+    if (V[r + 4] > 0) ma = Math.max(ma, s)
     else mc = Math.max(mc, s)
   }
   let veil = 0
@@ -1453,7 +1476,7 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   }
   if (fog <= 0 && smoke <= 0 && ice <= 0 && frz <= 0 && ma <= 0 && mc <= 0 && veil <= 0 && surge <= 0) return o
   // 泥沙一團一團的濃淡：跟著潛水艇那裡的海流飄（以前寫死往左飄，海流往右的地方看起來是反的）
-  const n1 = E.zFog.at((x - E.drift) * FOG_F, y * FOG_F, 61)
+  const n1 = E.zFog.along((x - E.drift) * FOG_F)
   // 泥沙、火山的濃煙、冰晶暴：越濃、離潛水艇越遠擋得越多
   const dens = MURK * ((fog + veil) * (0.6 + 0.8 * n1) + surge * 1.4)
   const soot = SOOT * smoke + MURK * dim
@@ -1474,7 +1497,7 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   }
   if (ice > 0) {
     // 冰縫透下來的光：斜斜的、一道一道，邊緣很利（水很清，光不會散開），越深越暗
-    const ray = E.zShaft.at((x + 0.45 * (top - y)) * SHAFT_F, E.t * 0.05, 63)
+    const ray = E.zShaft.along((x + 0.45 * (top - y)) * SHAFT_F)
     if (ray > SHAFT_ON) o.shaft = ice * sst(top - 44, top - 6, y) * (SHAFT_V + 0.4 * (ray - SHAFT_ON)) * Math.min(1, (ray - SHAFT_ON) / 0.03)
   }
   const m = Math.min(0.985, 1 - (1 - mz) * (1 - Math.min(0.9, mc)) * (1 - ma))
@@ -1487,13 +1510,71 @@ export function envCell(E: EnvFrame, x: number, y: number, haze: number, o: EnvC
   // 泥沙的紋路：一樣跟著海流飄（以前用「海流 × 時間」，開進有海流的地方的時候整片紋路一下子捲很快）
   let streak = 0
   if (dens > 0.05) {
-    const n2 = E.zStreak.at((x - E.drift) * STREAK_F, y * 0.45, 65)
+    const n2 = E.zStreak.along((x - E.drift) * STREAK_F)
     streak = Math.min(1, dens) * sst(0.58, 0.9, n2) * (0.09 + 0.1 * surge)
   }
   o.v = g * (0.035 + 0.07 * n1) + streak + (g + 0.5 * gs) * haze * (0.9 + 0.8 * Math.min(1, dt)) + WHITEOUT * gs + gl
   // 聲納看到的東西：平常霧只擋 35%；開燈的時候泥沙、冰晶那一份（濃煙不反光，不算）多擋 GLARE_HIDE（被反光蓋掉）
   o.a = Math.min(0.95, 0.35 * m + (E.glare > 0 && dt > 0 ? GLARE_HIDE * E.glare * mz * ((dens + snow) / dt) : 0))
   return o
+}
+
+/** 水域 z 左右那一半的權重（zoneW 的前兩個 sst） */
+const zoneWx = (z: ZoneNow, x: number): number =>
+  x < z.x0 - 15 || x > z.x1 + 15 ? 0 : sst(z.x0 - 15, z.x0 + 15, x) * sst(z.x1 + 15, z.x1 - 15, x)
+
+/** envRow 一個水域、一個熱泉幾個數字 */
+const ENV_ROW = 7
+const ENV_VENT = 5
+
+/** 一列一列算每一格的霧之前叫一次：每一欄（第 i 欄中心的 x = x0 + (i + 0.5) × 2 個取樣點）在每個水域左右那一半的權重 */
+export function envCols(E: EnvFrame, W: number, x0: number, sx: number): void {
+  if (E.wxCol.length < W * NZONE) E.wxCol = new Float64Array(W * NZONE)
+  for (let i = 0; i < W; i++) {
+    const x = x0 + (i * sx + sx / 2) * E.mps
+    for (let k = 0; k < E.nZone; k++) E.wxCol[i * NZONE + k] = zoneWx(E.zones[k], x)
+  }
+}
+
+/**
+ * envCell 的一列（高度 y）：只跟高度有關的先算好（一格一格重算的話關卡一格畫面多花好幾毫秒）。
+ * 水域 ENV_ROW 個：0 第幾個、1／2 上下那一半的權重、3 濃煙越低越濃、4～6 豎井裡的煙（多濃、從哪裡開始、到哪裡淡掉）；
+ * 熱泉留下的煙 ENV_VENT 個：0 噴口的 x、1 多寬、2 多濃、3 越高越淡、4 往上還是往下
+ */
+function envRow(E: EnvFrame, y: number): void {
+  E.envY = y
+  E.nZoneY = E.nVentY = 0
+  E.zFog.row(y * FOG_F, 61)
+  E.zShaft.row(E.t * 0.05, 63)
+  E.zStreak.row(y * 0.45, 65)
+  const R = E.envR
+  for (let k = 0; k < E.nZone; k++) {
+    const z = E.zones[k]
+    if (y < z.y0 - 10 || y > z.y1 + 10) continue
+    const r = ENV_ROW * E.nZoneY++
+    R[r] = k
+    R[r + 1] = sst(z.y0 - 10, z.y0 + 10, y)
+    R[r + 2] = sst(z.y1 + 10, z.y1 - 10, y)
+    if (!(z.smoke > 0)) continue
+    R[r + 3] = 0.5 + 0.5 * sst(z.y0 + 50, z.y0 + 5, y)
+    R[r + 4] = Math.min(0.8, 0.3 + 2 * z.smoke)
+    R[r + 5] = sst(z.chim - 14, z.chim + 4, y)
+    R[r + 6] = sst(z.chim + 130, z.chim + 40, y)
+  }
+  const V = E.envV
+  for (let k = 0; k < E.nVent; k++) {
+    const v = E.vents[k]
+    const h = (y - v.y) * v.dir
+    const hm = v.h * 0.9
+    if (v.smoke <= 0.01 || h < -2 || h > hm) continue
+    const hp = Math.max(h, 0)
+    const r = ENV_VENT * E.nVentY++
+    V[r] = v.x
+    V[r + 1] = (1.4 + 0.45 * hp) * (v.w / 1.6)
+    V[r + 2] = v.smoke * 0.5
+    V[r + 3] = 1 - hp / hm
+    V[r + 4] = v.dir
+  }
 }
 
 /**
@@ -1608,9 +1689,48 @@ export const JET_CORE = 15
  * 大小（噴多高、多寬）每個都不一樣。座標都相對噴口算（float 才夠準）
  */
 export function jetAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
+  if (y !== E.jetY) jetRow(E, y)
   o.v = 0
   o.mat = 0
   let best = 0
+  const J = E.jetR
+  for (let r = 0; r < JET_ROW * E.nJet; r += JET_ROW) {
+    const dx = x - J[r] - J[r + 1]
+    const w = J[r + 2]
+    const ad = Math.abs(dx)
+    if (ad > w) continue
+    const core = 1 - ad / w
+    const k = J[r + 3]
+    let val = 0
+    if (k < NVENT) {
+      const n = E.zVent[k].along(dx * 0.8)
+      if (J[r + 4] > 0) val = J[r + 4] * core * Math.sqrt(core) * J[r + 5] * (0.3 + 0.9 * n) * 0.9
+      if (J[r + 6] > 0) val += J[r + 6] * core * J[r + 7] * (0.25 + 0.6 * n) * 0.35
+    } else {
+      const n = E.zVolc[k - NVENT].along(dx * 0.45 / J[r + 5])
+      val = J[r + 4] * core * Math.sqrt(core) * J[r + 6] * J[r + 6] * (0.35 + 1.1 * n) * 1.5
+    }
+    o.v += val
+    if (val > best) {
+      best = val
+      o.mat = J[r + 8]
+    }
+  }
+  return o
+}
+
+/** jetRow 一個噴口幾個數字 */
+const JET_ROW = 9
+
+/**
+ * jetAt 的一列（高度 y）：噴到這一列的熱泉、火山，只跟高度有關的先算好（一列有幾百個取樣點，每一個都重算的話一格多花十幾毫秒）。
+ * 每個噴口 JET_ROW 個：0 噴口的 x、1 左右擺多少、2 半寬、3 第幾個（NVENT 以上是火山）、4 噴多強、
+ * 5 熱泉：快到頂淡掉多少；火山：√大小、6 熱泉：快要噴的晃動多強；火山：離燒紅的那一段的頂還有幾成、7 晃動越高越小、8 材質
+ */
+function jetRow(E: EnvFrame, y: number): void {
+  E.jetY = y
+  E.nJet = 0
+  const J = E.jetR
   const t = E.t
   for (let k = 0; k < E.nVent; k++) {
     const v = E.vents[k]
@@ -1618,22 +1738,17 @@ export function jetAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
     const h = (y - v.y) * v.dir
     if (h < -0.3 || h > v.h) continue
     const hp = Math.max(h, 0)
-    if (E.swY[k] !== y) {
-      E.swY[k] = y
-      E.sw[k] = ventSway(v, hp, t)
-    }
-    const dx = x - v.x - E.sw[k]
-    const w = ventHalfW(v, hp)
-    if (Math.abs(dx) > w) continue
-    const core = 1 - Math.abs(dx) / w
-    const n = E.zVent[k].at(dx * 0.8, (h - t * 8) * 0.3, 77 + v.seed)
-    const val = v.a * core * Math.sqrt(core) * sst(0, 0.5, 1 - hp / v.h) * (0.3 + 0.9 * n) * 0.9 +
-      v.pre * core * (hp < 8 ? 1 - hp / 8 : 0) * (0.25 + 0.6 * n) * 0.35
-    o.v += val
-    if (val > best) {
-      best = val
-      o.mat = v.dir > 0 ? MAT.STEAM : MAT.BRINE
-    }
+    const r = JET_ROW * E.nJet++
+    J[r] = v.x
+    J[r + 1] = ventSway(v, hp, t)
+    J[r + 2] = ventHalfW(v, hp)
+    J[r + 3] = k
+    J[r + 4] = v.a
+    J[r + 5] = sst(0, 0.5, 1 - hp / v.h)
+    J[r + 6] = v.pre
+    J[r + 7] = hp < 8 ? 1 - hp / 8 : 0
+    J[r + 8] = v.dir > 0 ? MAT.STEAM : MAT.BRINE
+    E.zVent[k].row((h - t * 8) * 0.3, 77 + v.seed)
   }
   for (let k = 0; k < E.nVolc; k++) {
     const c = E.volcs[k]
@@ -1641,27 +1756,20 @@ export function jetAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
     const h = y - c.y
     if (h < -1 || h > c.H || h > JET_CORE * c.s6) continue
     const hp = Math.max(h, 0)
-    const ks = NVENT + k
-    if (E.swY[ks] !== y) {
-      E.swY[ks] = y
-      E.sw[ks] = plumeSway(c, hp, t)
-    }
-    const dx = x - c.x - E.sw[ks]
-    const w = plumeHalfW(c, hp)
-    if (Math.abs(dx) > w) continue
-    const core = 1 - Math.abs(dx) / w
     // 只有底下燒紅的那一段（熔岩碎屑、火紅的氣體往上噴，越高越冷越暗）；上面一球一球翻滾的黑煙是 smoke.ts，疊在這上面
     const up = 1 - hp / (JET_CORE * c.s6)
     if (up <= 0) continue
-    const n = E.zVolc[k].at(dx * 0.45 / Math.sqrt(c.s), (h - t * 9) * 0.22, 79 + c.seed)
-    const val = c.erupt * core * Math.sqrt(core) * up * up * (0.35 + 1.1 * n) * 1.5
-    o.v += val
-    if (val > best) {
-      best = val
-      o.mat = MAT.EMBER
-    }
+    const r = JET_ROW * E.nJet++
+    J[r] = c.x
+    J[r + 1] = plumeSway(c, hp, t)
+    J[r + 2] = plumeHalfW(c, hp)
+    J[r + 3] = NVENT + k
+    J[r + 4] = c.erupt
+    J[r + 5] = Math.sqrt(c.s)
+    J[r + 6] = up
+    J[r + 8] = MAT.EMBER
+    E.zVolc[k].row((h - t * 9) * 0.22, 79 + c.seed)
   }
-  return o
 }
 
 /** 岩石上的熔岩：g 火山口的熔岩（自己發光）、l 被熔岩照紅的岩石 */

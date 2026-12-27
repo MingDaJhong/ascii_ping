@@ -67,6 +67,11 @@ export function makeField(W: number, H: number): Field {
 export const EDGE_T = 0.11
 export const EDGE_REL = 0.45
 
+/** 一格的 2 × 4 個取樣點是不是都等於 v */
+const flat = (a: Float32Array | Uint8Array, k: number, SW: number, v: number): boolean =>
+  a[k + 1] === v && a[k + SW] === v && a[k + SW + 1] === v && a[k + 2 * SW] === v && a[k + 2 * SW + 1] === v &&
+  a[k + 3 * SW] === v && a[k + 3 * SW + 1] === v
+
 /**
  * 取樣點 → 每一格的平均亮度、材質、要不要細分。材質用最亮的那個取樣點的（字畫的是亮的東西）
  */
@@ -80,6 +85,14 @@ export function resolve(f: Field): void {
       let hi = -Infinity
       let best = base
       const o0 = so[base]
+      // 整格一模一樣（黑黑的海水、岩石深處，畫面上很大一部分）：平均就是它自己，不用細分
+      const v0 = sv[base]
+      if (flat(sv, base, SW, v0) && flat(so, base, SW, o0)) {
+        val[q] = v0
+        mat[q] = sm[base]
+        edge[q] = 0
+        continue
+      }
       let mixed = false
       for (let sy = 0; sy < SY; sy++) {
         const row = base + sy * SW

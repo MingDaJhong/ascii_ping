@@ -29,6 +29,7 @@
 import { hash1 } from '../noise'
 import { hitEnvelope } from '../sub'
 import { Y0, Y1 } from '../terrain'
+import { meltIce } from './melt'
 import { settle } from './settle'
 
 /** 碰撞框沿著路線掃過去以後，核心再往外多留多少（距離場是估的、會有一點誤差） */
@@ -193,6 +194,8 @@ export interface Volcano {
   lagMax: number
   /** 洞頂（噴發柱、煙、氣泡最高到這裡：不會穿過岩石噴到上面那一層） */
   top: number
+  /** 熱沿著水路傳得到的範圍（melt.ts；岩石擋得住） */
+  reach?: Box[]
 }
 
 /** 多大算超級火山（警告、儀表、測試用） */
@@ -377,6 +380,8 @@ export interface LevelPlan {
   caches: { x: number; y: number }[]
   /** 發光的路標（只有關燈才看得到） */
   lumes: Lume[]
+  /** 冰洞裡火山的熱傳得到的地方：冰退掉了，變成普通的岩石（melt.ts） */
+  melts: Box[]
 }
 
 /** 一種關卡的配方：路線大約多長、會出現哪些環境 */
@@ -454,7 +459,7 @@ class Builder {
     this.salt = salt
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
-      veils: [], ores: [], charges: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [],
+      veils: [], ores: [], charges: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [], melts: [],
       lumes: [],
     }
   }
@@ -1527,6 +1532,8 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
   trimMurk(p)
   safeStart(p)
   iceAlone(p)
+  // 最後才算火山的熱傳得到哪裡、把那裡的冰退掉（冷泉、冷水的範圍都定案了）
+  meltIce(p)
   return p
 }
 
@@ -1973,14 +1980,14 @@ function safeStart(plan: LevelPlan): void {
   plan.cliffs = plan.cliffs.filter((c) => x < c.x0 - SAFE || x > c.x1 + SAFE || y < c.yb - SAFE || y > c.yt + SAFE)
 }
 
-interface Box {
+export interface Box {
   x0: number
   x1: number
   y0: number
   y1: number
 }
 /** 這幾段路佔的範圍（看得到的洞穴） */
-function boxOf(ss: Seg[]): Box {
+export function boxOf(ss: Seg[]): Box {
   const o = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity }
   for (const s of ss) {
     o.x0 = Math.min(o.x0, Math.min(s.ax, s.bx) - EL - s.padX)
@@ -2005,7 +2012,7 @@ export function iceAreas(plan: LevelPlan): readonly Box[] {
  * 範圍 z 退到離 boxes（冰、地熱的路段，火山、熱泉推得到的地方）左右 gx、上下 gy 公尺以外（往剩下最多的那個方向縮，
  * 縮完至少要剩 minW 寬、minH 高）。沒有方向可以縮的話回傳 false
  */
-function leave(z: Box, boxes: Box[], gx: number, gy: number, minW = 0, minH = 0): boolean {
+export function leave(z: Box, boxes: Box[], gx: number, gy: number, minW = 0, minH = 0): boolean {
   for (const c of boxes) {
     if (z.x0 >= c.x1 + gx || z.x1 <= c.x0 - gx || z.y0 >= c.y1 + gy || z.y1 <= c.y0 - gy) continue
     const w = z.x1 - z.x0

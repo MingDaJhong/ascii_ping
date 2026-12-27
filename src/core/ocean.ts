@@ -31,7 +31,7 @@ export const TILE = 10
 
 /**
  * 這一層在畫面範圍（世界座標 x0～x1、y0～y1）裡的每一顆海雪：cb(x, y, 亮度, 發光的強度)。
- * densK：密度乘幾倍（畫質越細，顆粒越多、越小）
+ * densK：密度乘幾倍（畫質越細，顆粒越多、越小）。每一格都會叫好幾次：cb 要先做好重複用，不要每次寫一個新的函式
  */
 export function eachSnow(
   L: SnowLayer, camX: number, camY: number,

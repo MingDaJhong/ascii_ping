@@ -359,6 +359,11 @@ export class Faults {
     this.start(FAULT.BREACH, 3, t)
   }
 
+  /** 船殼很燙（World.heat）：冰殼自己融開，不用震 */
+  thaw(t: number): void {
+    if (this.sev[FAULT.FREEZE] > 0) this.fixed(FAULT.FREEZE, t)
+  }
+
   /** 系統當機不用另外修了（過載斷電、點火：反正整艘重新開機） */
   private clearPower(): void {
     if (this.sev[FAULT.POWER] === 0) return

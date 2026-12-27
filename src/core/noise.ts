@@ -60,6 +60,7 @@ export class VNoise {
   private b = 0
   private c = 0
   private d = 0
+  private v = 0
 
   at(x: number, y: number, seed: number): number {
     const xi = Math.floor(x)
@@ -80,6 +81,41 @@ export class VNoise {
     const top = this.a + (this.b - this.a) * u
     const bot = this.c + (this.d - this.c) * u
     return top + (bot - top) * v
+  }
+
+  /** 接下來都查同一列（y、seed 不變）：上下的內插先算好，之後用 along(x) 查。算出來跟 at(x, y, seed) 一模一樣 */
+  row(y: number, seed: number): void {
+    const yi = Math.floor(y)
+    if (yi !== this.yi || seed !== this.seed) {
+      this.xi = NaN
+      this.yi = yi
+      this.seed = seed
+    }
+    const fy = y - yi
+    this.v = fy * fy * (3 - 2 * fy)
+  }
+
+  along(x: number): number {
+    const xi = Math.floor(x)
+    if (xi !== this.xi) {
+      const { yi, seed } = this
+      // 往右走一格：左邊兩個角就是上一格右邊的
+      if (xi === this.xi + 1) {
+        this.a = this.b
+        this.c = this.d
+      } else {
+        this.a = hash2(xi, yi, seed)
+        this.c = hash2(xi, yi + 1, seed)
+      }
+      this.b = hash2(xi + 1, yi, seed)
+      this.d = hash2(xi + 1, yi + 1, seed)
+      this.xi = xi
+    }
+    const fx = x - xi
+    const u = fx * fx * (3 - 2 * fx)
+    const top = this.a + (this.b - this.a) * u
+    const bot = this.c + (this.d - this.c) * u
+    return top + (bot - top) * this.v
   }
 }
 
