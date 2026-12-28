@@ -1,12 +1,13 @@
 /** 關卡的測試（整套在看什麼見 util.ts）：危險怎麼影響開船：推、甩、熄火、結冰、被水沖走、看不到 */
 import { describe, expect, it } from 'vitest'
-import { hullSpin, U_G } from '../../src/core/hydro'
+import { hullSpin, NSTRIP, U_G } from '../../src/core/hydro'
 import {
-  bombAt, BOMBS, BURST, envCell, EnvFrame, frameEnv, hazardAt, newHaz, newVentNow, newVolcNow, SMOKE_MAX, surgeNow, ventNow, volcNow, type EnvCell, type SurgeNow,
+  bombAt, BOMBS, BURST, envCell, EnvFrame, frameEnv, hazardAt, newHaz, newVentNow, newVolcNow, SMOKE_MAX, surgeNow, VENT_FLOW, ventNow, volcNow, type EnvCell, type Haz,
+  type SurgeNow,
 } from '../../src/core/level/env'
 import { smokeHeat } from '../../src/core/level/smoke'
-import { BODY_MID, planLevel, SUPER, type LevelPlan, type Volcano, type Zone } from '../../src/core/level/plan'
-import { AFTER_T, COOL, GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../../src/core/world'
+import { BODY_MID, planLevel, SUPER, type LevelPlan, type Vent, type Volcano, type Zone } from '../../src/core/level/plan'
+import { AFTER_T, COOL, GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SCALD, SCALD_TICK, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../../src/core/world'
 import { run, sea } from './util'
 
 /** 這座火山第一次「一下爆開」（衝擊波最強）的噴發是第幾秒開始 */
@@ -456,7 +457,7 @@ describe('關卡：危險怎麼影響開船', () => {
     expect(minK).toBeCloseTo(STALL_K, 5)
   })
 
-  it('被火山打到船殼也受損（跟撞岩壁同一個量表，儀表閃一下）；熱泉噴不會', () => {
+  it('火山從下面噴（噴發柱、衝擊波）扣船底，火山彈扣船殼，儀表閃一下；熱泉只慢慢扣船底，比火山慢很多', () => {
     // 超級火山：火山彈飛得最遠
     const big = bigOne(SUPER)
     const hurt = (dx: number): World => {
@@ -471,28 +472,96 @@ describe('關卡：危險怎麼影響開船', () => {
       })
       return w
     }
-    // 衝擊波掃過（30 公尺）、再遠一點還會被火山彈打到（70 公尺）
+    // 衝擊波掃過（遠到 70 公尺都有）
     for (const dx of [30, 70]) {
       const w = hurt(dx)
-      expect(w.dent, `${dx} 公尺`).toBeGreaterThan(0.02)
-      expect(w.dentHit).toBeGreaterThan(0.01)
+      expect(w.belly, `${dx} 公尺`).toBeGreaterThan(0.02)
+      expect(w.bellyHit).toBeGreaterThan(0.01)
+      expect(w.dent).toBe(0)
     }
-    // 熱泉：一直被噴、往上推，船殼不會受損（地熱只會推、燙，不會撞壞船）
+    // 火山彈：衝擊波過了以後，停在一顆飛過來的火山彈前面
+    const c: Volcano = {
+      x: 0, y: 0, floor: -40, h: 40, halfL: 80, halfR: 80, crater: 5, s: 5, period: 50, phase: 0, seed: 3,
+      flowL: 0, flowR: 0, fume: 0, degas: 0, clock: 3, quiet: 0, lag: 0, lagMax: 0, top: 1e3,
+    }
+    const cn = newVolcNow()
+    const b = { x: 0, y: 0, r: 0, v: 0, vx: 0, vy: 0 }
+    const H = newHaz()
+    const only: LevelPlan = { ...planLevel(1), vents: [], volcanoes: [c], floes: [], veils: [], zones: [], charges: [] }
+    let bombs = 0
+    for (let s = 0; s < 600 && bombs < 3; s += 0.05) {
+      if (volcNow(c, s, cn).sh > 0) continue
+      for (let k = 0; k < BOMBS && bombs < 3; k++) {
+        if (!bombAt(cn, k, b)) continue
+        hazardAt(only, b.x, b.y, 0, 0, s, H)
+        // 噴發柱也碰得到的地方不算（那是從下面噴的）
+        if (!H.bomb || H.wy.some((u) => u !== 0)) continue
+        bombs++
+        const q = alone(c)
+        q.faults.rearm.fill(Infinity)
+        q.t = s - 1 / 60
+        q.teleport(b.x, b.y)
+        q.step(1 / 60)
+        expect(q.dent).toBeGreaterThan(0.02)
+        expect(q.dentHit).toBeGreaterThan(0.01)
+        expect(q.belly).toBe(0)
+      }
+    }
+    expect(bombs).toBe(3)
+    // 熱泉：停在上面 20 秒（噴一下停一下，不是一直噴），船殼沒事，船底一秒最多扣 SCALD
     const plan = planLevel(1)
-    const v = plan.vents.find((q) => q.dir > 0)!
-    const o = newVentNow()
-    let t = 0
-    while (t < 300 && ventNow(v, t, o).a < 0.5) t += 0.05
-    const w = new World(1, 0, { ...plan, vents: [v], volcanoes: [] })
+    const v = plan.vents.filter((q) => q.dir > 0).reduce((x, y) => (y.w > x.w ? y : x))
+    const w = new World(1, 0, { ...plan, vents: [v], volcanoes: [], floes: [], veils: [], zones: [], charges: [] })
     w.terrain.sdf = () => 100
     w.autoPing = false
-    w.teleport(v.x + 8, v.y + 3 - BODY_MID)
-    w.t = t
-    run(w, 4, () => {
-      w.input.x = 1e-4
-      w.input.y = -1
+    w.teleport(v.x, v.y + 4)
+    run(w, 20, () => {
+      w.sub.x = v.x
+      w.sub.y = v.y + 4
+      w.sub.vx = w.sub.vy = 0
     })
     expect(w.dent).toBe(0)
+    expect(w.belly).toBeGreaterThan(0)
+    expect(w.belly).toBeLessThanOrEqual(20 * SCALD + SCALD_TICK)
+  })
+
+  it('熱泉不會把船掀到倒過來（使用者要的）：疊在一起的水流照動量合、最快 VENT_FLOW；火山沒有這個上限', () => {
+    const plan = planLevel(1)
+    const o = newVentNow()
+    const a = newHaz()
+    const b = newHaz()
+    let n = 0
+    for (const v of plan.vents) {
+      let t = 0
+      while (t < 200 && ventNow(v, t, o).a < 0.5) t += 0.05
+      if (v.dir < 0 || t >= 200) continue
+      const at = (vents: Vent[], H: Haz): Haz => hazardAt({ ...plan, vents, volcanoes: [], zones: [] }, v.x + 6, v.y + 8, 0, 0, t, H)
+      at([v], a)
+      at([v, v], b)
+      for (let i = 0; i < NSTRIP; i++) {
+        expect(a.wy[i]).toBeLessThanOrEqual(VENT_FLOW)
+        // 兩道一樣快的合起來推力是兩倍 = 水流 √2 倍（以前直接相加是兩倍快、四倍的力）
+        expect(b.wy[i]).toBeCloseTo(Math.min(VENT_FLOW, Math.SQRT2 * a.wy[i]), 9)
+        if (a.wy[i] > 0 && b.wy[i] < VENT_FLOW) n++
+      }
+    }
+    expect(n).toBeGreaterThan(10)
+    const big = bigOne(SUPER)
+    const t = firstBurst(big)
+    let fast = 0
+    for (let s = 0; s < 3; s += 0.1) fast = Math.max(fast, ...hazardAt({ ...plan, vents: [], volcanoes: [big], zones: [] }, big.x, big.y + 6, 0, 0, t + s, a).wy)
+    expect(fast).toBeGreaterThan(1.5 * VENT_FLOW)
+    // 三個七十多公尺高的熱泉一起噴船尾的地方（以前停在這裡兩秒就被掀到 146°）：會斜，不會倒過來
+    const w = new World(20, 0, planLevel(20))
+    const p = { x: 0, y: 0 }
+    w.autoPing = false
+    w.level!.pointAt(940, p)
+    w.teleport(p.x, p.y, w.level!.faceAt(940))
+    let top = 0
+    run(w, 60, () => (top = Math.max(top, Math.abs(w.tilt))))
+    expect(top).toBeGreaterThan(0.3)
+    expect(top).toBeLessThan(1.3)
+    expect(w.wrecks).toBe(0)
   })
 
   it('冷的水裡螺旋槳結冰：越結越多、推力變小、開不快；全速前後切換震掉一些（3 秒一次）；離開冷水慢慢化掉', () => {

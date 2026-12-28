@@ -211,6 +211,9 @@ for (let r = 1; r <= MAUL_ROUNDS; r++) {
   }
   SPOT_HOW.push(a)
 }
+/** 船底裂開（Faults.low）：三處都是裂縫 */
+const LOW_HOW: string[] = []
+for (let i = 1; i <= SPOTS; i++) LOW_HOW.push(`船底裂縫 ${i}／${SPOTS}：在畫面上小範圍左右來回，沿著裂縫焊，停下來會冷掉`)
 /** 點火：先兩組點火碼（跟開機圖形一樣一筆畫），最後按住發動 */
 const IGN_BOOT_HOW: string[] = []
 for (let r = 0; r < BOOT_ROUNDS; r++) IGN_BOOT_HOW.push(`點火 ${r + 1}／${BOOT_ROUNDS + 1}：手指不放、照圖一筆畫出點火圖形（畫錯、放開這一組重來）`)
@@ -321,7 +324,7 @@ export class GesturePrompt {
     for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
     const br = Math.min(BOOT_ROUNDS - 1, F.bootR)
     setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[br]
-      : k === FAULT.BREACH ? (!F.igniting || done ? SPOT_HOW[F.rounds - 1][F.spotNo]
+      : k === FAULT.BREACH ? (!F.igniting || done ? F.low ? LOW_HOW[F.spotNo] : SPOT_HOW[F.rounds - 1][F.spotNo]
         : F.sev[FAULT.SHOCK] > 0 ? (F.ignBoot ? IGN_BOOT_HOW_Z[br] : IGNITE_HOW_Z) : F.ignBoot ? IGN_BOOT_HOW[br] : IGNITE_HOW) : HOW_TOUCH[k])
     // 開機圖形、點火圖形、舵卡死不畫進度條：卡片上看得到畫到哪裡、按到哪一個（說明寫第幾組），矮的手機上省一行
     this.progress(row, k === FAULT.JAM || (k === F.bootFor && !done) ? -1 : this.progOf(w, k, R))
@@ -355,7 +358,7 @@ export class GesturePrompt {
     switch (k) {
       case FAULT.TANGLE: return f(SCRUB, 0.05)
       case FAULT.FREEZE: return f(TAP, 0.1)
-      case FAULT.BREACH: return w.faults.spotK === 0 ? f(WELD, 0.1) : f(RUB, 0.07)
+      case FAULT.BREACH: return w.faults.onHole ? f(WELD, 0.1) : f(RUB, 0.07)
       case FAULT.POWER: return HOLD[R.pad === FAULT.POWER && R.fingers > 0 ? 1 + Math.min(4, Math.floor(R.charge * 5)) : 0]
     }
     return ''
@@ -418,7 +421,7 @@ export class GesturePrompt {
     if (!on) return
     const i = Math.min(SPOTS - 1, F.spotK)
     // 排成一圈還是一條：裂縫多長照畫面的比例（一公尺幾個像素），兩種都至少是手指畫得到的大小（RING_K、CRACK_K）
-    const crack = i > 0
+    const crack = !F.onHole
     const unit = Math.min(box.w, box.h)
     const mode = crack
       ? Math.max(1, Math.round((CRACK_HL[F.sev[FAULT.BREACH]] * box.w) / w.viewW), Math.round(CRACK_K * unit))
@@ -462,5 +465,5 @@ export class GesturePrompt {
 /** 破洞：正在補的那一處焊了幾成（洞：畫了幾圈；裂縫：來回了幾趟） */
 function weldFrac(w: World, R: TouchRepair): number {
   if (R.pad !== FAULT.BREACH) return 0
-  return w.faults.spotK === 0 ? Math.abs(R.turn) / (2 * Math.PI * holeTurns(w)) : R.rub / crackRubs(w)
+  return w.faults.onHole ? Math.abs(R.turn) / (2 * Math.PI * holeTurns(w)) : R.rub / crackRubs(w)
 }

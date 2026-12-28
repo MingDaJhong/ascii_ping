@@ -11,7 +11,9 @@
  *   修法：照畫面上的順序按方向鍵（手動校正）；按錯從頭來。拖太久（JAM_WORSEN 秒）沒修好會更嚴重、順序更長
  * - 系統當機（POWER）：火山的衝擊、火山彈打到，電力系統跳掉：聲納、燈全暗，推進器時有時無。
  *   過幾秒會自己恢復（暫時的）；空白鍵抓時機重新開機可以快一點
- * - 船殼破洞（BREACH）：撞岩壁、被火山打到的損傷累積到滿（World.dent，不會自己消退）就裂開，
+ * - 船殼破洞（BREACH）：損傷累積到滿就裂開。船殼（World.dent：撞岩壁、火山彈、被千眼咬）和船底（World.belly：熱泉、火山
+ *   從下面噴）分開算，都不會自己消退，哪一邊滿了就破在哪一邊；同時只會有一個。船底的（low）簡單很多，見 LOW_LEAK。
+ *   船殼的：
  *   船殼上 SPOTS 處要補：一個洞加兩條橫向的裂縫（spotU、spotV；洞最先補：進水最多）。開始進水：越來越重、往下沉，
  *   補好一處進水就慢一點（SPOT_LEAK）；水到 World 的 FLOOD_OFF（兩成半）整艘斷電、沉到底。
  *   鍵盤一處焊幾道（洞 HOLE_PASS 道、裂縫 CRACK_PASS 道，加起來最少 5 道）：每一道軌道上 WELD_MIN～WELD_MAX 個焊點
@@ -56,6 +58,13 @@ export const NEED_ICE = [0, 2, 3, 4]
 export const SPOTS = 3
 export const SPOT_LEAK = [0.5, 0.25, 0.25]
 export const CRACK_HL = [0, 1.3, 1.7, 2.1]
+/**
+ * 船底裂開（Faults.low：熱泉、火山從下面噴的）：船底比整個船殼不耐，比較常破，所以要好修（使用者要的：焊接簡單一點、進水慢一點）。
+ * 只有三條裂縫、沒有大洞，一條焊一道，焊點 2、3、4 個（先做成兩條、總共按 5 下，使用者要再多加一道），
+ * 不管多嚴重游標都照輕微的速度。水也進得慢：三條加起來只有船殼的 LOW_LEAK，輕微的大約 13 秒才斷電（船殼的 4.5 秒），
+ * 馬上修的話不用點火
+ */
+export const LOW_LEAK = 0.35
 /**
  * 破洞：游標掃一趟幾秒（比冰封、當機的 QTE_T 快）、每個焊點多寬（0～1 的比例）、每一處有幾個焊點（照雜湊，洞、裂縫一樣：
  * 使用者指定 2～4 個；外面有水壓，焊起來不輕鬆）。危急的一趟 0.9 秒、每個 0.1：游標在一個焊點上不到 0.1 秒
@@ -229,6 +238,8 @@ export class Faults {
   readonly spotU = new Float64Array(SPOTS)
   readonly spotV = new Float64Array(SPOTS)
   spotK = 0
+  /** 這個破洞是船底裂開（見 LOW_LEAK）：只有三條裂縫，都在船身的下緣 */
+  low = false
   igniting = false
   /** 點火：還在輸入點火碼（輸完才按住發動） */
   ignBoot = false
@@ -324,7 +335,7 @@ export class Faults {
    * 發生故障 k（嚴重程度 sev）：已經有的話取比較嚴重的；剛修好還沒過 REARM 秒、同時已經有 MAX_ACTIVE 種的話不會發生。
    * 回傳有沒有真的發生（或變嚴重）
    */
-  start(k: number, sev: number, t: number): boolean {
+  start(k: number, sev: number, t: number, low = false): boolean {
     sev = Math.max(1, Math.min(3, Math.round(sev)))
     if (this.sev[k] > 0) {
       if (sev <= this.sev[k]) return false
@@ -341,6 +352,7 @@ export class Faults {
     if (k === FAULT.POWER) this.powerLeft = POWER_T[sev]
     if (k === FAULT.BREACH) {
       this.rounds = this.round = 1
+      this.low = low
       this.newSpots(sev)
     }
     if (k === FAULT.FREEZE || k === FAULT.POWER) this.newWindow()
@@ -360,11 +372,12 @@ export class Faults {
   /**
    * 被大火山噴穿（World.wreck）：直接一個最大的破洞，不管隔多久、已經有幾種（剛補好一樣會破）。
    * 別的故障都不用修了：只剩修洞一件事，修好要點火，反正整艘重新開機。
-   * 本來就有破洞的話變成最大的，焊好的不會掉。rounds：要補幾輪（被千眼咬壞的比較久）
+   * 本來就有破洞的話變成最大的，焊好的不會掉；只是船底裂開的話不算，換成船殼的大洞。rounds：要補幾輪（被千眼咬壞的比較久）
    */
   wreck(t: number, rounds = 1): void {
     for (let k = 0; k < this.sev.length; k++) if (k !== FAULT.BREACH && this.sev[k] > 0) this.fixed(k, t)
     this.rearm[FAULT.BREACH] = -Infinity
+    if (this.low) this.sev[FAULT.BREACH] = 0
     this.start(FAULT.BREACH, 3, t)
     // 後面幾輪的道數先算進來：進度條是全部幾輪一起的，不會補到滿了又退回去
     if (rounds <= this.rounds) return
@@ -434,11 +447,12 @@ export class Faults {
   /**
    * 破洞：下一道的焊點（WELD_MIN～WELD_MAX 個：從袋子裡拿，袋子空了裝 2、3、4 各一個再打亂；跟上一道一樣多的話換一個）。
    * 軌道切成幾段、每段裡放一個（不在段的邊上）：不會擠在一起（兩個之間最少隔一段的七成：4 個的時候 0.14，
-   * 跟最寬的焊點一樣，不會黏成一塊）、不會在最邊邊（游標在邊上折返，停留比較久，太好抓）
+   * 跟最寬的焊點一樣，不會黏成一塊）、不會在最邊邊（游標在邊上折返，停留比較久，太好抓）。
+   * 船底的三條裂縫（low）固定 2、3、4 個
    */
   private newWeld(): void {
     const B = this.weldBag
-    if (this.bagK >= B.length) {
+    if (!this.low && this.bagK >= B.length) {
       for (let i = 0; i < B.length; i++) B[i] = WELD_MIN + i
       for (let i = B.length - 1; i > 0; i--) {
         const j = Math.floor(this.rnd() * (i + 1))
@@ -452,7 +466,7 @@ export class Faults {
       }
       this.bagK = 0
     }
-    const n = B[this.bagK++]
+    const n = this.low ? Math.min(WELD_MAX, WELD_MIN + this.spotK) : B[this.bagK++]
     const seg = 0.8 / n
     this.weldN = n
     this.weldHit = 0
@@ -461,14 +475,15 @@ export class Faults {
 
   /**
    * 破洞：船殼上要補的幾處。船身中段（避開船頭的聲納罩、船尾收窄的地方）切成三段，洞在其中一段，兩條裂縫在另外兩段
-   * （不會疊在一起）。洞不要太低（下半部的舊漆、龍骨附近看不清楚）；裂縫橫的，在舷窗那一排的上面或下面
+   * （不會疊在一起）。洞不要太低（下半部的舊漆、龍骨附近看不清楚）；裂縫橫的，在舷窗那一排的上面或下面。
+   * 船底裂開（low）沒有洞：三段各一條裂縫，貼著船身的下緣（再低就轉到鏡頭看不到的那一面了），從船尾往船頭補
    */
   private newSpots(sev: number): void {
     const U0 = -11
     const W = 20 / SPOTS
-    const hb = Math.min(SPOTS - 1, Math.floor(this.rnd() * SPOTS))
+    const hb = this.low ? -1 : Math.min(SPOTS - 1, Math.floor(this.rnd() * SPOTS))
     const hl = CRACK_HL[sev]
-    let j = 1
+    let j = this.low ? 0 : 1
     for (let b = 0; b < SPOTS; b++) {
       const c = U0 + W * (b + 0.5)
       if (b === hb) {
@@ -476,7 +491,7 @@ export class Faults {
         this.spotV[0] = -1.4 + 2.6 * this.rnd()
       } else {
         this.spotU[j] = c + Math.max(0, W / 2 - hl - 0.4) * 2 * (this.rnd() - 0.5)
-        this.spotV[j] = this.rnd() < 0.5 ? -2.5 + 1.2 * this.rnd() : 1.6 + 0.9 * this.rnd()
+        this.spotV[j] = this.low ? -2.5 + 0.6 * this.rnd() : this.rnd() < 0.5 ? -2.5 + 1.2 * this.rnd() : 1.6 + 0.9 * this.rnd()
         j++
       }
     }
@@ -484,9 +499,9 @@ export class Faults {
     this.holeV = this.spotV[0]
     this.spotK = 0
     this.passK = 0
-    this.passN = HOLE_PASS[sev]
+    this.passN = this.low ? CRACK_PASS : HOLE_PASS[sev]
     this.passDone = 0
-    this.passAll = HOLE_PASS[sev] + (SPOTS - 1) * CRACK_PASS
+    this.passAll = this.passN + (SPOTS - 1) * CRACK_PASS
     this.weldN = 0
     this.bagK = this.weldBag.length
     this.igniting = this.ignBoot = false
@@ -497,12 +512,27 @@ export class Faults {
     return (this.round - 1) * SPOTS + Math.min(SPOTS - 1, this.spotK)
   }
 
+  /** 破洞：正在補的是那個大洞嗎（觸控畫圈；不是的話是裂縫，左右來回）。船底裂開的三處都是裂縫 */
+  get onHole(): boolean {
+    return this.spotK === 0 && !this.low
+  }
+
+  /** 破洞：焊接的難度照多嚴重的（WELD_T、WELD_W、觸控的 CRACK_RUBS）；船底的都照輕微的 */
+  get weldSev(): number {
+    return this.low ? 1 : this.sev[FAULT.BREACH]
+  }
+
+  /** 破洞：第 i 處漏得多快（船殼的照 SPOT_LEAK；船底的三條一樣多） */
+  leakAt(i: number): number {
+    return this.low ? LOW_LEAK / SPOTS : SPOT_LEAK[i]
+  }
+
   /** 破洞：這時候進水佔幾成（還沒補的那幾處加起來，正在補的那一處焊好幾道就少幾份；都補好了是 0） */
   get leak(): number {
     if (this.sev[FAULT.BREACH] === 0 || this.igniting) return 0
     let s = 0
-    for (let i = this.spotK; i < SPOTS; i++) s += SPOT_LEAK[i]
-    if (this.spotK < SPOTS && this.passN > 0) s -= (SPOT_LEAK[this.spotK] * this.passK) / this.passN
+    for (let i = this.spotK; i < SPOTS; i++) s += this.leakAt(i)
+    if (this.spotK < SPOTS && this.passN > 0) s -= (this.leakAt(this.spotK) * this.passK) / this.passN
     return s
   }
 
@@ -627,7 +657,7 @@ export class Faults {
 
   /** 游標掃一趟幾秒（破洞比較快） */
   get qteT(): number {
-    return this.qteFor === FAULT.BREACH ? WELD_T[this.sev[FAULT.BREACH]] : QTE_T
+    return this.qteFor === FAULT.BREACH ? WELD_T[this.weldSev] : QTE_T
   }
 
   /** 抓時機的游標在哪裡（0～1，來回掃） */
@@ -639,14 +669,14 @@ export class Faults {
   /** 亮的那一格多寬（照要抓的那種故障的嚴重程度；破洞是每個焊點多寬） */
   get qteW(): number {
     const k = this.qteFor
-    return k < 0 ? 0 : k === FAULT.BREACH ? WELD_W[this.sev[k]] : QTE_W[this.sev[k]]
+    return k < 0 ? 0 : k === FAULT.BREACH ? WELD_W[this.weldSev] : QTE_W[this.sev[k]]
   }
 
   /** 破洞：游標現在在哪一個還沒焊的焊點上（-1 = 沒有；畫面的提示、RouteBot 用，按下去的判定寬一點：weldNear） */
   weldOn(t: number): number {
     if (this.sev[FAULT.BREACH] === 0) return -1
     const p = this.qtePos(t)
-    const hw = WELD_W[this.sev[FAULT.BREACH]] / 2
+    const hw = WELD_W[this.weldSev] / 2
     for (let i = 0; i < this.weldN; i++) if (!(this.weldHit & (1 << i)) && Math.abs(p - this.weldAt[i]) <= hw) return i
     return -1
   }
@@ -669,7 +699,7 @@ export class Faults {
       if (k % 2 === 1) hi = 1
       else lo = 0
     }
-    const hw = WELD_W[this.sev[FAULT.BREACH]] / 2
+    const hw = WELD_W[this.weldSev] / 2
     const p = this.qtePos(t)
     let best = -1
     let bestKey = Infinity

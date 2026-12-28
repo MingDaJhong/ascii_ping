@@ -7,7 +7,7 @@
  *   冰封    連點：敲冰殼，點得夠快裂痕才裂得開，停下來會癒合（裂開一塊 = hit 一次）
  *   破洞    三處一處一處補（core 的 Faults.spotK）：洞一直畫圈，沿著補丁的邊焊（畫滿 HOLE_TURNS 圈；洞越大圈數越多），
  *           畫成來回刷的話燒穿（Faults.burn：這一處重來、水衝進來）；兩條裂縫小範圍左右來回，沿著裂縫焊（來回 CRACK_RUBS 趟；
- *           刷太大、畫成圈不算，不燒穿）。停下來焊道會冷掉（慢慢退回去）。斷電了才補好的話最後點火：按住、轉速到綠色的時候放開
+ *           刷太大、畫成圈不算，不燒穿；船底裂開的三處都是裂縫）。停下來焊道會冷掉（慢慢退回去）。斷電了才補好的話最後點火：按住、轉速到綠色的時候放開
  *   螺旋槳  按住試轉、轉速到綠色的時候放開（Faults.spinStart、spinEnd：跟鍵盤按住、放開空白鍵一樣）
  *   當機    按住：像按住電源鍵重新開機（按滿 HOLD_T 秒 = hit 一次）
  *   過載斷電  一筆畫出開機圖形：像手機重新開機以後畫解鎖圖形。橫 3 直 2 的點上的一條路（core 的開機碼，BOOT_N 步），
@@ -193,7 +193,7 @@ export class TouchRepair {
         this.turn = this.rub = 0
         this.restart(f, t)
       }
-      if (this.spot === 0) this.weld(w, f)
+      if (w.faults.onHole) this.weld(w, f)
       else this.rubWeld(w, f)
     } else if (draws(w, k)) this.trace(w, f)
     else if (k === FAULT.JAM) this.flick(w, f, t)
@@ -424,7 +424,7 @@ export function holeTurns(w: World): number {
   return HOLE_TURNS[w.faults.sev[FAULT.BREACH]] || 1
 }
 export function crackRubs(w: World): number {
-  return CRACK_RUBS[w.faults.sev[FAULT.BREACH]] || 1
+  return CRACK_RUBS[w.faults.weldSev] || 1
 }
 
 /** 觸控板正在修的 k 是畫開機圖形、點火圖形的嗎（過載斷電、破洞的點火碼） */

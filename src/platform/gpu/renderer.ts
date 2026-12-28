@@ -33,7 +33,7 @@ import { relief, RELIEF_N } from '../../core/level/relief'
 import { CLUMP_F } from '../../core/level/smoke'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
 import { FISH_MAX, SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
-import { SubSprite, ZAP_HZ } from '../../core/sub'
+import { CRACKS, SubSprite, ZAP_HZ } from '../../core/sub'
 import { CHUNK, CHUNK_H, CHUNK_HM, CHUNK_M, type Chunk, FLAT, STRIDE, TEX, VSTRIDE, Y0 } from '../../core/terrain'
 import { vnoise2 } from '../../core/noise'
 import type { World } from '../../core/world'
@@ -45,7 +45,7 @@ import {
 } from './glsl'
 
 /** 沒有破洞的裂縫（SubPose.crack 沒寫的時候傳這個） */
-const NO_CRACK = new Float32Array(8)
+const NO_CRACK = new Float32Array(4 * CRACKS)
 /** u_data 一列幾個（魚的回波、魚、氣泡、千眼排在一起） */
 const DATA_W = 1024
 const DATA_N = Blips.MAX + FISH_MAX + Bubbles.MAX + EYES_MAX * EYES_TEX
@@ -822,7 +822,7 @@ export class GpuRenderer {
     pf.f2('u_subK', pose.k, pose.kz)
     pf.f2('u_flipCS', Math.cos(pose.flip), Math.sin(pose.flip)).i('u_flipped', pose.flip !== 0 ? 1 : 0)
     pf.f('u_subIce', pose.ice).f('u_subSnag', pose.snag).f4('u_subHole', pose.hole, pose.holeU, pose.holeV, pose.holeFix ?? 0).f('u_subZap', pose.zap ?? 0).i('u_zapK', Math.floor(pose.t * ZAP_HZ))
-    pf.v4('u_subCrack', pose.crack ?? NO_CRACK).f('u_subWear', pose.wear ?? 0)
+    pf.v4('u_subCrack', pose.crack ?? NO_CRACK).f2('u_subWear', pose.wear ?? 0, pose.belly ?? 0)
     this.bind(pf, 'u_tab', 'tab')
     pf.i2('u_tabN', tab.nu, tab.nv).f('u_tabRes', tab.res)
     pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).f('u_sonar', pose.sonar ?? 1).i('u_lightOn', pose.light ? 1 : 0).i('u_power', pose.power ? 1 : 0)

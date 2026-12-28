@@ -202,6 +202,13 @@ export const PLUME_MAX = 60
 export const BRINE_PUSH = 0.1
 /** 熱泉最多把潛水艇往上推到多快（公尺／秒，噴得越高越快；再快就不推了） */
 export const ventVmax = (h: number): number => 6 + 0.15 * h
+/**
+ * 熱泉的水沖在船身上最快多快（公尺／秒；讓船身轉的那一份，Haz.wy），好幾道疊在一起也一樣。真的黑煙囪大約 1～5 m/s，遊戲誇張一點。
+ * 船停著、只有一頭被最久的那一種一直噴，最多斜六十度左右，不會整艘掀過去。以前沒有上限、疊在一起的直接把流速相加，
+ * 有的地方算出 44 m/s：每三十關大約有一關被掀到倒過來十幾秒，不扣船殼也沒有東西要修，只能等（使用者決定拿掉）。
+ * 火山沒有這個上限：被火山噴到倒過來就是噴穿（world.ts 的 WRECK_JET）
+ */
+export const VENT_FLOW = 8
 /** 熱泉加起來最多熱多少（每秒）：散熱 0.35 × 溫度，所以溫度最多 0.4，不會停機 */
 export const VENT_BURN = 0.14
 /**
@@ -637,6 +644,7 @@ export interface Haz {
   /**
    * 船身每一段（hydro.ts 的 STRIP_U，照畫面上斜的角度擺）那裡的水往上流多快（m/s）：熱泉、噴發柱。
    * World 照這個算每一段的阻力讓船身轉（hullSpin）：只噴到一頭的話那一頭翹起來；整艘泡在一樣快的水裡不轉。
+   * 好幾道水柱疊在一起的時候照動量合（流速的平方相加再開根號），不是流速直接相加：兩道一樣快的合起來推的力是兩倍，不是四倍
    * 冷泉的鹵水是慢慢往下滴的（1 m/s 以下），阻力是平方的，不到熱泉的百分之一：不算
    */
   wy: Float64Array
@@ -652,13 +660,15 @@ export interface Haz {
   shock: number
   turb: number
   burn: number
+  /** 熱泉的熱水噴在船底噴得多滿（0～1：噴多強 × 噴到幾成，好幾個一起噴加起來最多 1）：World 照這個慢慢扣船底（SCALD） */
+  scald: number
   sink: number
   bomb: number
   /** 船身有幾成在海中斷崖（輕的水）裡（0～1）：畫面上船下面的 ▼▼（ui/sink-mark.ts） */
   cliff: number
 }
 
-export const newHaz = (): Haz => ({ hit: 0, jet: 0, volc: 0, tq: 0, wy: new Float64Array(NSTRIP), ax: 0, ay: 0, ux: 0, uy: 0, flow: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, sink: 0, bomb: 0, cliff: 0 })
+export const newHaz = (): Haz => ({ hit: 0, jet: 0, volc: 0, tq: 0, wy: new Float64Array(NSTRIP), ax: 0, ay: 0, ux: 0, uy: 0, flow: 0, drag: 0, cold: 0, heat: 0, shock: 0, turb: 0, burn: 0, scald: 0, sink: 0, bomb: 0, cliff: 0 })
 
 const vTmp = newVentNow()
 const cTmp = newVolcNow()
@@ -691,7 +701,7 @@ const turbN = (t: number, seed: number): number => vnoise1(t * 3.1, seed)
 export function hazardAt(
   plan: LevelPlan, x: number, y: number, vx: number, vy: number, t: number, o: Haz, volcOnly = false, ang = 0, kk = 1,
 ): Haz {
-  o.ax = o.ay = o.ux = o.uy = o.flow = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.sink = o.bomb = o.hit = o.jet = o.volc = o.tq = o.cliff = 0
+  o.ax = o.ay = o.ux = o.uy = o.flow = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.scald = o.sink = o.bomb = o.hit = o.jet = o.volc = o.tq = o.cliff = 0
   o.wy.fill(0)
   // 船身每一段在哪裡：跟畫面一樣繞 BODY_MID 轉（world.ts 的 poseInto），朝左的話船頭在左邊
   const ca = Math.cos(ang)
@@ -737,14 +747,16 @@ export function hazardAt(
     if (s.a <= 0) continue
     const hot = v.dir > 0
     const vmax = ventVmax(v.h)
-    // 船身每一段那裡的水往上流多快：噴口最快（vmax），往旁邊、往上慢下來（跟推力一樣的形狀）
+    // 船身每一段那裡的水往上流多快：噴口最快（vmax），往旁邊、往上慢下來（跟推力一樣的形狀）。先加平方，全部加完再開根號
     if (hot) {
       for (let i = 0; i < NSTRIP; i++) {
         const h = SY[i] - v.y
         if (h < 0 || h > v.h) continue
         const wd = (2.5 + 0.3 * h) * (v.w / 1.6)
         const dx = Math.abs(SX[i] - v.x)
-        if (dx < wd) o.wy[i] += vmax * s.a * (1 - dx / wd) * Math.sqrt(1 - h / v.h)
+        if (dx >= wd) continue
+        const q = vmax * s.a * (1 - dx / wd)
+        o.wy[i] += q * q * (1 - h / v.h)
       }
     }
     let k = 0
@@ -767,8 +779,11 @@ export function hazardAt(
     if (v.dir > 0) {
       o.heat += 0.6 * s.a * k
       vb += 0.12 * s.a * k
+      o.scald += s.a * k
     } else o.cold += 0.45 * s.a * k
   }
+  o.scald = Math.min(1, o.scald)
+  for (let i = 0; i < NSTRIP; i++) o.wy[i] = Math.min(VENT_FLOW, Math.sqrt(o.wy[i]))
   // 熱泉：再怎麼噴也只熱到一半以下（火山才會過熱停機）；一串一起噴的時候推力加起來有上限
   // （再大的話被壓在天花板上，碰撞每一步推出來的追不上，會陷進岩石裡）
   o.burn += Math.min(VENT_BURN, vb)
@@ -793,7 +808,8 @@ export function hazardAt(
         const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
         const dx = Math.abs(SX[i] - c.x)
         if (dx >= wd) continue
-        o.wy[i] += vmax * s.erupt * (1 - dx / wd) * (1 - h / s.H)
+        const q = vmax * s.erupt * (1 - dx / wd) * (1 - h / s.H)
+        o.wy[i] = Math.sqrt(o.wy[i] * o.wy[i] + q * q)
         o.volc = 1
       }
       let k = 0

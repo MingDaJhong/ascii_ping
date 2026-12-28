@@ -2,11 +2,12 @@
  * 故障與緊急搶修（core/fault.ts、World）：每一種都修得好、修法要真的照規則按、惡化、公平（同時最多兩種、修好隔一陣子才會再來）、
  * 冰封、撞擊的嚴重程度分佈、海流扳舵、被大火山噴穿（直接進水斷電，只剩修洞）、被千眼咬滿三口（補兩輪）、
  * 撞岩壁的損傷（不會消退、滿了破洞）、破洞三處（焊點、進度）、進水往下沉、兩成半斷電沉到底以後一樣修得好（點火碼、發動）、
+ * 船底跟船殼分開（熱泉、火山從下面噴的扣船底，滿了裂開三條縫，比船殼的好修、進水慢）、
  * 一次只修一種、帶電的礦石充電壓（滿了過載斷電、輸入開機碼、開機以後聲納重新啟動；剛好破洞斷電的話跟點火合併）。
  */
 import { describe, expect, it } from 'vitest'
 import {
-  BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, CRACK_PASS, DONE_SHOW, FAULT, Faults, FLOOD_T, HOLE_PASS, IGN_T, impactFault, JAM_WORSEN, KEY_ORDER,
+  BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, CRACK_PASS, DONE_SHOW, FAULT, Faults, FLOOD_T, HOLE_PASS, IGN_T, impactFault, JAM_WORSEN, KEY_ORDER, LOW_LEAK,
   MAUL_ROUNDS, MAX_ACTIVE, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T, NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, SPOT_LEAK, SPOTS, TANGLE_WORSEN,
   WELD_EARLY, WELD_LATE, WELD_MAX, WELD_MIN, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
@@ -16,7 +17,7 @@ import { PLATE_LEFT } from '../src/core/level/loot'
 import { planLevel, SUPER, type LevelPlan, type Volcano, type Zone } from '../src/core/level/plan'
 import { TMAT } from '../src/core/terrain'
 import {
-  BITE_DENT, DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOMAP, VOLT_NOPING, World, WRECK_JET,
+  BITE_DENT, DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SCALD, SCALD_TICK, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOMAP, VOLT_NOPING, World, WRECK_JET,
 } from '../src/core/world'
 
 const step = (F: Faults, t0: number, s: number, throttle = 0): number => {
@@ -318,6 +319,48 @@ describe('故障：修法', () => {
       for (let i = 1; i < ns.length; i++) expect(ns[i], `種子 ${seed}`).not.toBe(ns[i - 1])
       for (let r = 0; r + R <= ns.length; r += R) expect([...ns.slice(r, r + R)].sort()).toEqual(round)
     }
+  })
+
+  it('船底裂開比船殼破洞好修：只有三條裂縫、沒有大洞，一條焊一道、焊點 2、3、4 個；多嚴重游標都照輕微的；進水也慢很多（使用者要的）', () => {
+    for (const sev of [1, 2, 3]) {
+      const F = new Faults(7)
+      step(F, 0, 0.1)
+      expect(F.start(FAULT.BREACH, sev, 0.1, true)).toBe(true)
+      expect(F.low).toBe(true)
+      // 三條都貼著船身的下緣，從船尾排到船頭
+      for (let i = 0; i < SPOTS; i++) {
+        expect(F.spotV[i]).toBeLessThan(-1.8)
+        if (i > 0) expect(F.spotU[i]).toBeGreaterThan(F.spotU[i - 1])
+      }
+      // 就算都不修，斷電也比同樣嚴重的船殼破洞晚兩倍以上
+      expect(F.leak).toBeCloseTo(LOW_LEAK, 9)
+      expect(LOW_LEAK).toBeLessThan(0.5)
+      const ns: number[] = []
+      let t = 1
+      for (let i = 0; i < SPOTS; i++) {
+        expect(F.spotK).toBe(i)
+        expect(F.onHole).toBe(false)
+        expect(F.leak).toBeCloseTo((LOW_LEAK * (SPOTS - i)) / SPOTS, 9)
+        expect(F.prog[FAULT.BREACH]).toBeCloseTo(i / SPOTS, 9)
+        expect(F.qteT).toBe(WELD_T[1])
+        expect(F.qteW).toBe(WELD_W[1])
+        ns.push(F.weldN)
+        for (let k = F.weldN; k > 0; k--) t = hitQte(F, t + 0.05)
+      }
+      expect(ns).toEqual([2, 3, 4])
+      expect(F.has(FAULT.BREACH)).toBe(false)
+      // 下一次是船殼的話，一樣有大洞
+      step(F, t, REARM + 1)
+      expect(F.start(FAULT.BREACH, sev, t + REARM + 1)).toBe(true)
+      expect(F.low).toBe(false)
+      expect(F.onHole).toBe(true)
+      expect(F.leak).toBeCloseTo(1, 9)
+    }
+    // 觸控一條一次補好
+    const F = new Faults(7)
+    F.start(FAULT.BREACH, 2, 0, true)
+    for (let i = 0; i < SPOTS; i++) F.hit(FAULT.BREACH, 1 + i)
+    expect(F.has(FAULT.BREACH)).toBe(false)
   })
 
   it('斷電了才補好要點火：先兩組點火碼（跟開機碼同一套），再按住發動、轉速到綠色放開；點火碼沒輸完空白鍵沒用（不會燒穿）；焊完那一下演 DONE_SHOW 秒', () => {
@@ -774,6 +817,103 @@ describe('撞岩壁的損傷、破洞、進水', () => {
   })
 })
 
+describe('船底：熱泉、火山從下面噴的（跟船殼分開算、分開破、分開修，使用者要的）', () => {
+  /** 一直停在第 1 關最粗的那個熱泉上面（四周沒有岩石、沒有別的危險） */
+  const onVent = (): { w: World; hold: () => void } => {
+    const plan = planLevel(1)
+    const v = plan.vents.filter((q) => q.dir > 0).reduce((a, b) => (b.w > a.w ? b : a))
+    const w = new World(1, 0, { ...plan, vents: [v], volcanoes: [], floes: [], veils: [], zones: [], charges: [], cliffs: [] })
+    w.terrain.sdf = () => 100
+    w.autoPing = false
+    w.teleport(v.x, v.y + 4, 1)
+    const hold = (): void => {
+      w.sub.x = v.x
+      w.sub.y = v.y + 4
+      w.sub.vx = w.sub.vy = 0
+    }
+    return { w, hold }
+  }
+
+  it('一直被熱泉噴：一格一格扣船底，船殼沒事；噴滿 1 / SCALD 秒扣光，從船底裂開；船不會被掀翻', () => {
+    const { w, hold } = onVent()
+    let full = 0
+    let tilt = 0
+    let last = 0
+    while (!w.faults.has(FAULT.BREACH) && w.t < 400) {
+      hold()
+      w.step(1 / 30)
+      full += w.haz.scald / 30
+      tilt = Math.max(tilt, Math.abs(w.tilt))
+      if (w.belly === last) continue
+      // 滿一格才扣一次：船旁邊的船底那一條一下一下掉，看得到正在扣
+      expect(w.belly - last).toBeCloseTo(Math.min(SCALD_TICK, 1 - last), 6)
+      expect(w.t - w.bellyT).toBeLessThan(0.04)
+      last = w.belly
+    }
+    expect(w.belly).toBe(1)
+    expect(w.dent).toBe(0)
+    expect(full).toBeGreaterThan(1 / SCALD - 0.5)
+    expect(full).toBeLessThan(1 / SCALD + 1.5)
+    expect(w.faults.low).toBe(true)
+    expect(tilt).toBeLessThan(1.2)
+  })
+
+  it('哪一邊滿了就破哪一邊，修好也只補那一邊；船底的只有三條裂縫、馬上修不會斷電，船殼的有大洞', () => {
+    const w = new World(1, 0, { ...planLevel(1), charges: [] })
+    w.autoPing = false
+    const F = w.faults
+    const bot = new RouteBot(w.level!)
+    const fix = (): void => {
+      const end = w.t + 60
+      while (F.has(FAULT.BREACH) && w.t < end) run(w, 0.2, () => bot.drive(w))
+      expect(F.has(FAULT.BREACH)).toBe(false)
+    }
+    w.dent = 0.7
+    w.belly = 1
+    run(w, 0.1)
+    expect(F.has(FAULT.BREACH)).toBe(true)
+    expect(F.low).toBe(true)
+    let p = w.pose()
+    expect(p.hole).toBe(0)
+    for (let i = 0; i < SPOTS; i++) expect(p.crack![4 * i + 2]).toBeGreaterThan(0)
+    fix()
+    expect(w.blackouts).toBe(0)
+    expect(w.belly).toBe(PATCH_LEFT)
+    expect(w.dent).toBeCloseTo(0.7, 9)
+    run(w, REARM + 1)
+    w.dent = 1
+    run(w, 0.1)
+    expect(F.has(FAULT.BREACH)).toBe(true)
+    expect(F.low).toBe(false)
+    p = w.pose()
+    expect(p.hole).toBeGreaterThan(0)
+    // 第 0 處是洞，不是裂縫
+    expect(p.crack![2]).toBe(0)
+    for (let i = 1; i < SPOTS; i++) expect(p.crack![4 * i + 2]).toBeGreaterThan(0)
+    fix()
+    expect(w.dent).toBe(PATCH_LEFT)
+    expect(w.belly).toBe(PATCH_LEFT)
+  })
+
+  it('正在漏水的時候兩邊都不再扣：不會剛焊好這邊，那邊馬上又破', () => {
+    const { w, hold } = onVent()
+    w.belly = 0.5
+    w.debugFault('breach', 1)
+    let full = 0
+    run(w, 40, () => {
+      hold()
+      full += w.haz.scald / 30
+    })
+    expect(full).toBeGreaterThan(3)
+    expect(w.faults.has(FAULT.BREACH)).toBe(true)
+    expect(w.belly).toBe(0.5)
+    const v = onVent().w
+    v.debugFault('belly', 1)
+    v.bitten(1, 0, false)
+    expect(v.dent).toBe(0)
+  })
+})
+
 describe('帶電的礦石、電壓、過載斷電（在世界裡）', () => {
   /** 船頭前面一道帶電的牆（x = 20）：往右開就撞上去 */
   const charged = (): World => {
@@ -1027,7 +1167,7 @@ describe('故障：被大火山噴穿（直接進水 100%，只剩修洞一件�
     expect(others(w)).toBe(0)
   })
 
-  it('擦到邊、小的火山只會慢慢扣船殼；被火山噴到倒過來（多小的都算）也會噴穿；沒有火山自己倒過來不算', () => {
+  it('擦到邊、小的火山只會慢慢扣船底；被火山噴到倒過來（多小的都算）也會噴穿；沒有火山自己倒過來不算', () => {
     // 找一個擦得到邊的地方（噴發柱碰得到、但不是整艘在裡面）
     const edge = beside(BIG, 0)
     const H = newHaz()
@@ -1049,7 +1189,7 @@ describe('故障：被大火山噴穿（直接進水 100%，只剩修洞一件�
     const small = beside(SMALL, 0)
     run(small, 12)
     expect(small.wrecks).toBe(0)
-    expect(small.dent).toBeGreaterThan(0.1)
+    expect(small.belly).toBeGreaterThan(0.1)
     const flipped = beside(SMALL, 0)
     flipped.debugFault('tilt=100')
     run(flipped, 3)
@@ -1086,6 +1226,25 @@ describe('故障：被大火山噴穿（直接進水 100%，只剩修洞一件�
     })
     expect(safe).toBeGreaterThan(15)
     expect(w.wrecks).toBeGreaterThan(1)
+  })
+
+  it('船底本來就裂著又被噴穿：換成整個船殼的大洞（不會用船底的簡單修法混過去）；大修好了船底也一起補，不會馬上又裂', () => {
+    const w = beside(BIG, 0)
+    const F = w.faults
+    w.debugFault('belly', 1)
+    expect(F.low).toBe(true)
+    run(w, 3)
+    expect(w.wrecks).toBe(1)
+    expect(F.low).toBe(false)
+    expect(F.onHole).toBe(true)
+    expect(F.sev[FAULT.BREACH]).toBe(3)
+    expect(w.pose().hole).toBeGreaterThan(0)
+    const bot = new RouteBot(w.level!)
+    const end = w.t + 90
+    while (F.has(FAULT.BREACH) && w.t < end) run(w, 0.2, () => bot.drive(w))
+    expect(F.has(FAULT.BREACH)).toBe(false)
+    expect(w.dent).toBe(PATCH_LEFT)
+    expect(w.belly).toBe(PATCH_LEFT)
   })
 
   it('撿到的鋼板擋得下來：不噴穿，量表退到 PLATE_LEFT，那一次噴發都打不壞船', () => {

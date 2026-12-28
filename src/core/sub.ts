@@ -75,14 +75,15 @@ export interface SubPose {
   holeV: number
   holeFix?: number
   /**
-   * 破洞的兩條橫向裂縫（每條 4 個數：u、v、半長（0 = 沒有）、焊好了沒（1 = 一條焊道）；沒寫是沒有）。
-   * GPU 照這個排成兩個 vec4（u_subCrack）
+   * 橫向的裂縫，CRACKS 條（每條 4 個數：u、v、半長（0 = 沒有）、焊好了沒（1 = 一條焊道）；沒寫是沒有）：
+   * 船殼破洞的是第 1、2 條（第 0 處是洞），船底裂開的三條都是。GPU 照這個排成 CRACKS 個 vec4（u_subCrack）
    */
   crack?: Float32Array
   /** 船殼上的電弧（0～1：碰到帶電的礦石閃一下、過載斷電的時候一直亂竄；World.zap；沒寫是 0） */
   zap?: number
-  /** 船殼被撞得多爛（0～1，World.dent：撞岩壁、被火山打到累積，不會消退；沒寫是 0）：刮痕、凹痕、破得很慘的撕裂 */
+  /** 船殼、船底被弄得多爛（0～1，World.dent、World.belly，不會消退；沒寫是 0）：刮痕、凹痕、破得很慘的撕裂。船底的只畫在下緣 */
   wear?: number
+  belly?: number
   /**
    * 聲納能不能發（World.sonarReady；沒寫是 1）：1 可以；0 發不出去（沒電、當機、電壓干擾），船頭的聲納罩暗掉；
    * 中間是過載斷電開機以後重新啟動到哪裡（聲納罩慢慢亮回來，好了的那一下跳回原本的亮度）
@@ -397,7 +398,7 @@ export class SubSprite {
   /** 跟 shadeSub() 一樣（畫面座標 X、V）：是潛水艇的話回傳 true，亮度、材質在 HIT */
   shade(X: number, V: number, p: SubPose, mps: number): boolean {
     const hit = this.shadeBody(X, V, p, mps)
-    if (p.ice <= 0 && p.snag <= 0 && p.hole <= 0 && !(p.zap! > 0) && !hasCrack(p) && !(p.wear! > WEAR_SCR)) return hit
+    if (p.ice <= 0 && p.snag <= 0 && p.hole <= 0 && !(p.zap! > 0) && !hasCrack(p) && !(p.wear! > WEAR_SCR) && !(p.belly! > WEAR_SCR)) return hit
     // 冰殼、纏住的東西、破洞、電弧疊在上面（照局部座標：轉身、翻到一半的時候用命中點的 u；正側面看的時候 u 就是 X × k）
     const u = hit && (p.kz > 1e-6 || p.kz < -1e-6) ? HU : X * p.k
     return overlay(hit, u, V, p, mps)
@@ -433,8 +434,10 @@ export const SNAG_V = 4.6
 export const HOLE_EDGE = 0.32
 export const CRACK_R = 2.8
 export const PATCH_K = 1.4
+/** 船身上最多幾條裂縫（船底裂開：三條） */
+export const CRACKS = 3
 /**
- * 船殼被撞得多爛（wear = World.dent）：越撞越破。只往裡面壞（變暗、刮花、凹下去），不往外長：
+ * 船殼被撞得多爛（wear = World.dent；下緣還要看船底 belly = World.belly，見 wearAt）：越撞越破。只往裡面壞（變暗、刮花、凹下去），不往外長：
  * 畫面上的船身跟碰撞框差不多大（tests/level/ 查），往外長的話看起來會陷進岩壁。
  *   WEAR_SCR 以上   刮痕：沿著船身的細線（刮過岩壁、漆刮掉露出亮的鋼板），越破範圍越大
  *   WEAR_DENT 以上  凹痕：一塊一塊暗的（凹下去照不到光），上緣一條亮邊（彎起來的鋼板邊），越破越多越大
@@ -445,6 +448,9 @@ export const PATCH_K = 1.4
 export const WEAR_SCR = 0.12
 export const WEAR_DENT = 0.35
 export const WEAR_TEAR = 0.75
+/** 船底的損傷畫在哪裡：BELLY_V 以下（局部座標 v），往下 BELLY_FADE 公尺慢慢變到最多 */
+export const BELLY_V = -0.6
+export const BELLY_FADE = 1.2
 
 /**
  * 船殼上的電弧（zap 0～1）：每秒換 ZAP_HZ 次形狀（雜湊的種子跟著換：一下在這裡、一下在那裡，像電在船殼上亂竄）；
@@ -459,7 +465,7 @@ export const ZAP_HZ = 14
  * - 船殼的破洞（hole：半徑）：洞口照方向起伏（撕開的形狀），洞裡是黑的（灌滿了水）；外面一圈翻起來的鐵皮（撕開的地方露出
  *   亮的鋼板，比船殼亮：下半部是鏽色的舊漆，用鏽色的話看不出來），再外面幾條放射狀的裂縫（照方向的雜訊：同一個方向一整條，
  *   越外面越細）。冰殼上也看得到（冰被撞破了）。補好了（holeFix）是一塊方的補丁（比船殼暗一點的平鋼板），四邊一圈亮的焊道
- * - 破洞的兩條橫向裂縫（crack）：彎彎曲曲的一條（照 u 的雜訊上下偏），中間粗、兩頭細；裂開的時候中間黑的、上緣一條亮的
+ * - 破洞、船底的橫向裂縫（crack）：彎彎曲曲的一條（照 u 的雜訊上下偏），中間粗、兩頭細；裂開的時候中間黑的、上緣一條亮的
  *   撕開的邊，焊好了變成一條比船殼亮的焊道（一節一節的紋路）
  * 回傳這個取樣點是不是潛水艇（GLSL 的 subOverlay 照抄）
  */
@@ -478,7 +484,10 @@ export function overlay(hit: boolean, u: number, v: number, p: SubPose, mps: num
     }
   }
   if (!hit) return false
-  if (p.wear! > WEAR_SCR && (HIT.m === MAT.HULL || HIT.m === MAT.HULL_RUST)) wear(u, v, p.wear!, mps)
+  if (HIT.m === MAT.HULL || HIT.m === MAT.HULL_RUST) {
+    const w = wearAt(v, p)
+    if (w > WEAR_SCR) wear(u, v, w, mps)
+  }
   if (p.ice > 0) {
     const n = vnoise2(u * 0.45, v * 0.8, 31) * 0.75 + vnoise2(u * 1.7, v * 2.2, 33) * 0.25
     if (n < p.ice * 1.2 - 0.1) {
@@ -488,13 +497,17 @@ export function overlay(hit: boolean, u: number, v: number, p: SubPose, mps: num
       HIT.m = MAT.ICE
     }
   }
-  if (p.crack) {
-    crack(u, v, p.crack, 0, mps)
-    crack(u, v, p.crack, 1, mps)
-  }
+  if (p.crack) for (let i = 0; i < CRACKS; i++) crack(u, v, p.crack, i, mps)
   if (p.hole > 0) hole(u, v, p, mps)
   if (p.zap! > 0) zap(u, v, p, mps)
   return true
+}
+
+/** 高度 v 的地方多爛：船殼的損傷整艘都有，船底的只在下緣（兩邊分開壞，看得出是哪一邊） */
+function wearAt(v: number, p: SubPose): number {
+  const w = p.wear ?? 0
+  const b = p.belly ?? 0
+  return b > w && v < BELLY_V ? Math.max(w, b * Math.min(1, (BELLY_V - v) / BELLY_FADE)) : w
 }
 
 /** 越撞越破（overlay 的一部分；只畫在船殼上：窗、燈、螺旋槳不畫）。大部分的取樣點只算一兩次雜訊 */
@@ -526,7 +539,8 @@ function wear(u: number, v: number, w: number, mps: number): void {
 
 /** 有沒有破洞的裂縫要畫 */
 function hasCrack(p: SubPose): boolean {
-  return !!p.crack && (p.crack[2] > 0 || p.crack[6] > 0)
+  const c = p.crack
+  return !!c && (c[2] > 0 || c[6] > 0 || c[10] > 0)
 }
 
 /** 第 i 條裂縫（overlay 的一部分；c：SubPose.crack）。先比方框：大部分的取樣點離裂縫很遠 */

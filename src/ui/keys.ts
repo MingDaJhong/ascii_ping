@@ -139,7 +139,11 @@ function ignHow(F: Faults, r: number): string {
   const z = F.sev[FAULT.SHOCK] > 0
   return F.ignBoot ? (z ? IGN_BOOT_HOW_Z : IGN_BOOT_HOW)[r] : z ? IGNITE_HOW_Z : IGNITE_HOW
 }
+/** 船底裂開（Faults.low）：三處都是裂縫 */
+const LOW_HOW: string[] = []
+for (let i = 1; i <= SPOTS; i++) LOW_HOW.push(`船底裂縫 ${i}／${SPOTS}：游標經過焊點 ▒ 時按空白鍵，全部焊上就補好這一條；按在別的地方會燒穿進水`)
 function spotHow(F: Faults): string {
+  if (F.low) return LOW_HOW[F.spotNo]
   if (F.spotK > 0) return SPOT_HOW[F.rounds - 1][F.spotNo]
   const a = HOLE_HOW[F.rounds - 1][F.spotNo][Math.min(HOLE_N, F.passN)]
   return a[Math.min(a.length - 1, F.passK)]

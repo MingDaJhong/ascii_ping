@@ -15,10 +15,11 @@
  * - 火山灰、濁流裡多出來的阻力（推不動、開不快）
  * - 冷的水裡螺旋槳慢慢結冰，越冷結得越厚（冷泉的鹵水結滿），冰越多推力越小；熱泉、噴發柱附近化得快，離開冷水慢慢化，
  *   全速前進突然換成全速倒車可以把冰震掉一些
- * - 撞岩壁會累積損傷（dent，不會自己消退），滿了破洞進水（fault.ts 的 BREACH），水到兩成半斷電、沉到底
+ * - 船殼、船底各有一條損傷的量表，不會自己消退：撞岩壁扣船殼（dent），被熱泉、火山從下面噴扣船底（belly）；
+ *   哪一條滿了就破在哪一邊，進水（fault.ts 的 BREACH），水到兩成半斷電、沉到底
  */
 import { Camera } from './camera'
-import { breachSev, CRACK_HL, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, MAUL_ROUNDS, propSev, SPOT_LEAK, SPOTS, type FaultKey } from './fault'
+import { breachSev, CRACK_HL, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, MAUL_ROUNDS, propSev, SPOTS, type FaultKey } from './fault'
 import { blow, BLOW_OFF, BLOW_ON, BLOW_T, DAMP_U, hullSpin, K_HS, NSTRIP, planeK, planes, TANK_ARM } from './hydro'
 import { hash1 } from './noise'
 import { hazardAt, newHaz, newVentNow, newVolcNow, ventNow, volcNow, type Haz } from './level/env'
@@ -28,7 +29,7 @@ import { PLATE_LEFT } from './level/loot'
 import type { LevelPlan } from './level/plan'
 import { Blips, Bubbles, fishNear, type Fish } from './ocean'
 import { cast, ECHO_KEEP, ECHO_PINGS, LIFE, Ping, RANGE, replayEcho, ringAmp, SPEED, updateEcho } from './sonar'
-import { DECK_H, DOME_U, HITBOX, hullHalf, SAIL_TOP, SAIL_U0, SAIL_U1, toWorld, type SubPose } from './sub'
+import { CRACKS, DECK_H, DOME_U, HITBOX, hullHalf, SAIL_TOP, SAIL_U0, SAIL_U1, toWorld, type SubPose } from './sub'
 import { Terrain, TMAT } from './terrain'
 
 export interface Sub {
@@ -210,7 +211,7 @@ const HULL_GRACE = 10
 /**
  * 火山打到潛水艇（Haz.hit：噴發柱正面、衝擊波、火山彈）超過 HIT_MIN 才算一次撞擊，同一次至少隔 HIT_EVERY 秒才再算。
  * 每次撞擊照雜湊決定有沒有故障、哪一種、多嚴重：越強越容易出事、越嚴重（大部分是輕微的，偶爾很慘）。
- * 船殼也受損（跟撞岩壁的同一個量表 dent）：每次加 HIT_DENT × 猛的程度^1.6（最多 HIT_DENT_MAX）：
+ * 船也受損（噴發柱、衝擊波從下面來，扣船底 belly；火山彈扣船殼 dent）：每次加 HIT_DENT × 猛的程度^1.6（最多 HIT_DENT_MAX）：
  * 衝擊波、噴發柱的邊上 3% 左右，火山彈一下 13%，噴發柱正中間兩三成，超級火山特大爆發快一半；停機的時候被噴到也一樣。
  * 量表滿的那一下破洞多嚴重照撞得多猛（換算成撞岩壁的速度：HIT_V0 + HIT_V × 猛的程度）
  */
@@ -221,11 +222,22 @@ const HIT_DENT_MAX = 0.5
 const HIT_V0 = 4
 const HIT_V = 8
 /**
+ * 熱泉一直噴在船底（Haz.scald）：噴出來的水三百多度、旁邊的海水很冰，鋼板忽冷忽熱會裂，船底慢慢扣（belly），
+ * 扣光了從船底裂開（Faults.low），不焊就一直漏水。
+ * 使用者的主意：熱泉不再把船掀翻，換成被噴到一定的量要焊船底；船底跟船殼分開算、分開修（撞到的不會害船底破）。
+ * 噴滿的時候每秒扣 SCALD；滿 SCALD_TICK 才扣一次，船旁邊的船底那一條隔一下就閃，看得到正在扣、要趕快離開。
+ * 比火山慢很多（噴發柱一下兩三成）：完整的船底要噴滿 25 秒才破，路過被噴一下只少一點。
+ * 照自動駕駛開 18 關調的：每秒 3% 的話船底只破 2 次（幾乎不會發生），4% 是 6 次。裂多大照 SCALD_V 算（大部分輕微）
+ */
+export const SCALD = 0.04
+export const SCALD_TICK = 0.03
+const SCALD_V = 5
+/**
  * 被大火山噴穿（wreck；使用者決定的：以前被超級火山正面噴到只是慢慢扣船殼，噴那麼大一下看起來沒什麼事）：
  * - 超級火山的噴發柱正面噴到（Haz.jet 到 WRECK_JET：整艘在柱子裡、正在猛噴；擦到邊是 0.2～0.8，不算）
- * - 被任何一座火山噴到倒過來（斜超過 90°；火山的水流停了 WRECK_HOLD 秒以內都算是它噴的。熱泉不算：只有火山會弄壞船）
+ * - 被任何一座火山噴到倒過來（斜超過 90°；火山的水流停了 WRECK_HOLD 秒以內都算是它噴的。熱泉不算：熱泉噴不翻船，只會慢慢扣船底，見 SCALD）
  * 直接一個最大的破洞、WRECK_FILL 秒灌滿水、斷電沉到底，別的故障都不用修，只剩修洞一件事。
- * 小的火山、衝擊波、火山彈照舊慢慢扣船殼（HIT_DENT）。
+ * 小的火山、衝擊波慢慢扣船底，火山彈慢慢扣船殼（HIT_DENT）。
  * 不會一直重來：正在修的時候再被噴到不算；修好以後水抽完以前（25 秒）火山打不壞船——船剛好沉在火山口上，
  * 沒有這個的話還來不及開走就又被下一次噴穿。
  * 撿到的鋼板一樣擋得下來：擋住的那一次噴發（PLATE_HOLD 秒）火山都打不壞船
@@ -243,9 +255,9 @@ const WRECK_W = 1.6
 export const CURRENT_JAM = 5
 const CURRENT_EVERY = 3
 /**
- * 撞岩壁的損傷（dent 0～1，關卡才有；不會自己消退）：撞進岩壁的速度超過 DENT_V（m/s）才算——貼著岩壁滑、輕輕碰到、
+ * 撞岩壁的損傷（船殼 dent 0～1，關卡才有；不會自己消退）：撞進岩壁的速度超過 DENT_V（m/s）才算——貼著岩壁滑、輕輕碰到、
  * 頂著岩壁推都不算。每一下加 DENT_K ×（速度 − DENT_V）²：慢慢碰幾乎沒事，半速撞上去 1 成多，
- * 全速正面撞上去一下就去掉一半。滿了就破洞（fault.ts 的 BREACH）；補好以後量表剩 PATCH_LEFT（補丁沒有原本的船殼硬）。
+ * 全速正面撞上去一下就去掉一半。滿了就破洞（fault.ts 的 BREACH）；補好以後破的那一邊剩 PATCH_LEFT（補丁沒有原本的船殼硬）。
  * 已經破洞了還猛撞（一下超過 DENT_WORSE）的話洞變大
  */
 export const DENT_V = 3.5
@@ -406,10 +418,12 @@ export class World {
   hullIce = 0
   jolt = 0
   /**
-   * 撞岩壁的損傷（0～1，滿了破洞）、上一次撞出損傷是什麼時候、那一下多少（HUD 閃一下）；
+   * 損傷，兩邊分開算、分開破、分開修（0～1，滿了破洞）：船殼（撞岩壁、火山彈、被千眼咬）、船底（熱泉、火山從下面噴）。
+   * 各自上一次被扣是什麼時候、那一下多少（HUD 閃一下）：dentT、dentHit、bellyT、bellyHit。
    * 船裡進了多少水（0～1）、是不是進水斷電中、斷電過幾次
    */
   dent = 0
+  belly = 0
   /** 螺旋槳的磨損（0～1，滿了螺旋槳損壞；見 PROP_GRIND） */
   propWear = 0
   /** 這一步螺旋槳有沒有碰到岩壁、撞進去多快（collide 寫，faultsStep 用完歸零） */
@@ -419,6 +433,8 @@ export class World {
   private propN = 0
   dentT = -Infinity
   dentHit = 0
+  bellyT = -Infinity
+  bellyHit = 0
   /**
    * 千眼（level/eyes.ts）聽得到、看得到的：螺旋槳現在多吵（0～1）、這一步撞到岩壁多猛（公尺／秒；沒撞到 0）、
    * 船動多快（公尺／秒）。都只算「自己開出來的速度」（own：當成在靜止的水裡）：放開方向鍵就是停著、就是安靜，
@@ -446,6 +462,7 @@ export class World {
   private volcT = -Infinity
   /** 量表滿的那一下決定的破洞嚴重程度（同時已經有兩種故障的話先等著）、第幾次破洞（雜湊用） */
   private breachNext = 1
+  private bellyNext = 1
   private breachN = 0
   private wasBreached = false
   private leakAcc = 0
@@ -455,6 +472,8 @@ export class World {
   private hullGrace = 0
   private hitT = -Infinity
   private hitN = 0
+  /** 熱泉燙船底，累積了還沒扣的（滿 SCALD_TICK 扣一次） */
+  private scaldAcc = 0
   private currentT = 0
   private wasFrozen = false
   /**
@@ -496,7 +515,7 @@ export class World {
   private readonly contactProp = new Uint8Array(HITBOX.length)
   private readonly poseOut: SubPose = {
     x: 0, y: 0, pitch: 0, k: 1, kz: 0, prop: 0, propSpeed: 0, t: 0, light: true, power: true, pingAge: Infinity, flip: 0, ice: 0, snag: 0,
-    hole: 0, holeU: 0, holeV: 0, holeFix: 0, crack: new Float32Array(8), zap: 0,
+    hole: 0, holeU: 0, holeV: 0, holeFix: 0, crack: new Float32Array(4 * CRACKS), zap: 0,
   }
   private readonly hitOut: SubPose = { ...this.poseOut }
   private readonly fitOut: SubPose = { ...this.poseOut }
@@ -767,19 +786,22 @@ export class World {
     const F = this.faults
     const bs = F.sev[FAULT.BREACH]
     const ps = bs || this.patchSev
-    p.hole = HOLE_R[ps]
+    // 船底裂開的只有裂縫，沒有洞（補丁）
+    p.hole = F.low ? 0 : HOLE_R[ps]
     p.holeU = F.spotU[0]
     p.holeV = F.spotV[0]
     p.holeFix = bs > 0 && F.spotK < 1 ? 0 : 1
     const c = p.crack!
-    for (let i = 0; i < 2; i++) {
-      c[4 * i] = F.spotU[i + 1]
-      c[4 * i + 1] = F.spotV[i + 1]
-      c[4 * i + 2] = CRACK_HL[ps]
-      c[4 * i + 3] = bs > 0 && F.spotK < i + 2 ? 0 : 1
+    for (let i = 0; i < SPOTS; i++) {
+      c[4 * i] = F.spotU[i]
+      c[4 * i + 1] = F.spotV[i]
+      // 第 0 處：船殼的是上面那個洞，船底的也是裂縫
+      c[4 * i + 2] = i > 0 || F.low ? CRACK_HL[ps] : 0
+      c[4 * i + 3] = bs > 0 && F.spotK <= i ? 0 : 1
     }
     p.zap = this.zap
     p.wear = this.level ? this.dent : 0
+    p.belly = this.level ? this.belly : 0
     p.sonar = this.sonarReady
     return p
   }
@@ -811,6 +833,8 @@ export class World {
     this.hullIce = 0
     this.jolt = 0
     this.dent = 0
+    this.belly = 0
+    this.scaldAcc = 0
     this.flood = 0
     this.propWear = 0
     this.propTouch = false
@@ -852,8 +876,9 @@ export class World {
 
   /**
    * 除錯（?fault=tangle、pnpm frame 的 FAULT=）：直接讓它故障（看樣子、比 GPU 和 CPU 用）。
-   * names：tangle freeze jam power breach prop shock，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、flood=0.5 進水、heat 過熱停機、
-   * wreck 被大火山噴穿（進水 100%）、maul 被千眼咬滿三口（要補兩輪）、tilt=170 船身斜幾度；用逗號分開，例如 "jam,tangle"；sev 嚴重程度
+   * names：tangle freeze jam power breach prop shock，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、belly=0.8 船底的損傷（只寫 belly 直接破）、
+   * flood=0.5 進水、heat 過熱停機、wreck 被大火山噴穿（進水 100%）、maul 被千眼咬滿三口（要補兩輪）、tilt=170 船身斜幾度；
+   * 用逗號分開，例如 "jam,tangle"；sev 嚴重程度
    */
   debugFault(names: string, sev = 2): void {
     if (!this.level) return
@@ -893,6 +918,12 @@ export class World {
       // 被千眼咬滿三口（要補兩輪）
       if (n === 'maul') {
         this.wreck(MAUL_ROUNDS)
+        continue
+      }
+      // 船底的損傷；沒寫多少的話直接裂開
+      if (n === 'belly') {
+        this.belly = v ? Math.min(0.99, Number(v) || 0.8) : 1
+        if (!v) this.faults.start(FAULT.BREACH, sev, this.t, true)
         continue
       }
       if (n === 'tilt') {
@@ -1343,7 +1374,14 @@ export class World {
     // 火山撞擊：船殼受損（停機的時候也會）；沒停機的話還可能故障，越強越容易出事、越嚴重
     if (H.hit > HIT_MIN && t - this.hitT > HIT_EVERY) {
       this.hitT = t
-      if (!safe) this.damage(Math.min(HIT_DENT_MAX, HIT_DENT * H.hit ** 1.6), HIT_V0 + HIT_V * H.hit)
+      // 噴發柱、衝擊波從下面來：扣船底；火山彈打在哪裡不一定，算船殼
+      if (!safe) this.damage(Math.min(HIT_DENT_MAX, HIT_DENT * H.hit ** 1.6), HIT_V0 + HIT_V * H.hit, H.bomb === 0)
+    }
+    // 熱泉燙船底（SCALD）：已經破洞了、噴穿的水還沒抽完的時候不扣（還來不及開走）
+    if (H.scald > 0 && !safe && !F.has(FAULT.BREACH)) this.scaldAcc += SCALD * H.scald * dt
+    if (this.scaldAcc >= SCALD_TICK) {
+      this.scaldAcc -= SCALD_TICK
+      this.damage(SCALD_TICK, SCALD_V, true)
     }
     if (this.hitT === t && !this.off) {
       const n = ++this.hitN
@@ -1363,8 +1401,12 @@ export class World {
         if (hash1(++this.hitN * 3, seed + 7013) < 0.3) F.start(FAULT.JAM, cur > 9 ? 2 : 1, t)
       }
     } else this.currentT = Math.max(0, this.currentT - dt)
-    // 撞岩壁的損傷滿了：破洞（同時已經有兩種故障的話先等著，量表停在滿的，一有空檔就破）
-    if (this.dent >= 1 && !F.has(FAULT.BREACH) && F.start(FAULT.BREACH, this.breachNext, t)) this.burst(10 + 5 * this.breachNext, 3)
+    // 船殼、船底的損傷滿了：破洞，破在滿的那一邊（同時已經有兩種故障的話先等著，量表停在滿的，一有空檔就破）
+    if (!F.has(FAULT.BREACH) && (this.dent >= 1 || this.belly >= 1)) {
+      const low = this.dent < 1
+      const sev = low ? this.bellyNext : this.breachNext
+      if (F.start(FAULT.BREACH, sev, t, low)) this.burst(10 + 5 * sev, 3)
+    }
     // 螺旋槳打到、磨到岩石：磨損滿了就壞（已經壞了的不再算；同時已經有兩種故障的話停在快滿，一有空檔就壞）
     if (!F.has(FAULT.PROP)) {
       const spin = Math.abs(s.throttle)
@@ -1411,12 +1453,17 @@ export class World {
     F.full = this.flood >= 1
     F.dark = this.blackout
     if (bs > 0) this.patchSev = bs
-    // 補好了：量表剩一點（補丁沒有原本的船殼硬）
-    if (this.wasBreached && bs === 0) this.dent = PATCH_LEFT
+    // 補好了：補的那一邊剩一點（補丁沒有原本的船殼硬），另一邊不變
+    if (this.wasBreached && bs === 0) {
+      if (F.low) this.belly = PATCH_LEFT
+      else this.dent = PATCH_LEFT
+    }
     this.wasBreached = bs > 0
     // 噴穿的洞補好、點著火了：跟過熱停機以後一樣緊急冷卻一下；水抽完以前火山打不壞船（來得及開走）
     if (this.wrecked && bs === 0) {
       this.wrecked = false
+      // 整艘大修過，船底也一起補：不然剛修好大洞，船底馬上又裂開
+      this.belly = Math.min(this.belly, PATCH_LEFT)
       this.drying = true
       this.grace = GRACE
     }
@@ -1474,27 +1521,37 @@ export class World {
   }
 
   /**
-   * 船殼受損 d（撞岩壁、被火山打到；量表 dent，不會自己消退）。v：撞得多猛（撞岩壁的速度，m/s；火山的撞擊換算過），
-   * 量表滿的那一下照雜湊和這個決定破洞多嚴重；已經破洞了還猛撞（一下超過 DENT_WORSE）的話洞變大
+   * 船受損 d：low 是從下面噴的（熱泉、火山），扣船底 belly；其他的（撞岩壁、火山彈、被千眼咬）扣船殼 dent。不會自己消退。
+   * v：撞得多猛（撞岩壁的速度，m/s；火山的撞擊換算過），量表滿的那一下照雜湊和這個決定破洞多嚴重。
+   * 正在漏水的時候兩邊都不再扣（不然剛焊好這邊、那邊馬上又破）；還猛撞（一下超過 DENT_WORSE）的話洞變大
    */
-  private damage(d: number, v: number): void {
+  private damage(d: number, v: number, low = false): void {
     if (d <= 0) return
     const F = this.faults
-    this.dentT = this.t
-    this.dentHit = d
+    if (low) {
+      this.bellyT = this.t
+      this.bellyHit = d
+    } else {
+      this.dentT = this.t
+      this.dentHit = d
+    }
     const bs = F.sev[FAULT.BREACH]
     if (bs > 0) {
       if (d > DENT_WORSE && bs < 3) F.start(FAULT.BREACH, bs + 1, this.t)
       return
     }
-    // 撿到的鋼板：要破洞的那一下補上去（loot.ts）
-    if (this.dent < 1 && this.dent + d >= 1 && this.level!.salvage.usePlate(this.t)) {
-      this.dent = PLATE_LEFT
-      this.burst(10, 3)
-      return
+    const had = low ? this.belly : this.dent
+    let now = Math.min(1, had + d)
+    if (had < 1 && now >= 1) {
+      // 撿到的鋼板：要破洞的那一下補上去（loot.ts）
+      if (this.level!.salvage.usePlate(this.t)) {
+        now = PLATE_LEFT
+        this.burst(10, 3)
+      } else if (low) this.bellyNext = breachSev(++this.breachN, this.level!.plan.seed, v)
+      else this.breachNext = breachSev(++this.breachN, this.level!.plan.seed, v)
     }
-    if (this.dent < 1 && this.dent + d >= 1) this.breachNext = breachSev(++this.breachN, this.level!.plan.seed, v)
-    this.dent = Math.min(1, this.dent + d)
+    if (low) this.belly = now
+    else this.dent = now
   }
 
   /**
@@ -1523,7 +1580,7 @@ export class World {
 
   /**
    * 整艘壞掉（被大火山噴穿，見 WRECK_JET；被千眼咬滿三口）：有鋼板的話擋下來，不然直接一個最大的破洞、斷電，
-   * 水 WRECK_FILL 秒灌滿。rounds：破洞要補幾輪
+   * 水 WRECK_FILL 秒灌滿。是整個船殼的大洞，不是船底的裂縫。rounds：破洞要補幾輪
    */
   private wreck(rounds = 1): void {
     const t = this.t
@@ -1597,8 +1654,8 @@ export class World {
       // 從還沒補的哪一處冒（照每一處進水的比例）：洞口附近、裂縫的全長
       let r = hash1(n + 2, seed) * leak
       let i = F.spotK
-      while (i < SPOTS - 1 && r > SPOT_LEAK[i]) r -= SPOT_LEAK[i++]
-      const half = i === 0 ? 0.8 * HOLE_R[bs] : CRACK_HL[bs]
+      while (i < SPOTS - 1 && r > F.leakAt(i)) r -= F.leakAt(i++)
+      const half = i === 0 && !F.low ? 0.8 * HOLE_R[bs] : CRACK_HL[bs]
       const u = F.spotU[i] + (hash1(n + 1, seed) - 0.5) * 2 * half
       toWorld(pose, u, top(u), this.tmp)
       this.bubbles.spawn(this.tmp.x, this.tmp.y, (hash1(n + 3, seed) - 0.5) * 1.5 + this.sub.vx * 0.5, 0.8 + 1.6 * hash1(n + 4, seed),

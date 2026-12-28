@@ -4,7 +4,7 @@ import { makeField, OBJ, resolve, SN, SX, SY } from '../src/core/field'
 import { CHARS, Grid, MAT } from '../src/core/grid'
 import { GLYPHS, HiFrame, HiStyle, PRESETS, procCover } from '../src/core/hifi'
 import { Renderer, viewWidth, VIEW_MAX, VIEW_MIN } from '../src/core/render'
-import { HIT, HULL_R, LAMP_V, NAV_U, NAV_V, shadeSub, SubSprite, type SubPose } from '../src/core/sub'
+import { BELLY_V, HIT, HULL_R, LAMP_V, NAV_U, NAV_V, shadeSub, SubSprite, type SubPose } from '../src/core/sub'
 import { World } from '../src/core/world'
 
 const POSE: SubPose = { x: 0, y: 0, pitch: 0, k: 1, kz: 0, prop: 0.3, propSpeed: 4, t: 1, light: true, power: true, pingAge: Infinity, flip: 0, ice: 0, snag: 0, hole: 0, holeU: 0, holeV: 0 }
@@ -108,6 +108,33 @@ describe('潛水艇', () => {
     const left = yaw(180)
     expect(has(left, -NAV_U - 0.2, -NAV_U + 0.2, NAV_V, MAT.NAV_R)).toBe(true)
     expect(has(left, -NAV_U - 0.2, -NAV_U + 0.2, NAV_V, MAT.NAV_G)).toBe(false)
+  })
+
+  it('船底的損傷只畫在下緣，船殼的整艘都有（兩邊分開壞，看得出是哪一邊）', () => {
+    const sp = new SubSprite()
+    /** 有損傷 o 跟沒有損傷，畫出來不一樣的取樣點：上面、下緣各幾個 */
+    const worn = (o: Partial<SubPose>): [number, number] => {
+      const p = { ...POSE, ...o }
+      let up = 0
+      let low = 0
+      for (let u = -12; u < 12; u += 0.21) {
+        for (let v = -3.5; v < 3.5; v += 0.17) {
+          if (!sp.shade(u, v, POSE, 0.1)) continue
+          const a = HIT.v
+          sp.shade(u, v, p, 0.1)
+          if (Math.abs(HIT.v - a) < 0.02) continue
+          if (v < BELLY_V) low++
+          else up++
+        }
+      }
+      return [up, low]
+    }
+    const [bu, bl] = worn({ belly: 1 })
+    expect(bu).toBe(0)
+    expect(bl).toBeGreaterThan(100)
+    const [hu, hl] = worn({ wear: 1 })
+    expect(hu).toBeGreaterThan(100)
+    expect(hl).toBeGreaterThan(100)
   })
 
   it('轉身的開頭、結尾跟平常（查表）接得起來：剛開始轉的那一格不會跳', () => {

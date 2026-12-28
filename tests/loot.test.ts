@@ -104,6 +104,19 @@ describe('打撈箱', () => {
     run(w, 0.5)
     expect(w.faults.has(FAULT.BREACH)).toBe(true)
   })
+
+  it('船底撐不住的那一下也擋得下來（船底、船殼是分開的兩條量表，另一條不變）', () => {
+    const w = sea([])
+    w.level!.salvage.plates = 1
+    w.dent = 0.3
+    w.belly = 0.95
+    ;(w as unknown as { damage(d: number, v: number, low: boolean): void }).damage(0.2, 10, true)
+    expect(w.belly).toBe(PLATE_LEFT)
+    expect(w.dent).toBe(0.3)
+    expect(w.level!.salvage.plates).toBe(0)
+    run(w, 0.5)
+    expect(w.faults.has(FAULT.BREACH)).toBe(false)
+  })
 })
 
 describe('評分', () => {

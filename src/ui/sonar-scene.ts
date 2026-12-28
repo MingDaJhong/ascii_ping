@@ -259,7 +259,9 @@ export class SonarScene {
   private helmRow!: HTMLElement
   /** 船殼溫度（關卡：火山會讓船過熱停機）；自由探索的時候整行藏起來 */
   private hull = h('span', { class: 'v' })
+  private belly = h('span', { class: 'v' })
   private hullRow!: HTMLElement
+  private bellyRow!: HTMLElement
   /** 馬達（推進器現在出多少力，倒車在左、往前在右；不是航速：有海流的時候船速跟馬達不一樣，海流看船下面的圖標） */
   private motor = h('span', { class: 'v' })
   private hint = h('div', { class: 'hint' })
@@ -295,14 +297,14 @@ export class SonarScene {
   private qualBtn = h('button', { class: 'mbtn' })
   /** 密度（格子多密；鍵盤 D）：按了選單不關，後面的畫面馬上換，看得到差多少 */
   private densBtn = h('button', { class: 'mbtn' })
-  /** CRT 濾鏡（鍵盤 V）：一樣按了選單不關，後面的畫面馬上看得到。手機、平板、沒有 WebGL 的沒有這顆（settings.ts） */
-  private crtBtn = h('button', { class: 'mbtn' })
   /**
    * 顏色（鍵盤 C：彩色、灰階、單色輪流）、光暈（鍵盤 G）：一樣按了選單不關，後面的畫面馬上看得到。
    * 以前只有鍵盤切得到，手機沒有辦法換；哪一種裝置、有沒有 WebGL 都能用，所以每一台都有這兩顆
    */
   private lookBtn = h('button', { class: 'mbtn' })
   private glowBtn = h('button', { class: 'mbtn' })
+  /** CRT 濾鏡（鍵盤 V）：一樣按了選單不關，後面的畫面馬上看得到。手機、平板、沒有 WebGL 的沒有這顆（settings.ts） */
+  private crtBtn = h('button', { class: 'mbtn' })
   /** 重新整理（拿最新版本；加到主畫面的網頁 App 沒有瀏覽器的重新整理鈕） */
   private reloadBtn = h('button', { class: 'mbtn' }, '重新整理')
   private fullBtn = h('button', { class: 'mbtn' })
@@ -492,7 +494,7 @@ export class SonarScene {
     const top = h('div', { class: 'topbar' },
       h('div', { class: 'tl' }, this.menuBtn,
         h('div', { class: 'vitals' }, row('深度', this.depth), motorRow, (this.helmRow = row('駕駛', this.helm)),
-          (this.hullRow = row('船殼', this.hull)), (this.lootRow = row('打撈', this.loot)))),
+          (this.hullRow = row('船殼', this.hull)), (this.bellyRow = row('船底', this.belly)), (this.lootRow = row('打撈', this.loot)))),
       this.goalEl, this.mapBtn)
     // 搶修的提示放不下船上面的時候往下移，不要疊在信標那一行上（手機橫拿很矮，電擊的卡片很高）
     this.keys.avoid = this.gest.avoid = this.goalEl
@@ -554,10 +556,10 @@ export class SonarScene {
     bindTap(this.qualBtn, () => this.cycleQuality())
     if (!getWebGL()) this.qualBtn.remove()
     bindTap(this.densBtn, () => this.cycleDensity())
-    bindTap(this.crtBtn, () => toggleCrt())
-    if (!crtAllowed() || !getWebGL()) this.crtBtn.remove()
     bindTap(this.lookBtn, () => cycleLook())
     bindTap(this.glowBtn, () => toggleGlow())
+    bindTap(this.crtBtn, () => toggleCrt())
+    if (!crtAllowed() || !getWebGL()) this.crtBtn.remove()
     bindTap(this.reloadBtn, () => {
       if (!this.sure('reload')) return
       this.toggleMenu(false)
@@ -822,10 +824,10 @@ export class SonarScene {
     setText(this.soundBtn, this.sound.on ? '聲音：開' : '聲音：關')
     setText(this.qualBtn, `畫質：${qualityName(this.quality)}`)
     setText(this.densBtn, `密度 ${DENSITIES[this.density]}×`)
-    setText(this.crtBtn, display.crt ? 'CRT：開' : 'CRT：關')
-    const again = (btn: HTMLElement, what: Drop, name: string): void => {
     setText(this.lookBtn, `顏色：${LOOK_NAME[display.look]}`)
     setText(this.glowBtn, display.glow ? '光暈：開' : '光暈：關')
+    setText(this.crtBtn, display.crt ? 'CRT：開' : 'CRT：關')
+    const again = (btn: HTMLElement, what: Drop, name: string): void => {
       setText(btn, this.armed === what ? AGAIN : name)
       btn.classList.toggle('sure', this.armed === what)
     }
@@ -1453,6 +1455,20 @@ export class SonarScene {
   }
 
   /**
+   * 船殼、船底的一行：壞了幾成（d）；leak 是漏水、抽水寫的字（沒有是空的）。七成以上變紅；滿了（破洞、等著破洞）、斷電了閃；
+   * 剛被扣的那一下（at 秒扣了 took）閃白
+   */
+  private hurtRow(el: HTMLElement, text: HTMLElement, d: number, took: number, at: number, leak: string): void {
+    const w = this.world
+    const wet = leak !== ''
+    setText(text, wet ? leak : `${meter(d)} ${Math.round(d * 100)}%`)
+    el.classList.toggle('hidden', !w.level || (d < 0.01 && !wet))
+    el.classList.toggle('hot', d >= 0.7 || (wet && (w.blackout || w.faults.has(FAULT.BREACH))))
+    el.classList.toggle('off', d >= 1 || (wet && w.blackout))
+    el.classList.toggle('hit', w.t - at < 0.35 && took > 0.01)
+  }
+
+  /**
    * 儀表的文字（深度、速度、關卡、警告、除錯的毫秒數）：每 HUD_MS 毫秒更新一次就好。
    * 每一格都改的話每一格都要重新排版（手機上每格多花一兩毫秒），還一直組新的字串（配置記憶體，累積到一定量就要停下來回收）
    */
@@ -1466,15 +1482,14 @@ export class SonarScene {
     setText(this.motor, MOTOR[Math.max(-MOTOR_N, Math.min(MOTOR_N, mk)) + MOTOR_N])
     // 自由探索放著不管會自動駕駛：那時候多一行，告訴你船不是自己亂跑
     this.helmRow.classList.toggle('hidden', !!w.level || !w.autopilot)
-    // 船殼的損傷（撞岩壁、被火山打到累積，不會消退）：七成以上變紅；滿了（破洞、等著破洞）閃；剛撞出損傷的那一下閃白。
-    // 破洞的時候改成進水幾 %（斷電了才補好的話寫點火），補好以後抽水的時候寫排水幾 %
-    const breach = w.faults.has(FAULT.BREACH)
+    // 船殼（撞岩壁、火山彈、被千眼咬）、船底（熱泉、火山從下面噴）的損傷各一行，壞了才出現，不會消退。
+    // 漏水的那一邊改成寫進水幾 %（斷電了才補好的話寫點火），補好以後抽水的時候寫排水幾 %
+    const F = w.faults
+    const breach = F.has(FAULT.BREACH)
     const fl = Math.round(w.flood * 100)
-    setText(this.hull, breach ? `${w.faults.igniting ? '點火' : '破洞'} 進水 ${fl}%` : fl > 0 ? `排水 ${fl}%` : `${meter(w.dent)} ${Math.round(w.dent * 100)}%`)
-    this.hullRow.classList.toggle('hidden', !w.level || (w.dent < 0.01 && !breach && !w.blackout && fl === 0))
-    this.hullRow.classList.toggle('hot', w.dent >= 0.7 || breach || w.blackout)
-    this.hullRow.classList.toggle('off', w.dent >= 1 || w.blackout)
-    this.hullRow.classList.toggle('hit', w.t - w.dentT < 0.35 && w.dentHit > 0.01)
+    const leak = breach ? `${F.igniting ? '點火' : F.low ? '裂開' : '破洞'} 進水 ${fl}%` : fl > 0 ? `排水 ${fl}%` : ''
+    this.hurtRow(this.hullRow, this.hull, w.dent, w.dentHit, w.dentT, F.low ? '' : leak)
+    this.hurtRow(this.bellyRow, this.belly, w.belly, w.bellyHit, w.bellyT, F.low ? leak : '')
     // 打撈：發現過才出現（一開始就寫 0／5 的話不知道在講什麼）；船上有鋼板的話寫幾片
     const S = w.level?.salvage
     const seen = S !== undefined && (S.taken > 0 || S.found > 0)
