@@ -5,7 +5,7 @@
  *   右上  小地圖（小聲納螢幕 scope.ts）：點了（鍵盤 Tab）打開全螢幕的海圖（chart-view.ts）
  * 以前下面有一整排控制列、上面三大塊儀表（航速、駕駛、聲納的模式、第幾個 ping、波前到多遠…），太雜：眼睛一直被字拉走，
  * 畫面也被吃掉一截。不常用的（重來、換地形、選關、聲音）收進選單（打開的時候暫停，畫面中間），調好一次就很少再動的
- * （畫質、密度、CRT、全螢幕）再收進選單裡的「進階設定」，顏色、光暈只剩鍵盤的快捷鍵。
+ * （畫質、密度、顏色、光暈、CRT、全螢幕）再收進選單裡的「進階設定」。
  *
  * 三種模式（選單的「選關」，level-pick.ts）：
  *   自由探索  一直往右的峽谷，放著不管會自動駕駛
@@ -18,7 +18,7 @@
  *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
  *         M 聲音 開／關（預設關，platform/audio.ts）、Tab 海圖、Esc 選單、H 說明（manual.ts：地形、修船，電腦和手機各一份）、
  *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT）；
- *         畫質、密度、CRT 選單的「進階設定」裡也有按鈕（手機也能換畫質、密度；CRT 手機沒有），顏色、光暈只有鍵盤
+ *         這五個選單的「進階設定」裡也都有按鈕（手機沒有鍵盤，靠它換；CRT 手機沒有）
  *   觸控  左手搖桿、右手 PING／燈／自動（touch-ui.ts），左上的 ≡ 選單、右上的小地圖
  *
  * 畫質、密度跟 ../ascii_baseball 一樣：
@@ -62,7 +62,7 @@ import { canFullscreen, isFullscreen, isHandheld, isStandalone, onFullscreen, to
 import { bindTap, inputMode, onInputMode } from '../platform/input'
 import { keepLevel, reloadFresh, takeLevel, updateReady } from '../platform/update'
 import { bestOf, saveResult } from '../platform/records'
-import { crtAllowed, cycleLook, display, LOOKS, MODES, type Mode, onDisplay, prefs, savePrefs, toggleCrt, toggleGlow, type Prefs } from '../platform/settings'
+import { crtAllowed, cycleLook, display, LOOK_NAME, LOOKS, MODES, type Mode, onDisplay, prefs, savePrefs, toggleCrt, toggleGlow, type Prefs } from '../platform/settings'
 import { farmInfo, farmTerrain } from '../platform/terrain-farm'
 import { getWebGL } from '../platform/webgl'
 import { ChartView, type ChartInfo } from './chart-view'
@@ -297,6 +297,12 @@ export class SonarScene {
   private densBtn = h('button', { class: 'mbtn' })
   /** CRT 濾鏡（鍵盤 V）：一樣按了選單不關，後面的畫面馬上看得到。手機、平板、沒有 WebGL 的沒有這顆（settings.ts） */
   private crtBtn = h('button', { class: 'mbtn' })
+  /**
+   * 顏色（鍵盤 C：彩色、灰階、單色輪流）、光暈（鍵盤 G）：一樣按了選單不關，後面的畫面馬上看得到。
+   * 以前只有鍵盤切得到，手機沒有辦法換；哪一種裝置、有沒有 WebGL 都能用，所以每一台都有這兩顆
+   */
+  private lookBtn = h('button', { class: 'mbtn' })
+  private glowBtn = h('button', { class: 'mbtn' })
   /** 重新整理（拿最新版本；加到主畫面的網頁 App 沒有瀏覽器的重新整理鈕） */
   private reloadBtn = h('button', { class: 'mbtn' }, '重新整理')
   private fullBtn = h('button', { class: 'mbtn' })
@@ -307,10 +313,11 @@ export class SonarScene {
   private homeBtn = h('button', { class: 'mbtn' }, '加到主畫面（全螢幕）')
   /**
    * 進階設定：按了往下展開、再按收起來，每次打開選單都是收著的。以前全部攤在選單裡，十二顆太多了：
-   * 外面只留玩的時候會按的，調好一次就很少再動的（畫質、密度、CRT、全螢幕、重新整理）收在這裡，以後新的設定也放這裡
+   * 外面只留玩的時候會按的，調好一次就很少再動的（畫質、密度、顏色、光暈、CRT、全螢幕、重新整理）收在這裡，以後新的設定也放這裡
    */
   private advBtn = h('button', { class: 'mbtn adv', 'aria-expanded': 'false' })
-  private advEl = h('div', { class: 'mbtns more empty' }, this.qualBtn, this.densBtn, this.crtBtn, this.fullBtn, this.reloadBtn)
+  private advEl = h('div', { class: 'mbtns more empty' }, this.qualBtn, this.densBtn, this.lookBtn, this.glowBtn,
+    this.crtBtn, this.fullBtn, this.reloadBtn)
   private advOpen = false
   /** 要不要教加到主畫面（canAddHome()；開場說明每一格都要看，先算好） */
   private addHome = false
@@ -549,6 +556,8 @@ export class SonarScene {
     bindTap(this.densBtn, () => this.cycleDensity())
     bindTap(this.crtBtn, () => toggleCrt())
     if (!crtAllowed() || !getWebGL()) this.crtBtn.remove()
+    bindTap(this.lookBtn, () => cycleLook())
+    bindTap(this.glowBtn, () => toggleGlow())
     bindTap(this.reloadBtn, () => {
       if (!this.sure('reload')) return
       this.toggleMenu(false)
@@ -562,7 +571,7 @@ export class SonarScene {
     this.addHome = this.canAddHome()
     if (!this.addHome) this.homeBtn.remove()
     this.offFs = onFullscreen(() => this.syncButtons())
-    this.offDisplay = onDisplay(() => this.syncButtons()) // 按鈕、鍵盤 V 都會改到 CRT 按鈕上的字
+    this.offDisplay = onDisplay(() => this.syncButtons()) // 按鈕、鍵盤 C G V 都會改到按鈕上的字
     this.menuEl.addEventListener('click', (e) => {
       if (e.target === this.menuEl) this.toggleMenu(false)
     })
@@ -815,6 +824,8 @@ export class SonarScene {
     setText(this.densBtn, `密度 ${DENSITIES[this.density]}×`)
     setText(this.crtBtn, display.crt ? 'CRT：開' : 'CRT：關')
     const again = (btn: HTMLElement, what: Drop, name: string): void => {
+    setText(this.lookBtn, `顏色：${LOOK_NAME[display.look]}`)
+    setText(this.glowBtn, display.glow ? '光暈：開' : '光暈：關')
       setText(btn, this.armed === what ? AGAIN : name)
       btn.classList.toggle('sure', this.armed === what)
     }
