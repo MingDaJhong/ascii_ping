@@ -1600,13 +1600,33 @@ html[data-input="touch"] .perf {
   inset: 0;
   z-index: 6;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.55);
   touch-action: none;
 }
 
+/*
+ * 進階設定展開的時候（sonar-scene.ts 的 toggleAdv()）：上面的空白跟收著的時候一樣高（--top），框只往下長，剛按的那顆才不會跑掉；
+ * 下面放不下的話才把上面的空白擠小
+ */
+.menu-ov.grow {
+  justify-content: flex-start;
+}
+
+.menu-ov.grow::before {
+  content: "";
+  flex: 0 1 var(--top);
+}
+
+.menu-ov.grow::after {
+  content: "";
+  flex: 0 0 4%;
+}
+
 .mbox {
+  flex: none;
   min-width: min(20em, 90%);
   max-width: 92%;
   max-height: 92%;
@@ -1633,10 +1653,28 @@ html[data-input="touch"] .perf {
   font-size: 0.85em;
 }
 
+/* 一排兩顆，最後剩一顆的話撐滿整排（哪幾顆會出現照模式、裝置，常常是單數） */
 .mbtns {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.5em;
+}
+
+.mbtns > .mbtn {
+  flex: 1 1 40%;
+}
+
+/* 選單的寬度固定：展開進階設定、換畫質（按鈕上的字有長有短）的時候，框才不會忽寬忽窄 */
+.mbox > .mbtns {
+  width: 26em;
+  max-width: 100%;
+}
+
+/* 進階設定展開的那一塊：一條線跟上面分開 */
+.mbtns.more {
+  margin-top: 0.5em;
+  padding-top: 0.5em;
+  border-top: 1px solid var(--line);
 }
 
 .mbtn {
@@ -1672,10 +1710,20 @@ html[data-input="touch"] .perf {
 
 /* 繼續：一整行、青綠色（最常按的） */
 .mbtn.main {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   border-color: var(--accent);
   color: var(--accent);
   letter-spacing: 0.2em;
+}
+
+/* 進階設定：箭頭往右是收著、往下是展開 */
+.mbtn.adv::after {
+  content: " ▸";
+  color: var(--accent);
+}
+
+.mbtn.adv[aria-expanded="true"]::after {
+  content: " ▾";
 }
 
 .mkeys {

@@ -4,7 +4,8 @@
  *   中間  信標（關卡）：方向、照路線還有多遠，底下一條細細的進度
  *   右上  小地圖（小聲納螢幕 scope.ts）：點了（鍵盤 Tab）打開全螢幕的海圖（chart-view.ts）
  * 以前下面有一整排控制列、上面三大塊儀表（航速、駕駛、聲納的模式、第幾個 ping、波前到多遠…），太雜：眼睛一直被字拉走，
- * 畫面也被吃掉一截。不常用的（重來、換地形、模式、聲音、全螢幕）收進選單（打開的時候暫停，畫面中間），畫質、顏色只剩鍵盤的快捷鍵。
+ * 畫面也被吃掉一截。不常用的（重來、換地形、選關、聲音）收進選單（打開的時候暫停，畫面中間），調好一次就很少再動的
+ * （畫質、密度、CRT、全螢幕）再收進選單裡的「進階設定」，顏色、光暈只剩鍵盤的快捷鍵。
  *
  * 三種模式（選單的「選關」，level-pick.ts）：
  *   自由探索  一直往右的峽谷，放著不管會自動駕駛
@@ -17,7 +18,7 @@
  *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
  *         M 聲音 開／關（預設關，platform/audio.ts）、Tab 海圖、Esc 選單、H 說明（manual.ts：地形、修船，電腦和手機各一份）、
  *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT）；
- *         畫質、密度、CRT 選單裡也有按鈕（手機也能換畫質、密度；CRT 手機沒有），顏色、光暈只有鍵盤
+ *         畫質、密度、CRT 選單的「進階設定」裡也有按鈕（手機也能換畫質、密度；CRT 手機沒有），顏色、光暈只有鍵盤
  *   觸控  左手搖桿、右手 PING／燈／自動（touch-ui.ts），左上的 ≡ 選單、右上的小地圖
  *
  * 畫質、密度跟 ../ascii_baseball 一樣：
@@ -282,8 +283,18 @@ export class SonarScene {
   /** 重新整理（拿最新版本；加到主畫面的網頁 App 沒有瀏覽器的重新整理鈕） */
   private reloadBtn = h('button', { class: 'mbtn' }, '重新整理')
   private fullBtn = h('button', { class: 'mbtn' })
-  /** 加到主畫面的說明（手機、平板，還不是從主畫面打開的才有）：按了選單的框裡換成步驟（home-guide.ts） */
+  /**
+   * 加到主畫面的說明（手機、平板，還不是從主畫面打開的才有）：按了選單的框裡換成步驟（home-guide.ts）。
+   * 開場的提示叫人來選單裡找這顆，所以不收進進階設定
+   */
   private homeBtn = h('button', { class: 'mbtn' }, '加到主畫面（全螢幕）')
+  /**
+   * 進階設定：按了往下展開、再按收起來，每次打開選單都是收著的。以前全部攤在選單裡，十二顆太多了：
+   * 外面只留玩的時候會按的，調好一次就很少再動的（畫質、密度、CRT、全螢幕、重新整理）收在這裡，以後新的設定也放這裡
+   */
+  private advBtn = h('button', { class: 'mbtn adv', 'aria-expanded': 'false' })
+  private advEl = h('div', { class: 'mbtns more empty' }, this.qualBtn, this.densBtn, this.crtBtn, this.fullBtn, this.reloadBtn)
+  private advOpen = false
   /** 要不要教加到主畫面（canAddHome()；開場說明每一格都要看，先算好） */
   private addHome = false
   private mbox!: HTMLElement
@@ -437,9 +448,8 @@ export class SonarScene {
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
-      h('div', { class: 'mbtns' }, this.resumeBtn, this.helpBtn, this.pickBtn, this.restartBtn, this.newBtn, this.soundBtn, this.qualBtn, this.densBtn, this.crtBtn, this.fullBtn,
-        this.reloadBtn, this.homeBtn),
-      this.menuKeys, this.guide.el, this.pick.el)
+      h('div', { class: 'mbtns' }, this.resumeBtn, this.helpBtn, this.pickBtn, this.restartBtn, this.newBtn, this.soundBtn, this.homeBtn, this.advBtn),
+      this.advEl, this.menuKeys, this.guide.el, this.pick.el)
     this.menuEl = h('div', { class: 'menu-ov empty', role: 'dialog', 'aria-label': '選單' }, this.mbox)
     this.chartView = new ChartView(this.chart, () => this.toggleChart(false))
     this.touch = new TouchControls({
@@ -483,23 +493,26 @@ export class SonarScene {
     bindTap(this.pickBtn, () => this.showPick(true))
     bindTap(this.helpBtn, () => this.toggleManual(true))
     bindTap(this.soundBtn, () => this.toggleSound())
+    bindTap(this.advBtn, () => this.toggleAdv())
+    // 這台用不到的按鈕整顆拿掉：只加 .empty 的話，syncButtons() 的 setText() 寫字的時候會把它拿掉
+    // （以前手機上一直看得到按了沒反應的 CRT、iPhone 還有全螢幕）
     bindTap(this.qualBtn, () => this.cycleQuality())
-    if (!getWebGL()) this.qualBtn.classList.add('empty')
+    if (!getWebGL()) this.qualBtn.remove()
     bindTap(this.densBtn, () => this.cycleDensity())
     bindTap(this.crtBtn, () => toggleCrt())
-    if (!crtAllowed() || !getWebGL()) this.crtBtn.classList.add('empty')
+    if (!crtAllowed() || !getWebGL()) this.crtBtn.remove()
     bindTap(this.reloadBtn, () => {
       if (!this.sure('reload')) return
       this.toggleMenu(false)
       this.reload()
     })
-    // 全螢幕要在瀏覽器認的「使用者操作」裡叫（click 可以）；iPhone 的 Safari 不行，按鈕藏起來
+    // 全螢幕要在瀏覽器認的「使用者操作」裡叫（click 可以）；iPhone 的 Safari 不行，沒有這顆
     bindTap(this.fullBtn, () => toggleFullscreen())
     // 從主畫面打開的（Android 照 manifest 已經全螢幕）也不用這顆
-    if (!canFullscreen() || isStandalone()) this.fullBtn.classList.add('empty')
+    if (!canFullscreen() || isStandalone()) this.fullBtn.remove()
     bindTap(this.homeBtn, () => this.showGuide(true))
     this.addHome = this.canAddHome()
-    if (!this.addHome) this.homeBtn.classList.add('empty')
+    if (!this.addHome) this.homeBtn.remove()
     this.offFs = onFullscreen(() => this.syncButtons())
     this.offDisplay = onDisplay(() => this.syncButtons()) // 按鈕、鍵盤 V 都會改到 CRT 按鈕上的字
     this.menuEl.addEventListener('click', (e) => {
@@ -759,6 +772,8 @@ export class SonarScene {
     again(this.restartBtn, 'restart', '重來')
     again(this.newBtn, 'new', '換地形')
     again(this.reloadBtn, 'reload', updateReady() ? '重新整理（新版本）' : '重新整理')
+    // 重新整理收在裡面：有新版本的話外面也要看得到，不然不會想到要打開
+    setText(this.advBtn, updateReady() ? '進階設定（新版本）' : '進階設定')
     setText(this.fullBtn, isFullscreen() ? '離開全螢幕' : '全螢幕')
     const going = this.armed !== null && (MODES as readonly string[]).includes(this.armed) ? (this.armed as Mode) : null
     this.pick.sync(this.mode, going, AGAIN)
@@ -932,13 +947,30 @@ export class SonarScene {
     this.menuOpen = open
     this.armed = null
     this.menuEl.classList.toggle('empty', !open)
-    // 每次打開都從選單開始（上次停在加到主畫面的步驟、選關也一樣）
+    // 每次打開都從選單開始（上次停在加到主畫面的步驟、選關也一樣），進階設定收著
     this.showGuide(false)
     this.showPick(false)
+    this.toggleAdv(false)
     if (open) {
+      this.mbox.scrollTop = 0
       this.touch.releaseAll()
       this.syncButtons()
     }
+  }
+
+  /**
+   * 進階設定：展開或收起來。選單的框放在畫面正中間，長高的話整個往上跳，剛按的那顆從手指底下跑掉、換成別的按鈕：
+   * 所以記住現在的上緣（--top），只往下長（style.css 的 .menu-ov.grow）
+   */
+  private toggleAdv(open = !this.advOpen): void {
+    if (open === this.advOpen) return
+    if (open) this.menuEl.style.setProperty('--top', `${this.mbox.offsetTop}px`)
+    this.advOpen = open
+    this.menuEl.classList.toggle('grow', open)
+    this.advEl.classList.toggle('empty', !open)
+    this.advBtn.setAttribute('aria-expanded', String(open))
+    // 手機橫的放不下：展開的在最下面，捲過去才看得到
+    if (open) this.mbox.scrollTop = this.mbox.scrollHeight
   }
 
   /** 選單的框裡換成加到主畫面的步驟（on），或換回選單 */

@@ -113,10 +113,46 @@ export interface Look {
 
 /** 格子大小怎麼決定 */
 export interface FitOptions {
-  maxCols: number // 最多幾欄、幾列（越多越細緻，也越慢）
+  maxCols: number // 大約最多幾欄、幾列（越多越細緻，也越慢；為了鋪滿可能再多一點，見 SPARE）
   maxRows: number
   minCell: number // 一格最窄幾個 CSS 像素（太小字會糊成一片）
   fixed?: { cols: number; rows: number } // 固定的格數（例如波紋固定 60 × 20），只縮放
+}
+
+/**
+ * 格子要是整數個實體像素（不然字會糊），往下取整數就要多幾欄才鋪得滿：最多比 maxCols、maxRows 多兩成，
+ * 再多會變慢，改成格子大一個像素
+ */
+export const SPARE = 1.2
+
+/** 幾欄、幾列，一格多寬、多高（實體像素） */
+export interface GridFit {
+  cols: number
+  rows: number
+  cw: number
+  ch: number
+}
+
+/**
+ * 可用的空間（CSS 像素）、一個 CSS 像素是幾個實體像素 → 格數和格子大小（不碰 DOM，測試在 Node 跑）。
+ * 一定鋪滿整個空間：除不盡的多畫一格，超出去的切掉（.stage 的 overflow）。以前欄數卡死在 maxCols，電腦上兩邊幾乎都有黑邊
+ * （1276 寬、兩倍像素：一格想要 4.64 像素、取成 4，550 欄只有 2200 像素，螢幕有 2552）
+ */
+export function fitGrid(areaW: number, areaH: number, dpr: number, opt: FitOptions): GridFit {
+  let cell: number
+  if (opt.fixed) {
+    cell = Math.min(areaW / opt.fixed.cols, areaH / (ASPECT * opt.fixed.rows))
+  } else {
+    cell = Math.max(opt.minCell, areaW / opt.maxCols, areaH / (ASPECT * opt.maxRows))
+    cell = Math.min(cell, areaW / 20, areaH / (ASPECT * 10)) // 至少 20 × 10 格（跟終端機版一樣）
+  }
+  const want = cell * dpr
+  let cw = Math.max(2, Math.floor(want))
+  if (!opt.fixed && want > cw * SPARE) cw++
+  const ch = Math.round(cw * ASPECT)
+  const cols = opt.fixed ? opt.fixed.cols : Math.max(20, Math.ceil((areaW * dpr) / cw))
+  const rows = opt.fixed ? opt.fixed.rows : Math.max(10, Math.ceil((areaH * dpr) / ch))
+  return { cols, rows, cw, ch }
 }
 
 export interface ScreenOptions {
@@ -193,20 +229,10 @@ export class AsciiScreen {
     this.paletteVersion++
   }
 
-  /** 依可用的空間（CSS 像素）決定格數和格子大小。格數或大小有變就回傳 true（要重建 Frame）。 */
+  /** 依可用的空間（CSS 像素）決定格數和格子大小（fitGrid()）。格數或大小有變就回傳 true（要重建 Frame）。 */
   fit(areaW: number, areaH: number, opt: FitOptions): boolean {
     const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1))
-    let cell: number
-    if (opt.fixed) {
-      cell = Math.min(areaW / opt.fixed.cols, areaH / (ASPECT * opt.fixed.rows))
-    } else {
-      cell = Math.max(opt.minCell, areaW / opt.maxCols, areaH / (ASPECT * opt.maxRows))
-      cell = Math.min(cell, areaW / 20, areaH / (ASPECT * 10)) // 至少 20 × 10 格（跟終端機版一樣）
-    }
-    const cw = Math.max(2, Math.floor(cell * dpr))
-    const ch = Math.round(cw * ASPECT)
-    const cols = opt.fixed ? opt.fixed.cols : Math.max(20, Math.min(opt.maxCols, Math.floor((areaW * dpr) / cw)))
-    const rows = opt.fixed ? opt.fixed.rows : Math.max(10, Math.min(opt.maxRows, Math.floor((areaH * dpr) / ch)))
+    const { cols, rows, cw, ch } = fitGrid(areaW, areaH, dpr, opt)
     const changed = cols !== this.cols || rows !== this.rows || cw !== this.cw || dpr !== this.dpr
     if (!changed) return false
     Object.assign(this, { cols, rows, cw, ch, dpr })
