@@ -123,8 +123,8 @@ export class Salvage {
   /** 往下找地板（地形塊算好了才找；藍圖只知道房間大概多高，岩壁的起伏、塌下來的石頭要看真的地形） */
   private settle(w: World, l: Loot): void {
     const T = w.terrain
-    if (!T.loadedAt(l.x)) return
     let y = l.y - 2
+    if (!T.loadedAt(l.x, y) || !T.loadedAt(l.x, y - 30)) return
     for (let k = 0; k < 120 && T.sdf(l.x, y) > 0.15; k++) y -= 0.25
     l.by = y + LOOT_UP
   }

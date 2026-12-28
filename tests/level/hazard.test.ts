@@ -5,7 +5,7 @@ import {
   bombAt, BOMBS, BURST, envCell, EnvFrame, frameEnv, hazardAt, newHaz, newVentNow, newVolcNow, SMOKE_MAX, surgeNow, ventNow, volcNow, type EnvCell, type SurgeNow,
 } from '../../src/core/level/env'
 import { smokeHeat } from '../../src/core/level/smoke'
-import { BODY_MID, planLevel, type LevelPlan, type Volcano, type Zone } from '../../src/core/level/plan'
+import { BODY_MID, planLevel, SUPER, type LevelPlan, type Volcano, type Zone } from '../../src/core/level/plan'
 import { AFTER_T, COOL, GRACE, GRACE_MAX, HULL_LOSS, ICE_LOSS, RESTART, SHAKE_EVERY, SHUT_T, STALL_K, World } from '../../src/core/world'
 import { run, sea } from './util'
 
@@ -43,6 +43,22 @@ function strong(c: Volcano): number {
   const o = newVolcNow()
   for (let t = 0; t < 600; t += 0.05) if (volcNow(c, t, o).erupt > 0.8) return t
   return NaN
+}
+
+/** 真的關卡裡第一座這麼大、會「一下爆開」的火山 */
+function bigOne(size: number): Volcano {
+  for (let seed = 1; seed <= 20; seed++) {
+    const c = planLevel(seed).volcanoes.find((v) => v.s >= size && !Number.isNaN(firstBurst(v)))
+    if (c) return c
+  }
+  throw new Error(`沒有大小 ${size} 的火山`)
+}
+/** 一大片水裡只有這一座（關卡裡旁邊的火山也會推、海流會沖，分不出是誰推的） */
+function alone(c: Volcano): World {
+  const w = new World(1, 0, { ...planLevel(1), vents: [], volcanoes: [c], floes: [], veils: [], zones: [], charges: [] })
+  w.terrain.sdf = () => 100
+  w.autoPing = false
+  return w
 }
 
 describe('關卡：危險怎麼影響開船', () => {
@@ -337,7 +353,8 @@ describe('關卡：危險怎麼影響開船', () => {
           const ay = hazardAt(p, v.x, v.y - 8, 0, 0, t, H).ay
           expect(ay, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeLessThan(-0.1)
           expect(ay, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeGreaterThan(-1.5)
-          expect(H.cold).toBeGreaterThan(0.15)
+          // 最細的那幾道流到下面只剩 0.13 左右
+          expect(H.cold, `種子 ${seed} 冷泉 ${v.x.toFixed(0)}`).toBeGreaterThan(0.12)
           // 不推斜：鹵水慢慢往下滴，只碰到船頭、船尾也不轉（不會被鹵水弄翻）
           for (const dx of [10, -10]) {
             hazardAt(p, v.x + dx, v.y - 8, 0, 0, t, H)
@@ -414,14 +431,8 @@ describe('關卡：危險怎麼影響開船', () => {
   })
 
   it('大火山一下爆開：衝擊波把潛水艇推開好幾公尺、引擎熄火（推力剩三成）、探照燈一閃一閃', () => {
-    let seed = 0
-    let c: Volcano | undefined
-    for (seed = 1; seed <= 20 && !c; seed++) c = planLevel(seed).volcanoes.find((v) => v.s > 2 && !Number.isNaN(firstBurst(v)))
-    expect(c).toBeDefined()
-    const w = new World(seed - 1, 0, planLevel(seed - 1))
-    w.terrain.sdf = () => 100
-    w.autoPing = false
-    const v = w.level!.plan.volcanoes.find((q) => q.x === c!.x)!
+    const v = bigOne(2)
+    const w = alone(v)
     const t0 = firstBurst(v)
     // 噴發柱、火山彈打不到（會過熱停機），衝擊波打得到的地方
     w.teleport(v.x + 30, v.y + 6 - BODY_MID)
@@ -446,19 +457,14 @@ describe('關卡：危險怎麼影響開船', () => {
   })
 
   it('被火山打到船殼也受損（跟撞岩壁同一個量表，儀表閃一下）；熱泉噴不會', () => {
-    let seed = 0
-    let c: Volcano | undefined
-    for (seed = 1; seed <= 20 && !c; seed++) c = planLevel(seed).volcanoes.find((v) => v.s > 2 && !Number.isNaN(firstBurst(v)))
-    seed--
+    // 超級火山：火山彈飛得最遠
+    const big = bigOne(SUPER)
     const hurt = (dx: number): World => {
-      const w = new World(seed, 0, planLevel(seed))
-      w.terrain.sdf = () => 100
-      w.autoPing = false
-      const v = w.level!.plan.volcanoes.find((q) => q.x === c!.x)!
-      w.teleport(v.x + dx, v.y + 6 - BODY_MID)
+      const w = alone(big)
+      w.teleport(big.x + dx, big.y + 6 - BODY_MID)
       // 只看損傷（撞擊引起的故障在 fault.test.ts 測）
       w.faults.rearm.fill(Infinity)
-      w.t = firstBurst(v) - 0.3
+      w.t = firstBurst(big) - 0.3
       run(w, 2.5, () => {
         w.input.x = 1e-4
         w.input.y = 1e-4

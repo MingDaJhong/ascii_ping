@@ -36,7 +36,9 @@
  * ?seed=3 地形、?x=500 從哪裡出發、?t=12 先跑幾秒、?pause 暫停、?noping 不自動發聲納、?dark 關探照燈、?debug 顯示每格花多久、
  * ?gpu=0 精緻模式也用 CPU 算（比對、找問題用）。?debug 的時候按 K 把這一格 GPU、CPU 挑的字比一次（結果在畫面左下、console）。
  * ?help 一打開就是說明。關卡：?train 新手關、?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
- * ?fault=tangle,breach,ice=0.6（&sev=3）直接讓它故障（heat：過熱停機，看重新啟動以後的引擎餘熱）。?lite=1 簡化的地形（手機預設開；?lite=0 關）
+ * ?level=3&eyes=1 直接放到第 1 隻千眼的地盤前面（有兩、三隻的話 eyes=2、3 是第二、三隻；core/level/eyes.ts），&bites=2 牠已經咬過兩口，
+ * ?beast=1（1～4，&skin=1～5）海怪的造型預覽（試作，core/beast.ts；只有 CPU 版畫得出來），
+ * ?fault=tangle,breach,ice=0.6（&sev=3）直接讓它故障（heat：過熱停機，看重新啟動以後的引擎餘熱；maul：被千眼咬壞，要補兩輪）。?lite=1 簡化的地形（手機預設開；?lite=0 關）
  */
 import { Classic } from '../core/classic'
 import { EDGE_GLYPHS } from '../core/edge'
@@ -47,8 +49,9 @@ import { echoNotes, SPEED } from '../core/sonar'
 import { World } from '../core/world'
 import { FAULT, type FaultKey } from '../core/fault'
 import { RouteBot } from '../core/level/level'
-import { BODY_MID, LEVEL_1, planLevel, TRAIN_SEED, TRAINING } from '../core/level/plan'
+import { BODY_MID, LAYER_H, LEVEL_1, planLevel, TRAIN_SEED, TRAINING } from '../core/level/plan'
 import { TIP } from '../core/level/coach'
+import { BITES, EYE } from '../core/level/eyes'
 import { Chart } from '../core/chart'
 import { MID_U, MID_V } from '../core/camera'
 import { toWorld } from '../core/sub'
@@ -66,7 +69,7 @@ import { ChartView, type ChartInfo } from './chart-view'
 import { KeyPrompt } from './keys'
 import { GesturePrompt } from './gesture-prompt'
 import { browserOf, HomeGuide } from './home-guide'
-import { COACH_KEYS, COACH_TOUCH } from './coach-text'
+import { COACH_KEYS, COACH_TOUCH, EYES_KEYS, EYES_QUIET, EYES_TOUCH, packLine, TAIL_KEYS, TAIL_QUIET, TAIL_TOUCH, TAIL_WAIT } from './coach-text'
 import { LevelPick, MODE_NAME } from './level-pick'
 import { LootMark } from './loot-mark'
 import { Manual } from './manual'
@@ -75,6 +78,7 @@ import { FlowMark } from './flow-mark'
 import { SinkMark } from './sink-mark'
 import { VoltMark } from './volt-mark'
 import { HeatMark } from './heat-mark'
+import { EarMark } from './ear-mark'
 import { HullMark } from './hull-mark'
 import { FaultMarks } from './marks'
 import { Scope } from './scope'
@@ -93,8 +97,9 @@ type Quality = 'orig' | HiKey
 const QUALITIES: Quality[] = ['orig', ...PRESETS.map((p) => p.key)]
 /** 選單的畫質按鈕上寫的名字 */
 const qualityName = (q: Quality): string => (q === 'orig' ? '原本' : presetByKey(q)!.name)
-/** 畫面上的深度 = 這個減掉世界座標的 y（地形在 y = 0 附近上下起伏） */
+/** 畫面上的深度 = 這個減掉世界座標的 y（地形在 y = 0 附近上下起伏）。層數多的關卡往上蓋（plan.ts），最上面那一層也在水面下這麼深 */
 const DEPTH0 = 420
+const depth0 = (w: World): number => DEPTH0 + LAYER_H * Math.max(0, (w.level?.def.layers ?? 0) - 4)
 /**
  * 儀表的文字多久更新一次（毫秒）：大約一秒 12 次，數字看起來一樣是即時的。
  * 船上的圖標、搶修提示（跟著船動的）照樣每一格更新
@@ -106,11 +111,23 @@ const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
 /** 鍵盤的按鍵說明（選單裡；一開始的幾秒只提示「Esc 看按鍵」） */
 const KEY_HELP = '空白鍵 聲納　方向鍵 駕駛　P 自動聲納　L 探照燈　M 聲音　Tab 海圖　H 說明　Esc 選單'
 const HINT = 'Esc 看按鍵'
+/** 開場說明寫幾秒（世界時間）、開了幾公尺就收起來 */
+const INTRO_T = 5
+const INTRO_R = 20
+/** 這一關有兩、三隻千眼的話多一行：寫久一點，也不會一開船就收起來（要讀得完；從半路開始的不寫） */
+const PACK_T = 8
+const PACK_R = 200
+/** 怎麼躲千眼的那一句寫幾秒（世界時間） */
+const MEET_T = 9
+/** 小眼睛跟丟了、牠游回去離船這麼遠（公尺）：可以走了，不用再講 */
+const FREE_R = 40
+/** 千眼離船幾公尺以內聽得到牠的脈動 */
+const BEAT_R = 90
 /**
  * 除錯、截圖用的網址參數：有其中一個的話不看、也不改記住的設定（畫質、密度、聲音、模式），
  * 不然同一個網址在不同的人、不同的時候打開會不一樣，沒辦法比
  */
-const TEST_PARAMS = ['seed', 'x', 't', 'at', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite']
+const TEST_PARAMS = ['seed', 'x', 't', 'at', 'eyes', 'bites', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite', 'beast', 'skin']
 /** 會丟掉這一關進度的事：重來、換地形、換模式、重新整理 */
 type Drop = 'restart' | 'new' | 'reload' | Mode
 /**
@@ -335,6 +352,21 @@ export class SonarScene {
   private volt = new VoltMark()
   /** 船溫：船的右邊一個熱氣加一條量表（heat-mark.ts；以前是左上船況的一行，太遠了） */
   private heat = new HeatMark()
+  /** 千眼在附近：牠現在怎樣（眼睛的顏色）、你多吵、牠聽不聽得到（ear-mark.ts；船溫的下面） */
+  private ear = new EarMark()
+  // 千眼的聲音：上一次響的是世界的什麼時候（睜開眼睛、叫、咬），脈動下一下是什麼時候
+  private stirT = 0
+  private cryT = 0
+  private biteT = 0
+  private beatT = 0
+  /** 上一格破洞補到第幾輪：又裂開的那一下要響 */
+  private cracks = 1
+  /** 怎麼躲千眼教過了沒、這一局什麼時候開始教的（世界時間；NaN = 還沒） */
+  private met = false
+  private meetT = NaN
+  /** 被咬了以後怎麼甩掉小眼睛教過了沒、這一局是不是正在教 */
+  private tailed = false
+  private tailing = false
   /** 船殼：撞到的時候船的左邊（電壓的下面）一條血條；進水、抽水的時候變成水位表（hull-mark.ts） */
   private hullMark = new HullMark()
   /** 分段載入（startLoading()）：做到哪一段（0 字型、1 GPU、2 字的表、3 地形）、那一段做了幾成；null = 好了 */
@@ -366,6 +398,13 @@ export class SonarScene {
     const hq = q.get('hi') as Quality | null
     if (hq && QUALITIES.includes(hq)) this.quality = hq
     this.gpuOn = q.get('gpu') !== '0'
+    // 海怪的造型預覽（preview()）：只有 CPU 版、精緻模式畫得出來
+    if (q.has('beast')) {
+      this.gpuOn = false
+      if (this.quality === 'orig') this.quality = 'ascii'
+      // CPU 畫 2.5× 只有十幾格，看不出動起來的樣子
+      this.density = DENSITIES.indexOf(1.5)
+    }
     // 手機、平板：2.5× 的格子太多（iPhone 12 Pro 也跑不順），先用 1.5×（還是可以自己調）
     if (isHandheld()) this.density = DENSITIES.indexOf(1.5)
     // 沒有 WebGL：Canvas 2D 一格一格畫，2.5× 的格子數（6 倍多）會很卡，先用 1×（還是可以自己調）
@@ -393,14 +432,18 @@ export class SonarScene {
     this.botOn = q.has('bot')
     this.lite = q.has('lite') ? q.get('lite') !== '0' : isHandheld()
     this.world = this.newWorld()
-    if (this.world.level && q.has('at')) {
-      const s = Math.max(0, Number(q.get('at')) || 0)
+    const lvl = this.world.level
+    // 這一關沒有千眼的話 eyesAt 是 NaN：當成沒寫
+    const at = !lvl ? NaN : q.has('eyes') ? lvl.eyesAt((Number(q.get('eyes')) || 1) - 1) : q.has('at') ? Math.max(0, Number(q.get('at')) || 0) : NaN
+    if (lvl && !Number.isNaN(at)) {
       const p = { x: 0, y: 0 }
-      this.world.level.pointAt(s, p)
-      this.world.teleport(p.x, p.y, this.world.level.faceAt(s))
-      this.prog = s
-      if (this.bot) this.bot.s = s
+      lvl.pointAt(at, p)
+      this.world.teleport(p.x, p.y, lvl.faceAt(at))
+      this.prog = at
+      if (this.bot) this.bot.s = at
     }
+    // 除錯：?eyes=1&bites=2 千眼已經咬了兩口（再一口船就壞掉）
+    if (lvl && q.has('bites')) for (const e of lvl.eyes) e.bites = Math.max(0, Math.min(BITES - 1, Math.floor(Number(q.get('bites'))) || 0))
     if (q.has('noping')) this.world.autoPing = false
     if (q.has('dark')) this.world.sub.light = false
     if (q.has('pause')) this.playing = false
@@ -427,6 +470,9 @@ export class SonarScene {
     }
     this.heard = this.world.pingCount
     this.fromT = this.world.t
+    this.met = this.remember && prefs.met === true
+    this.tailed = this.remember && prefs.tailed === true
+    this.newEars()
 
     // 上面一排：左上選單鈕 + 船況、中間信標、右上小地圖。疊在觸控層上面（按鈕要按得到），按鈕以外的地方手指穿過去（搖桿、手勢照常）
     const row = (label: string, v: HTMLElement): HTMLElement => h('div', { class: 'gauge' }, h('span', { class: 'k' }, label), v)
@@ -444,7 +490,7 @@ export class SonarScene {
     // 搶修的提示放不下船上面的時候往下移，不要疊在信標那一行上（手機橫拿很矮，電擊的卡片很高）
     this.keys.avoid = this.gest.avoid = this.goalEl
     const hud = h('div', { class: 'hud' },
-      this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.hullMark.el, this.lootMark.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
+      this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.ear.el, this.hullMark.el, this.lootMark.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
@@ -473,6 +519,8 @@ export class SonarScene {
     const rotate = h('div', { class: 'rotate', 'aria-live': 'polite' },
       h('pre', { 'aria-hidden': 'true' }, '┌────┐\n│░░░░│\n│░░░░│\n│░░░░│\n│░░░░│\n│ ── │\n└────┘'),
       h('div', {}, '橫著拿'))
+    // 平常用不到，網址寫了才下載
+    if (q.has('beast')) void import('../core/beast').then((m) => hud.append(this.preview(m, Number(q.get('beast')) || 1, Number(q.get('skin')) || 0)))
     this.root = h('div', { class: 'scene' },
       h('div', { class: 'view' }, this.stage.el, hud, this.touch.el, top, this.card.el, this.loadEl, this.menuEl, this.chartView.el, this.manual.el), rotate)
 
@@ -572,6 +620,7 @@ export class SonarScene {
     this.fromT = 0
     this.heard = w.pingCount
     this.notes.length = 0
+    this.newEars()
     this.scope.reset()
     this.chart.reset()
     this.card.hide()
@@ -828,6 +877,100 @@ export class SonarScene {
     }
   }
 
+  /** 換了世界（打開、重來）：以前的千眼叫過、教過的不算 */
+  private newEars(): void {
+    this.stirT = this.cryT = this.biteT = this.beatT = this.world.t
+    this.cracks = this.world.faults.round
+    if (!Number.isNaN(this.meetT)) this.met = true
+    this.meetT = NaN
+    if (this.tailing) this.tailed = true
+    this.tailing = false
+    this.ear.reset()
+  }
+
+  /**
+   * 千眼的聲音（platform/audio.ts）：睜開眼睛、叫、咬到的那一下各響一次；追過來、在找的時候一直有脈動，越近越快越大聲。
+   * 只剩小眼睛跟著的時候脈動小聲一點，身體長得越滿越快（聽得出來還有多久會撞過來）；跟丟了就慢下來。
+   * 聲音關著的時候時間照樣往前記，打開的時候不會補響以前的
+   */
+  private listenEyes(): void {
+    const w = this.world
+    const lv = w.level
+    if (!lv || lv.eyes.length === 0) return
+    for (let k = 0; k < lv.eyes.length; k++) {
+      const e = lv.eyes[k]
+      if (e.state === EYE.STIR && e.since > this.stirT) {
+        this.stirT = e.since
+        this.sound.stir(e.near)
+      }
+      if (e.cryT > this.cryT) {
+        this.cryT = e.cryT
+        this.sound.cry(e.near)
+      }
+      if (e.biteT > this.biteT) {
+        this.biteT = e.biteT
+        this.sound.bite()
+      }
+    }
+    // 被咬壞的補完一輪又裂開（Faults.round）：跟被咬到一樣很重的一下
+    if (w.faults.round > this.cracks) this.sound.bite()
+    this.cracks = w.faults.round
+    if (w.t < this.beatT) return
+    const e = lv.nearEyes()
+    if (!e || !e.hunting || e.near > BEAT_R) return
+    const far = Math.max(0, e.near) / BEAT_R
+    const loud = (1 - far) ** 1.4
+    if (e.tailing) {
+      const lost = e.state === EYE.ROAM
+      this.sound.beat(loud * (lost ? 0.35 : 0.4 + 0.45 * e.form))
+      this.beatT = w.t + (lost ? 1.8 : 1.5 - e.form)
+      return
+    }
+    this.sound.beat(loud)
+    this.beatT = w.t + 0.5 + 1.1 * far
+  }
+
+  /** 第一次被咬、剩一隻小眼睛跟著船：教怎麼甩掉，一直講到牠回去睡（或咬滿了）為止。現在不用講的話是 null */
+  private tailTip(kb: boolean): string | null {
+    if (this.tailed) return null
+    const w = this.world
+    const e = w.level!.nearEyes()
+    if (!this.tailing) {
+      if (!e || !e.tailing) return null
+      this.tailing = true
+      this.keep({ tailed: true })
+      // 先讀完這一句再發下一次聲納
+      w.nextPing = Math.max(w.nextPing, w.t + MEET_T)
+    } else if (!e || e.state === EYE.SLEEP || (e.state >= EYE.BURST && !e.tailing) || (e.state === EYE.HOME && e.near > FREE_R)) {
+      this.tailed = true
+      this.tailing = false
+      return null
+    }
+    if (e.state === EYE.TAIL || e.state === EYE.BURST) return !w.autoPing ? TAIL_QUIET : kb ? TAIL_KEYS : TAIL_TOUCH
+    // 正在撞過來的時候沒有話可以講
+    return e.state === EYE.ROAM || e.state === EYE.SEARCH || e.state === EYE.HOME ? TAIL_WAIT : null
+  }
+
+  /** 正式關卡第一次吵到千眼：教怎麼躲（關掉自動聲納、慢慢開），只教一次。現在不用講的話是 null */
+  private eyesTip(kb: boolean): string | null {
+    const tail = this.tailTip(kb)
+    if (tail !== null) return tail
+    if (this.met || this.tailing) return null
+    const w = this.world
+    if (Number.isNaN(this.meetT)) {
+      const e = w.level!.nearEyes()
+      if (!e || !(e.state === EYE.STIR || e.hunting)) return null
+      this.meetT = w.t
+      this.keep({ met: true })
+      // 自動聲納五秒一次：第一次還不知道要按掉，讀完這一句以前先不要發（再吵一次牠就追過來了）
+      w.nextPing = Math.max(w.nextPing, w.t + MEET_T)
+    } else if (w.t - this.meetT > MEET_T) {
+      this.met = true
+      return null
+    }
+    return !w.autoPing ? EYES_QUIET : kb ? EYES_KEYS : EYES_TOUCH
+  }
+
   /** 換畫質：原本 → 精緻模式的幾種字（core/hifi.ts） */
   private cycleQuality(): void {
     if (!getWebGL()) return
@@ -852,6 +995,36 @@ export class SonarScene {
       this.styles.set(key, st)
     }
     return st
+  }
+
+  /** 海怪的造型預覽（?beast=1～4、&skin=1～5；core/beast.ts，試作）。回傳小面板：點一下換下一隻、換下一種畫風、開關探照燈（看牠自己發的光） */
+  private preview({ BEASTS, BeastShow, SKINS }: typeof import('../core/beast'), which: number, look: number): HTMLElement {
+    const s = new BeastShow()
+    s.pick(which - 1)
+    if (look > 0) s.skin = SKINS[Math.min(SKINS.length, look) - 1].skin
+    this.renderer.show = s
+    const css = 'pointer-events:auto;padding:6px 12px;border:1px solid #5a6;background:#000c;color:#bfd;font:14px/1.4 inherit;cursor:pointer'
+    const who = h('button', { type: 'button', style: css })
+    const skin = h('button', { type: 'button', style: css })
+    const lamp = h('button', { type: 'button', style: css })
+    const text = (): void => {
+      setText(who, `怪物 ${s.which + 1}／${BEASTS.length}：${BEASTS[s.which].name} ▸`)
+      setText(skin, `畫風：${SKINS.find((k) => k.skin === s.skin)!.name} ▸`)
+      setText(lamp, `探照燈：${this.world.sub.light ? '開' : '關'} ▸`)
+    }
+    const on = (el: HTMLElement, f: () => void): void => {
+      bindTap(el, () => {
+        f()
+        text()
+        // 焦點還給畫面：不然按空白鍵（聲納）會變成再點一次按鈕
+        el.blur()
+      })
+    }
+    on(who, () => s.pick(s.which + 1))
+    on(skin, () => (s.skin = SKINS[(SKINS.findIndex((k) => k.skin === s.skin) + 1) % SKINS.length].skin))
+    on(lamp, () => this.toggleLight())
+    text()
+    return h('div', { style: 'position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:8px;flex-wrap:wrap;justify-content:center;z-index:5' }, who, skin, lamp)
   }
 
   /** 原本的畫質：描邊的字的形狀照瀏覽器的字型量（第一次用到才量） */
@@ -1074,6 +1247,7 @@ export class SonarScene {
     this.touch.repair.step(w, w.t - wt)
     this.touch.update(w)
     this.listen()
+    this.listenEyes()
     // 海圖：記下波前這一格掃過的岩壁、走過的路
     this.chart.update(w)
     // 海圖開著：整個蓋住遊戲畫面（世界停著），只畫海圖會閃的東西
@@ -1259,6 +1433,7 @@ export class SonarScene {
     this.sink.update(w, this.stage.box)
     this.volt.update(w, this.stage.box)
     this.heat.update(w, this.stage.box)
+    this.ear.update(w, this.stage.box, this.heat.shown)
     this.hullMark.update(w, this.stage.box, this.volt.shown)
     this.lootMark.update(w, this.stage.box)
     // 鍵盤：要按的鍵、規則（keys.ts）；觸控：要做的手勢、在哪裡做（gesture-prompt.ts）。另一種的 CSS 藏起來
@@ -1274,7 +1449,7 @@ export class SonarScene {
     const w = this.world
     const s = w.sub
     // 整數就好（小數點一直跳，眼睛會被拉過去）；航速、聲納的倒數、第幾個 ping、波前到多遠都拿掉了：畫面上看得到
-    setText(this.depth, `${(DEPTH0 - s.y).toFixed(0)} m`)
+    setText(this.depth, `${(depth0(w) - s.y).toFixed(0)} m`)
     // 馬達：油門（照船頭的方向，往前是正的）× 推力剩幾成（故障、結冰、進水、斷電會變小：按到底也到不了最右邊）
     const mk = Math.round(s.throttle * s.face * w.thrustK * MOTOR_N)
     setText(this.motor, MOTOR[Math.max(-MOTOR_N, Math.min(MOTOR_N, mk)) + MOTOR_N])
@@ -1339,6 +1514,7 @@ export class SonarScene {
       this.goalFill.style.width = `${pct}%`
     }
     const kb = inputMode() === 'keyboard'
+    let tip: string | null
     // 選單沒開的時候按 R、N（選單開著的話寫在按鈕上）
     if (this.armed !== null && !this.menuOpen) {
       setText(this.banner, `再按一次 ${this.armed === 'new' ? 'N 換地形' : 'R 重來'}　這一關的進度會不見`)
@@ -1348,10 +1524,14 @@ export class SonarScene {
     } else if (lv.coach) {
       // 新手關：現在該講的那一句（按著選單、還沒輪到的時候是空的）
       setText(this.banner, lv.coach.tip === TIP.NONE ? null : (kb ? COACH_KEYS : COACH_TOUCH)[lv.coach.tip])
-    } else if (w.t < 5 && this.prog < 20) {
+    } else if ((tip = this.eyesTip(kb)) !== null) {
+      setText(this.banner, tip)
+    } else if (lv.eyes.length > 1 ? w.t < PACK_T && this.prog < PACK_R : w.t < INTRO_T && this.prog < INTRO_R) {
       // 開場只講要去哪裡，一行、開一下就收起來：按鍵在選單裡（鍵盤 Esc），危險、故障遇到的時候船上的圖標、按鍵提示（手勢）會教。
-      // 手機還不是從主畫面打開的：多一行，加到主畫面就能全螢幕（步驟在選單裡，只寫在選單的話沒人會去找）
-      setText(this.banner, kb ? '開到粉紅色的信標　Esc 看按鍵' : this.addHome ? INTRO_HOME : '開到粉紅色的信標')
+      // 這一關有兩、三隻千眼：多一行先講。手機還不是從主畫面打開的：多一行，加到主畫面就能全螢幕
+      // （步驟在選單裡，只寫在選單的話沒人會去找）。兩個都有的話只講千眼：加到主畫面，載入的時候寫過了
+      const go = kb ? '開到粉紅色的信標　Esc 看按鍵' : '開到粉紅色的信標'
+      setText(this.banner, lv.eyes.length > 1 ? `${go}\n${packLine(lv.eyes.length)}` : !kb && this.addHome ? INTRO_HOME : go)
     } else setText(this.banner, null)
   }
 

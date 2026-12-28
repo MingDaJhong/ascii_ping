@@ -30,7 +30,7 @@ import { clamp, hashInt, smoothstep, VNoise, vnoise2 } from './noise'
 import { eachSnow, SNOW_LAYERS } from './ocean'
 import { ATTEN, blipDecay, echoDecayFast, ORE_FADE, RANGE, RING_TAIL, ringAmp, ringProfile, SPEED, type Ping } from './sonar'
 import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
-import { CHUNK, CHUNK_M, DMAX, ROWS, STRIDE, TEX, TMAT, Y0, Y1 } from './terrain'
+import { CHUNK, CHUNK_M, STRIDE, TEX, CHUNK_H, TMAT, Y0 } from './terrain'
 import {
   ACOUSTIC, beaconAt, crateAt, CRATE_H, CRATE_LAMP, CRATE_R, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE,
   cliffDash, cliffXL, cliffXR, cliffYB, cliffYT, DOUBLE, EMBERS, emberAt, envCell, envCols, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, JET_CORE, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
@@ -42,6 +42,8 @@ import { relief, RELIEF_M, RELIEF_N } from './level/relief'
 import { newSmokeCell, smokeCover, smokeDim, smokeFill, smokeFrame, smokeOver, spreadAt } from './level/smoke'
 import { newRock, type Puff, PUFF_BIG, puffAt, puffsFor, rockAt, type RockHit, rockOf } from './level/rock'
 import { BODY_MID } from './level/plan'
+import { EyeSkin } from './level/eyeskin'
+import type { BeastShow } from './beast'
 import type { World } from './world'
 
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
@@ -330,6 +332,10 @@ function beamBox(aim: Aim, v: View, W: number, H: number, out: Float64Array): vo
 
 export class Renderer {
   field: Field = makeField(1, 1)
+  /** 海怪的造型預覽（?beast，只有 CPU 版畫得出來） */
+  show: BeastShow | null = null
+  /** 千眼（level/eyeskin.ts） */
+  private readonly eyes = new EyeSkin()
   /** 探照燈每一格的光：照在海水裡的東西（海雪、魚、氣泡）、照在岩石上（照得進去一點）、水裡看得到的光柱 */
   private beam = new Float32Array(1)
   private beamRock = new Float32Array(1)
@@ -433,12 +439,15 @@ export class Renderer {
     this.blips(w)
     this.fish(w)
     if (E.on) this.embers()
+    this.show?.draw(f, this.x0, this.y0, this.mps, this.beam, w)
     this.lap(3)
     this.sub(w)
     this.lap(4)
     this.bubbles(w)
     if (E.frosty) this.frost(snowK)
     this.snow(w, 2, snowK)
+    // 千眼：蓋住所有的小東西（魚、氣泡、前面的海雪），船、岩石在牠前面
+    if (!this.show) this.eyes.draw(f, w, this.x0, this.y0, this.mps, this.beam)
     if (E.smoky) this.smoke()
     if (E.on) this.overlay()
     if (E.walled) this.wall()
@@ -542,16 +551,18 @@ export class Renderer {
 
   /**
    * terrain.sdf(x, y) 拆成一欄、一列各算一次：每一欄取樣點在第幾塊（colK）、塊裡第幾格（colA）、離那一格多少（colT）、
-   * 最近的是第幾格（colN，照 x 所在的那一塊）；一列格子的 4 排取樣點在第幾列（rowB：已經乘 STRIDE，-1 = 超出地形的範圍）、
-   * 離多少（rowT）、最近的是第幾列（rowN）
+   * 最近的是第幾格（colN，照 x 所在的那一塊）；一列格子的 4 排取樣點在第幾排的塊（rowJ）、塊裡第幾列（rowB：已經乘 STRIDE）、
+   * 離多少（rowT）、最近的是第幾排的塊（rowNJ）、整個世界的第幾列（rowN）
    */
   private colK = new Int32Array(0)
   private colA = new Int32Array(0)
   private colN = new Int32Array(0)
   private colT = new Float64Array(0)
+  private readonly rowJ = new Int32Array(SY)
   private readonly rowB = new Int32Array(SY)
-  private readonly rowN = new Int32Array(SY)
   private readonly rowT = new Float64Array(SY)
+  private readonly rowNJ = new Int32Array(SY)
+  private readonly rowN = new Int32Array(SY)
   // 岩石、電漿的紋路：每一種雜訊一份快取（相鄰的取樣點大多在同一個雜訊格子裡，四個角的雜湊不用重算；結果跟 vnoise2 一樣）
   private readonly zPl1 = new VNoise()
   private readonly zPl2 = new VNoise()
@@ -605,8 +616,9 @@ export class Renderer {
     const clr = hd + 0.05 + Math.max(0, plR)
     // 查每個取樣點離岩壁多遠（terrain.sdf）：第幾塊、第幾格，同一欄、同一列都一樣，先算好（平常一格畫面要查幾十萬次）
     this.sdfCols(SW)
-    const { colK, colA, colN, colT, rowB, rowN, rowT, zPl1, zPl2, zIced, zLayer, zTex, zVein } = this
+    const { colK, colA, colN, colT, rowJ, rowB, rowT, rowNJ, rowN, zPl1, zPl2, zIced, zLayer, zTex, zVein } = this
     let sk = NaN
+    let sj = NaN
     let sc: ReturnType<typeof terrain.chunk> | null = null
     // 發光的路標：畫面附近有才算；眼睛適應黑暗了多少
     const hasLume = E.nLume > 0
@@ -616,6 +628,7 @@ export class Renderer {
     const rimW = Math.max(ICED.RIM, 0.9 * mps)
     const seamW = mps < ICED.SEAM ? ICED.SEAM : 0
     let ck = NaN
+    let cj = NaN
     let ch: ReturnType<typeof terrain.chunk> | null = null
     let echo = false // 這一塊有回波記憶
     for (let j = 0; j < H; j++) {
@@ -625,10 +638,14 @@ export class Renderer {
       for (let sy = 0; sy < SY; sy++) {
         const y = this.y0 - (j * SY + sy + 0.5) * mps
         const fy = (y - Y0) / TEX - 0.5
-        const b = Math.min(ROWS - 2, Math.floor(fy))
-        rowB[sy] = y <= Y0 + TEX || y >= Y1 - TEX ? -1 : b * STRIDE
-        rowT[sy] = fy - b
-        rowN[sy] = Math.max(0, Math.min(ROWS - 1, Math.floor((y - Y0) / TEX)))
+        const g = Math.floor(fy)
+        const gj = Math.floor(g / CHUNK_H)
+        rowJ[sy] = gj
+        rowB[sy] = (g - gj * CHUNK_H) * STRIDE
+        rowT[sy] = fy - g
+        const n = Math.floor((y - Y0) / TEX)
+        rowNJ[sy] = Math.floor(n / CHUNK_H)
+        rowN[sy] = n
       }
       for (let i = 0; i < W; i++) {
         const q = j * W + i
@@ -669,30 +686,28 @@ export class Renderer {
             const c = i * SX + sx
             const x = this.x0 + (c + 0.5) * mps
             // 跟 terrain.sdf(x, y) 一模一樣
-            let ds = -DMAX
-            const rb = rowB[sy]
-            if (rb >= 0) {
-              if (colK[c] !== sk || sc === null) sc = terrain.chunk((sk = colK[c]))
-              const s = sc.sdf
-              const n = rb + colA[c]
-              const tx = colT[c]
-              const top = s[n] + (s[n + 1] - s[n]) * tx
-              const bot = s[n + STRIDE] + (s[n + STRIDE + 1] - s[n + STRIDE]) * tx
-              ds = top + (bot - top) * rowT[sy]
-            }
+            if (colK[c] !== sk || rowJ[sy] !== sj || sc === null) sc = terrain.chunk((sk = colK[c]), (sj = rowJ[sy]))
+            const s = sc.sdf
+            const n = rowB[sy] + colA[c]
+            const tx = colT[c]
+            const top = s[n] + (s[n + 1] - s[n]) * tx
+            const bot = s[n + STRIDE] + (s[n + STRIDE + 1] - s[n + STRIDE]) * tx
+            const ds = top + (bot - top) * rowT[sy]
             if (ds >= 0) {
               sv[k] = wv
               sm[k] = wm
               // 電漿（帶電的礦石外面 PL_R 公尺以內的海水，這一格的岩石種類也是帶電的）
               if (ds < plR) {
                 const kk = Math.floor(x / CHUNK_M)
-                if (kk !== ck) {
+                const jj = rowNJ[sy]
+                if (kk !== ck || jj !== cj) {
                   ck = kk
-                  ch = terrain.has(kk) ? terrain.chunk(kk) : null
+                  cj = jj
+                  ch = terrain.has(kk, jj) ? terrain.chunk(kk, jj) : null
                   echo = ch !== null && ch.echoA.length > 0
                 }
                 if (!ch) continue
-                if (ch.mat[rowN[sy] * STRIDE + colN[c]] !== TMAT.CHARGE) continue
+                if (ch.mat[(rowN[sy] - jj * CHUNK_H) * STRIDE + colN[c]] !== TMAT.CHARGE) continue
                 const z = 1 - ds / PL_R
                 const n1 = zPl1.at(x * PL_K + plA, y * PL_K, 73)
                 const n2 = zPl2.at(x * PL_K, y * PL_K - plA, 79)
@@ -709,9 +724,11 @@ export class Renderer {
             }
             // 岩石：回波記憶（最近的一格）
             const kk = Math.floor(x / CHUNK_M)
-            if (kk !== ck) {
+            const jj = rowNJ[sy]
+            if (kk !== ck || jj !== cj) {
               ck = kk
-              ch = terrain.has(kk) ? terrain.chunk(kk) : null
+              cj = jj
+              ch = terrain.has(kk, jj) ? terrain.chunk(kk, jj) : null
               echo = ch !== null && ch.echoA.length > 0
             }
             let ev = 0
@@ -728,9 +745,10 @@ export class Renderer {
             lava.g = lava.l = 0
             if (ch) {
               const a = colN[c]
-              const b = rowN[sy]
-              const e = b * CHUNK + a
-              const o = b * STRIDE + a
+              const b = rowN[sy] // 第幾個地形格（整個世界算，擲雜湊用）
+              const bl = b - jj * CHUNK_H // 這一塊的第幾列
+              const e = bl * CHUNK + a
+              const o = bl * STRIDE + a
               const tm = ch.mat[o]
               ice = tm === TMAT.ICE
               ore = tm === TMAT.ORE

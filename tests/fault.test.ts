@@ -1,13 +1,13 @@
 /**
  * 故障與緊急搶修（core/fault.ts、World）：每一種都修得好、修法要真的照規則按、惡化、公平（同時最多兩種、修好隔一陣子才會再來）、
- * 冰封、撞擊的嚴重程度分佈、海流扳舵、被大火山噴穿（直接進水斷電，只剩修洞）、
+ * 冰封、撞擊的嚴重程度分佈、海流扳舵、被大火山噴穿（直接進水斷電，只剩修洞）、被千眼咬滿三口（補兩輪）、
  * 撞岩壁的損傷（不會消退、滿了破洞）、破洞三處（焊點、進度）、進水往下沉、兩成半斷電沉到底以後一樣修得好（點火碼、發動）、
  * 一次只修一種、帶電的礦石充電壓（滿了過載斷電、輸入開機碼、開機以後聲納重新啟動；剛好破洞斷電的話跟點火合併）。
  */
 import { describe, expect, it } from 'vitest'
 import {
   BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, CRACK_PASS, DONE_SHOW, FAULT, Faults, FLOOD_T, HOLE_PASS, IGN_T, impactFault, JAM_WORSEN, KEY_ORDER,
-  MAX_ACTIVE, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T, NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, SPOT_LEAK, SPOTS, TANGLE_WORSEN,
+  MAUL_ROUNDS, MAX_ACTIVE, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T, NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, SPOT_LEAK, SPOTS, TANGLE_WORSEN,
   WELD_EARLY, WELD_LATE, WELD_MAX, WELD_MIN, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
 } from '../src/core/fault'
 import { hazardAt, newHaz, newVolcNow, volcNow } from '../src/core/level/env'
@@ -16,7 +16,7 @@ import { PLATE_LEFT } from '../src/core/level/loot'
 import { planLevel, SUPER, type LevelPlan, type Volcano, type Zone } from '../src/core/level/plan'
 import { TMAT } from '../src/core/terrain'
 import {
-  DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOMAP, VOLT_NOPING, World, WRECK_JET,
+  BITE_DENT, DENT_V, DRAIN, FLOOD_OFF, HULL_COLD, PATCH_LEFT, SONAR_REBOOT, VOLT_DECAY, VOLT_GRACE, VOLT_HIT, VOLT_HOLD, VOLT_KEEP, VOLT_NOMAP, VOLT_NOPING, World, WRECK_JET,
 } from '../src/core/world'
 
 const step = (F: Faults, t0: number, s: number, throttle = 0): number => {
@@ -1096,5 +1096,108 @@ describe('故障：被大火山噴穿（直接進水 100%，只剩修洞一件�
     expect(w.wrecks).toBe(0)
     expect(w.faults.has(FAULT.BREACH)).toBe(false)
     expect(w.dent).toBe(PLATE_LEFT)
+  })
+})
+
+describe('故障：被千眼咬滿三口（跟噴穿一樣灌滿水、斷電，可是要補兩輪：修更久才像 Boss，使用者要的）', () => {
+  /** 一直補（抓時機抓準），補到第 n 處為止 */
+  const weld = (w: World, n: number): void => {
+    const F = w.faults
+    const end = w.t + 200
+    while (F.spotNo < n && !F.igniting && w.t < end) {
+      if (F.qteIn(w.t)) w.press('space')
+      w.step(1 / 60)
+    }
+  }
+
+  it('前兩口：船殼少三成、整艘被撞開，不會壞；第三口直接最大的破洞、斷電；別的故障都不用修了', () => {
+    const w = sea({})
+    w.bitten(1, 0, false)
+    expect(w.sub.vx).toBeGreaterThan(5)
+    expect(w.dent).toBeCloseTo(BITE_DENT, 5)
+    w.bitten(1, 0, false)
+    expect(w.dent).toBeCloseTo(2 * BITE_DENT, 5)
+    expect(w.faults.active).toBe(0)
+    w.debugFault('jam')
+    w.bitten(1, 0, true)
+    run(w, 3)
+    expect(w.mauls).toBe(1)
+    expect(w.faults.sev[FAULT.BREACH]).toBe(3)
+    expect(w.faults.has(FAULT.JAM)).toBe(false)
+    expect(w.flood).toBe(1)
+    expect(w.blackout).toBe(true)
+  })
+
+  it('補完三處，別的地方又裂開三處：一共補 6 處（編號接著算、進度不會退回去）；都補好才點火', () => {
+    const w = sea({})
+    const F = w.faults
+    w.bitten(1, 0, true)
+    run(w, 1)
+    expect(F.rounds).toBe(MAUL_ROUNDS)
+    let last = 0
+    const at: string[] = []
+    for (let n = 0; n < MAUL_ROUNDS * SPOTS; n++) {
+      expect(F.spotNo).toBe(n)
+      expect(F.prog[FAULT.BREACH]).toBeGreaterThanOrEqual(last)
+      last = F.prog[FAULT.BREACH]
+      at.push(`${F.spotU[n % SPOTS].toFixed(2)},${F.spotV[n % SPOTS].toFixed(2)}`)
+      expect(F.igniting).toBe(false)
+      weld(w, n + 1)
+    }
+    // 第二輪的洞在別的地方
+    expect(new Set(at).size).toBe(MAUL_ROUNDS * SPOTS)
+    expect(F.igniting).toBe(true)
+    ignite(w)
+    run(w, 1)
+    expect(F.has(FAULT.BREACH)).toBe(false)
+    expect(w.blackout).toBe(false)
+    // 下一次一般的破洞還是一輪
+    run(w, REARM + 1)
+    w.debugFault('breach')
+    expect(F.has(FAULT.BREACH)).toBe(true)
+    expect(F.rounds).toBe(1)
+  })
+
+  it('修好一半的時候被大火山噴到：不會少一輪，也不會重來', () => {
+    const w = sea({})
+    w.bitten(1, 0, true)
+    run(w, 1)
+    weld(w, 2)
+    const p = w.faults.prog[FAULT.BREACH]
+    expect(p).toBeGreaterThan(0.2)
+    w.debugFault('wreck')
+    expect(w.faults.rounds).toBe(MAUL_ROUNDS)
+    expect(w.faults.spotNo).toBe(2)
+    expect(w.faults.prog[FAULT.BREACH]).toBeCloseTo(p, 5)
+  })
+
+  it('撿到的鋼板擋得下第三口：船不壞，不算咬壞', () => {
+    const w = sea({})
+    w.level!.salvage.plates = 1
+    w.bitten(1, 0, true)
+    run(w, 1)
+    expect(w.level!.salvage.plates).toBe(0)
+    expect(w.mauls).toBe(0)
+    expect(w.faults.has(FAULT.BREACH)).toBe(false)
+    expect(w.dent).toBe(PLATE_LEFT)
+  })
+
+  it('自動駕駛（RouteBot）也會補兩輪、點火；比被火山噴穿久，但不會修不好', () => {
+    const fix = (how: string): number => {
+      const w = new World(1, 0, { ...planLevel(1), volcanoes: [], lairs: [] })
+      w.autoPing = false
+      const bot = new RouteBot(w.level!)
+      w.debugFault(how)
+      const t0 = w.t
+      while (w.faults.has(FAULT.BREACH) && w.t < t0 + 150) {
+        bot.drive(w, 1 / 30)
+        w.step(1 / 30)
+      }
+      return w.t - t0
+    }
+    const one = fix('wreck')
+    const two = fix('maul')
+    expect(two).toBeGreaterThan(one * 1.4)
+    expect(two).toBeLessThan(120)
   })
 })

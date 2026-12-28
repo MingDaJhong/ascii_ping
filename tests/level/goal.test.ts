@@ -106,9 +106,10 @@ describe('關卡：到了就過關、畫面', () => {
     }
     expect(lavaN(true)).toBeGreaterThan(lavaN(false) + 20)
     // 冰層（冰牆、冰的岩石）
-    const ice = plan.zones.find((z) => z.ice > 0)!
-    const xi = (ice.x0 + ice.x1) / 2
-    const mi = mats(at(1, xi, routeYAt(plan, xi, ice.top - 30, ice.top), 3))
+    // 路線從旁邊橫著開過去的那一片（超大的冰洞，洞頂的冰離路線很遠）
+    const yi = (z: (typeof plan.zones)[number]): number => routeYAt(plan, (z.x0 + z.x1) / 2, z.top - 30, z.top)
+    const ice = plan.zones.find((z) => z.ice > 0 && yi(z) > -Infinity)!
+    const mi = mats(at(1, (ice.x0 + ice.x1) / 2, yi(ice), 3))
     expect(mi.has(MAT.ICE) || mi.has(MAT.ICE_FG)).toBe(true)
     // 熱泉的蒸氣、冷泉的鹵水（噴的時候；很濁的水裡看不到，不算）
     const vn = newVentNow()

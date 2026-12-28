@@ -14,8 +14,11 @@ export const SX = 2
 export const SY = 4
 export const SN = SX * SY
 
-/** 取樣點是什麼東西（BOMB：火山彈，實心的，會蓋住後面的東西） */
-export const OBJ = { WATER: 0, ROCK: 1, SUB: 2, BOMB: 3 } as const
+/** 取樣點是什麼東西（BOMB：火山彈，實心的，會蓋住後面的東西；BEAST：海怪） */
+export const OBJ = { WATER: 0, ROCK: 1, SUB: 2, BOMB: 3, BEAST: 4 } as const
+
+/** 一格用哪一種畫風畫（Field.alt；0 = 跟場景一樣）：點字、圓點（網點印刷那種）、方塊、異文。千眼用圓點，其他的只有造型預覽（beast.ts）在用 */
+export const SKIN = { NONE: 0, DOTS: 1, HALFTONE: 2, BLOCKS: 3, RUNES: 4 } as const
 
 export interface Field {
   W: number
@@ -31,6 +34,9 @@ export interface Field {
   glyph: Uint16Array
   solid: Uint8Array
   edge: Uint8Array
+  /** 這一格用哪一種畫風（SKIN；海怪跟場景不一樣）；還沒有海怪出現過的時候是 null。altT：現在幾秒（異文慢慢換字用） */
+  alt: Uint8Array | null
+  altT: number
   /** 一個取樣點多寬（公尺） */
   mps: number
 }
@@ -57,6 +63,8 @@ export function makeField(W: number, H: number): Field {
     glyph: new Uint16Array(n),
     solid: new Uint8Array(n),
     edge: new Uint8Array(n),
+    alt: null,
+    altT: 0,
   }
 }
 

@@ -55,7 +55,8 @@ export class HeatMark {
   // 上一次寫進 DOM 的
   private cls = 'heat off'
   private cdQ = -1
-  private shown = false
+  /** 現在有沒有顯示（千眼的圖標排在它的下面） */
+  shown = false
   private px = NaN
   private py = NaN
 

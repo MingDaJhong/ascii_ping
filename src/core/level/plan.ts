@@ -4,7 +4,8 @@
  * 大的形狀是一張「洞穴網路」：地形上下分成 LAYERS 層（每層之間隔 ROCK 公尺的岩石），左右每 CW 公尺一格，
  * 每一格有一個點（位置稍微亂一點）。路線是在這些點上隨便走的一條不會走回頭的路（walk）：往左、往右、往上、往下都有，
  * 起點、終點在哪裡都不一定（終點常常在起點的左邊、上面、下面），直直往同一邊最多走三格就要轉彎。
- * 途中有一次穿過一個超大的洞窟（佔好幾格）。
+ * 途中會穿過兩到四個超大的洞窟（佔好幾格，大小、形狀都不一樣：vastPlan）：寬的大廳（vast）、上下很高的洞（abyss），
+ * 大約一半的關卡有一口超大的井（上下一千公尺）。新手關只有一個大廳。
  *
  * 路線分成好幾大段「環境」（biome），每一段連著好幾格，所以一整片都是熱泉、一整片都是冰層：
  *   - cave 洞穴：彎彎曲曲的通道、很窄的窄縫、一上一下的蛇行、很多窄口（鐘乳石、石筍夾到只剩潛水艇過得去）、有魚的洞窟
@@ -28,7 +29,7 @@
  */
 import { hash1 } from '../noise'
 import { hitEnvelope } from '../sub'
-import { Y0, Y1 } from '../terrain'
+import { type Lair, lairAlone, placeLairs } from './lair'
 import { meltIce } from './melt'
 import { settle } from './settle'
 
@@ -44,22 +45,23 @@ export const EU = ENV[3] + CORE_PAD
 export const BODY_MID = 3.9
 /** 開到目的地多近算到了（潛水艇的中間到信標前面那一圈的中心） */
 export const GOAL_R = 11
-/** 看得到的洞穴離地形的上下邊界至少多遠 */
-const MARGIN = 9
-/** 路線的高度範圍 */
-export const Y_LO = Y0 + MARGIN + ED
-export const Y_HI = Y1 - MARGIN - EU
 
 // ── 格子 ──────────────────────────────────────────────────────────
-/** 上下幾層 */
-export const LAYERS = 4
+/**
+ * 上下幾層（一層大約 80 公尺；地形塊上下也切，要幾層都可以）。以前只有 4 層，要放得下上下一千公尺的井（WELL_ROWS 層）
+ * 所以往上加；新手關還是只用最下面 4 層（LevelDef.layers）
+ */
+export const LAYERS = 18
 /**
  * 層跟層中間（兩層看得到的洞穴之間）至少多厚的岩石：兩邊岩壁的起伏（各最多 ±6 公尺）、洞穴平滑接起來（smin）
  * 都會吃掉一點，留 20 公尺才不會有意外的洞
  */
 export const ROCK = 20
-/** 每一層看得到的洞穴的高度範圍 */
-const BAND_H = (Y1 - Y0 - 2 * MARGIN - (LAYERS - 1) * ROCK) / LAYERS
+/** 每一層看得到的洞穴多高（公尺）、最下面那一層從哪裡開始 */
+const BAND_H = 60.5
+const BAND_0 = -151
+/** 上下隔一層差多高（公尺） */
+export const LAYER_H = BAND_H + ROCK
 /** 一格多寬、點的位置左右最多偏多少、左右幾格 */
 export const CW = 150
 const JIT = 26
@@ -67,7 +69,7 @@ const COLS = 14
 
 /** 第 r 層（0 在最下面）看得到的洞穴可以在哪個高度 */
 export function bandOf(r: number): { lo: number; hi: number } {
-  const lo = Y0 + MARGIN + r * (BAND_H + ROCK)
+  const lo = BAND_0 + r * (BAND_H + ROCK)
   return { lo, hi: lo + BAND_H }
 }
 
@@ -343,6 +345,8 @@ export interface Leg {
   seg1: number
   /** 火山的盆地往下挖到下面那一層（路線可能在下面那一層的範圍裡） */
   deep?: boolean
+  /** 超大洞窟整個的範圍（好幾截房間合起來） */
+  box?: Box
 }
 
 export interface LevelPlan {
@@ -382,6 +386,8 @@ export interface LevelPlan {
   lumes: Lume[]
   /** 冰洞裡火山的熱傳得到的地方：冰退掉了，變成普通的岩石（melt.ts） */
   melts: Box[]
+  /** 千眼的窩、地盤（lair.ts） */
+  lairs: Lair[]
 }
 
 /** 一種關卡的配方：路線大約多長、會出現哪些環境 */
@@ -391,6 +397,10 @@ export interface LevelDef {
   /** 名字也是亂數的一部分（同一個種子在不同的關卡長得不一樣）：改了名字地形會整個換掉 */
   name: string
   length: number
+  /** 上下用幾層（最多 LAYERS） */
+  layers: number
+  /** 超大洞窟：one 一個大廳（新手關）；many 兩到四個，大小、形狀都不一樣，有時候有一口井 */
+  vasts: 'one' | 'many'
   biomes: Biome[]
   /** 準時的那顆星（score.ts）：平均每秒走幾公尺 */
   pace: number
@@ -400,6 +410,8 @@ export const LEVEL_1: LevelDef = {
   id: 'main',
   name: '熱泉與冰層',
   length: 3800,
+  layers: LAYERS,
+  vasts: 'many',
   biomes: ['cave', 'vent', 'volcano', 'ice', 'murk'],
   pace: 5,
 }
@@ -412,6 +424,8 @@ export const TRAINING: LevelDef = {
   id: 'train',
   name: '新手關',
   length: 1500,
+  layers: 4,
+  vasts: 'one',
   biomes: ['cave', 'vent'],
   pace: 3.5,
 }
@@ -438,7 +452,7 @@ class Builder {
   /** 往前是右（1）還是左（-1） */
   d = 1
   /** 這一格看得到的洞穴可以在哪個高度 */
-  band = { lo: Y0 + MARGIN, hi: Y1 - MARGIN }
+  band = { lo: bandOf(0).lo, hi: bandOf(LAYERS - 1).hi }
   n = 0
   /** 難度（0～1）：這一格在關卡裡的位置 */
   diff = 0
@@ -460,7 +474,7 @@ class Builder {
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
       veils: [], ores: [], charges: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [], melts: [],
-      lumes: [],
+      lumes: [], lairs: [],
     }
   }
 
@@ -1222,24 +1236,68 @@ function vertical(b: Builder, B: Pt, biome: Biome, mode: 'any' | 'straight' | 'h
 
 // ── 超大的洞窟 ──────────────────────────────────────────────────
 /**
- * 超大的洞窟：佔好幾格（三、四格寬，兩、三層高：三、五百公尺寬，一、兩百公尺高），牆在聲納範圍外面；
- * 從一個角落進來、對角出去。天花板垂下很大的鐘乳石、地板長出石筍、中間浮著岩塊（都離路線遠一點）。
- * 照環境：火山的話地板上一座很大的火山（路線從上面飛過），地熱、洞穴的話一片很高的間歇泉，冰層的話上面是冰、前面一整片冰牆，
- * 濁水的話很濁、濁流、有的海流很強（MURK_STRONG）
+ * 大廳左右切成幾截，每一截的地板、天花板不一樣高（最多往裡縮 HALL_IN 成）：看起來是好幾個大洞窟連在一起，
+ * 不是一個長方形。flat：地板要平的（中間要放火山）
  */
-function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: number }, biome: Biome): void {
+const HALL_IN = 0.28
+function hallSlabs(b: Builder, box: Box, flat: boolean): Box[] {
+  const { x0, x1, y0, y1 } = box
+  const n = Math.max(1, Math.round((x1 - x0) / b.range(110, 170)))
+  const H = y1 - y0
+  const out: Box[] = []
+  for (let k = 0; k < n; k++) {
+    const u = (x1 - x0) / n
+    out.push({
+      // 兩截疊 48 公尺：圓角接起來才不會夾出一道窄縫
+      x0: k > 0 ? x0 + u * k - 24 : x0, x1: k < n - 1 ? x0 + u * (k + 1) + 24 : x1,
+      y0: y0 + (flat ? 0 : H * b.range(0, HALL_IN)), y1: y1 - H * b.range(0, HALL_IN),
+    })
+  }
+  // 至少有一截到頂、一截到底：整個洞窟還是這麼高
+  out[Math.floor(b.rnd() * n)].y1 = y1
+  out[Math.floor(b.rnd() * n)].y0 = y0
+  return out
+}
+
+/** 點 (x, y) 離折線 pts（路線）多遠 */
+function lineDist(pts: readonly Pt[], x: number, y: number): number {
+  let best = Infinity
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1]
+    const ex = pts[k].x - a.x
+    const ey = pts[k].y - a.y
+    const t = clamp(((x - a.x) * ex + (y - a.y) * ey) / (ex * ex + ey * ey || 1), 0, 1)
+    best = Math.min(best, Math.hypot(x - a.x - ex * t, y - a.y - ey * t))
+  }
+  return best
+}
+
+/**
+ * 寬的大廳：佔好幾格（兩到五格寬，兩、三層高：兩百到六百多公尺寬，一、兩百公尺高），牆在聲納範圍外面；
+ * 從一個角落進來、另一邊的角落出去。天花板垂下很大的鐘乳石、地板長出石筍、中間浮著岩塊（都離路線遠一點）。
+ * 照環境：火山的話地板上一座很大的火山（路線從上面飛過），地熱、洞穴的話一片很高的間歇泉，冰層的話上面是冰、前面一整片冰牆，
+ * 濁水的話很濁、濁流、有的海流很強（MURK_STRONG）。
+ * many = false：新手關的（一整個長方形；亂數用法跟以前一樣，新手關的地形不會變）
+ */
+function vast(b: Builder, B: Pt, box: Box, biome: Biome, many: boolean): void {
   const { x0, x1, y0: yb, y1: yt } = box
   const A = { x: b.x, y: b.y }
-  b.room({ x0, x1, y0: yb, y1: yt, r: 34, rough: 8 })
-  b.band = { lo: yb, hi: yt }
   const len = x1 - x0
   const big = biome === 'volcano'
+  const slabs = many ? hallSlabs(b, box, big) : [box]
+  for (const s of slabs) b.room({ ...s, r: Math.min(34, (s.y1 - s.y0) / 2), rough: 8 })
+  /** x 那裡的地板、天花板 */
+  const floorAt = (x: number): number => Math.min(...slabs.filter((s) => x >= s.x0 && x <= s.x1).map((s) => s.y0))
+  const ceilAt = (x: number): number => Math.max(...slabs.filter((s) => x >= s.x0 && x <= s.x1).map((s) => s.y1))
+  b.band = { lo: yb, hi: yt }
   const xv = x0 + len * b.range(0.35, 0.65)
   let s = 0
   let h = 0
+  // 只有兩格寬的話山腳不能佔滿整個地板
+  const half = len < 300 ? len / 2 - 25 : Infinity
   if (big) {
     // 超級火山：一百多公尺寬、四、五十公尺高，噴發柱沖到天花板
-    s = b.range(4.4, 5.4)
+    s = b.range(4.4, 5.4) * (len < 300 ? 0.8 : 1)
     h = 9 * s
   }
   const lo = yb + ED + 14
@@ -1250,7 +1308,7 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
   const ex = b.go(B.x, B.y, 'vast', 3, 4)
   const routeY = (x: number): number => yOn(covers(mid, x) ? mid : ex, x)
   if (big) {
-    const v = volcano(b, xv, yb + 2, s, h, yt)
+    const v = volcano(b, xv, yb + 2, s, h, ceilAt(xv), half)
     // 洞窟的地板上一群小火山（離超級火山的山腳遠一點，各噴各的）：噴發柱碰不到路線（PLUME_H 55 × 大小 × 最多 1.12），
     // 不然很寬的洞窟裡一直有東西在噴，沒有空檔過去
     for (let x = x0 + b.range(30, 50); x < x1 - 30; x += b.range(45, 80)) {
@@ -1258,13 +1316,13 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
       let ss = b.range(0.6, 1.6)
       const hs = Math.min(6.5 * ss + 1, routeY(x) - ED - 6 - yb)
       ss = Math.min(ss, (routeY(x) - ED - 6 - (yb + 2 + hs)) / (55 * 1.15))
-      if (hs > 4 && ss >= 0.4) volcano(b, x, yb + 2, ss, hs, yt, 40)
+      if (hs > 4 && ss >= 0.4) volcano(b, x, yb + 2, ss, hs, ceilAt(x), 40)
     }
   } else if (biome === 'vent' || biome === 'cave') {
     // 地板上一片熱泉：噴得很高，但路線（一定過得去的那條）在噴發柱上面 3 公尺以上；想抄近路貼著地板開的話會被沖到
     const n = biome === 'vent' ? 9 : 4
     for (let k = 0, x = x0 + b.range(40, 80); k < n && x < x1 - 40; k++, x += b.chance(0.35) ? b.range(8, 16) : b.range(25, 70)) {
-      const v = b.vent(x, yb + 3, 3, b.range(0.4, 1.1))
+      const v = b.vent(x, floorAt(x) + 3, 3, b.range(0.4, 1.1))
       v.h = Math.min(v.h * 1.5, routeY(x) - ED - 3 - v.y)
       if (v.h < 12) b.plan.vents.pop()
     }
@@ -1273,13 +1331,15 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
   for (let x = x0 + b.range(30, 60); x < x1 - 30; x += b.range(40, 80)) {
     const ry = routeY(x)
     if (big && Math.abs(x - xv) < h / 0.42 + 10) continue
-    if (yt - (ry + EU + 16) > 12 && b.chance(0.65)) {
+    const top = ceilAt(x)
+    if (top - (ry + EU + 16) > 12 && b.chance(0.65)) {
       b.plan.spikes.push({
-        x, base: yt + 8, tip: Math.max(ry + EU + 16, yt - b.range(25, 70)), w: b.range(6, 13), bend: b.range(-6, 6), ice: biome === 'ice',
+        x, base: top + 8, tip: Math.max(ry + EU + 16, top - b.range(25, 70)), w: b.range(6, 13), bend: b.range(-6, 6), ice: biome === 'ice',
       })
     }
-    if (ry - ED - 16 - yb > 12 && b.chance(0.6)) {
-      b.plan.spikes.push({ x: x + b.range(-15, 15), base: yb - 8, tip: Math.min(ry - ED - 16, yb + b.range(20, 60)), w: b.range(7, 14), bend: b.range(-6, 6), ice: false })
+    const bot = floorAt(x)
+    if (ry - ED - 16 - bot > 12 && b.chance(0.6)) {
+      b.plan.spikes.push({ x: x + b.range(-15, 15), base: bot - 8, tip: Math.min(ry - ED - 16, bot + b.range(20, 60)), w: b.range(7, 14), bend: b.range(-6, 6), ice: false })
     }
   }
   // 浮著的岩塊
@@ -1289,7 +1349,7 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
     const rx = b.range(8, 18)
     const rr = b.range(5, 10)
     const y = b.chance(0.5) ? ry + EU + 16 + rr + b.range(0, 30) : ry - ED - 16 - rr - b.range(0, 30)
-    if (y - rr > yb + 10 && y + rr < yt - 10) b.plan.blobs.push({ x, y, rx, ry: rr, ice: false, free: true })
+    if (y - rr > floorAt(x) + 10 && y + rr < ceilAt(x) - 10) b.plan.blobs.push({ x, y, rx, ry: rr, ice: false, free: true })
   }
   const fx = b.range(-3, 3)
   // 濁水的超大洞窟：強的話海流加倍，不然跟緩緩的濁水一樣小
@@ -1313,13 +1373,230 @@ function vast(b: Builder, B: Pt, box: { x0: number; x1: number; y0: number; y1: 
   }
 }
 
+/** 井底、高洞底下的火山多大：不到超級火山（噴發柱兩百公尺以內），不然整口井都是噴發柱，下不去 */
+const DEEP_VOLC = [2.2, 3.1] as const
+/** 牆的大範圍凹凸（公尺）：比大廳的大，不然一截一截疊起來的牆看起來像方塊 */
+const ABYSS_ROUGH = 18
+/** 路線每一截往旁邊最多偏幾公尺：井很寬也不用左右跑好幾百公尺 */
+const ABYSS_SWAY = 85
+/** 大平台、垂下來的石頭、噴發柱離路線至少幾公尺 */
+const ABYSS_GAP = 30
+/** 平台轉角上的路標一圈多大：牆的凹凸很大，圈要大一點才照得到真的岩壁 */
+const LEDGE_LUME = 13
+/** 離路線這麼近（公尺）的轉角才放路標：畫面上看得到 */
+const LEDGE_SEEN = 48
+
+/**
+ * 上下很高的超大洞窟：兩、三格寬的高洞（兩、三百公尺高），一直到超大的井（三到五格寬、上下一千公尺）。
+ * 一截一截疊起來，每一截左右的邊不一樣（一邊縮進來兩、四成，左右輪流）：牆上自然有一階一階的大平台、懸在頭上的岩棚，
+ * 不是一根直直的管子；一片空的，四面都看不到牆，聲納才掃得到。路線一截一截左右彎著下去（上去）。
+ * 平台上有熱泉、石筍，岩棚下面垂著鐘乳石，牆上凸出很長的岩架，中間浮著岩塊；井裡有的地方有橫的水流（一層一層的，方向不一樣）
+ */
+function abyss(b: Builder, B: Pt, box: Box, biome: Biome): void {
+  const { x0, x1, y0: yb, y1: yt } = box
+  const A = { x: b.x, y: b.y }
+  const W = x1 - x0
+  const H = yt - yb
+  const xm = (x0 + x1) / 2
+  const ice = biome === 'ice'
+  b.band = { lo: yb, hi: yt }
+  // 從上面往下數第 0～n - 1 截，cut[k] 是第 k 截的頂
+  const n = Math.max(2, Math.round(H / b.range(115, 155)))
+  const cut: number[] = []
+  for (let k = 0; k <= n; k++) cut.push(yt - (H * (k + (k > 0 && k < n ? b.range(-0.18, 0.18) : 0))) / n)
+  const down = B.y < A.y
+  /** 入口、出口在哪一截（那一邊的牆不能縮進來，不然出入口變成一條長長的隧道） */
+  const doors: [number, number][] = [[down ? 0 : n - 1, A.x], [down ? n - 1 : 0, B.x]]
+  const slabs: Box[] = []
+  let side = b.chance(0.5) ? -1 : 1
+  for (let k = 0; k < n; k++) {
+    const far = W * b.range(0.2, 0.42)
+    const near = W * b.range(0, 0.1)
+    let l = side < 0 ? far : near
+    let r = side < 0 ? near : far
+    if (b.chance(0.8)) side = -side
+    for (const [at, x] of doors) {
+      if (at !== k) continue
+      if (x < xm) l = 0
+      else r = 0
+    }
+    // 上下兩截疊 52 公尺：圓角接起來才不會夾出一道窄縫
+    slabs.push({ x0: x0 + l, x1: x1 - r, y0: cut[k + 1] - (k < n - 1 ? 26 : 0), y1: cut[k] + (k > 0 ? 26 : 0) })
+  }
+  for (const s of slabs) b.room({ ...s, r: 34, rough: ABYSS_ROUGH })
+
+  // 井底的火山：離出口遠一點（只有兩格寬的洞離不開，最後才挪：asideVolcano）
+  const big = biome === 'volcano'
+  const foot = slabs[n - 1]
+  const s = big ? b.range(DEEP_VOLC[0], DEEP_VOLC[1]) : 0
+  const h = 8 * s
+  const xv = clamp(foot.x0 + (foot.x1 - foot.x0) * b.range(0.4, 0.6), foot.x0 + 40, foot.x1 - 40)
+
+  // 路線：每一截中間經過一次
+  const pts: Pt[] = [{ x: A.x, y: A.y }]
+  const segs: Seg[] = []
+  for (let i = 0; i < n; i++) {
+    const k = down ? i : n - 1 - i
+    const q = slabs[k]
+    const px = pts[pts.length - 1].x
+    const w = q.x1 - q.x0
+    const x = clamp(clamp(q.x0 + w * b.range(0.34, 0.66), px - ABYSS_SWAY, px + ABYSS_SWAY), q.x0 + 34, q.x1 - 34)
+    let y = (cut[k] + cut[k + 1]) / 2 + b.range(-12, 12)
+    if (big && k === n - 1) y = Math.max(y, yb + h + ED + b.range(16, 30))
+    segs.push(b.go(x, y, 'vast', 3, 4))
+    pts.push({ x, y })
+  }
+  segs.push(b.go(B.x, B.y, 'vast', 3, 4))
+  pts.push({ x: B.x, y: B.y })
+  /** 從 (x, ya) 到 (x, yc) 這一條離路線夠遠（船身、岩壁的起伏都算進去） */
+  const free = (x: number, ya: number, yc: number, gap = ABYSS_GAP): boolean => {
+    const m = Math.max(1, Math.ceil(Math.abs(yc - ya) / 12))
+    for (let k = 0; k <= m; k++) if (lineDist(pts, x, ya + ((yc - ya) * k) / m) < gap) return false
+    return true
+  }
+  const spike = (x: number, base: number, d: number, len: number, w: number, icy: boolean): void => {
+    for (let q = len; q >= 14; q *= 0.7) {
+      if (!free(x, base, base - d * q)) continue
+      b.plan.spikes.push({ x, base: base + d * 8, tip: base - d * q, w, bend: b.range(-5, 5), ice: icy })
+      return
+    }
+  }
+  /** 一片地板（平台、井底）：熱泉、石筍 */
+  const ground = (xa: number, xb: number, y: number, vents: number): void => {
+    const p: [number, number, number][] = []
+    for (let x = xa + b.range(6, 20); x < xb - 6; x += b.range(14, 46)) {
+      if (p.length < vents && b.chance(0.7)) p.push([x, y + 2, 3])
+      else if (b.chance(0.6)) spike(x, y, -1, b.range(18, 52), b.range(6, 12), false)
+    }
+    for (const v of p.length > 0 ? b.chain(p, 0.5, 1.1) : []) {
+      v.h *= 1.4
+      while (v.h >= 12 && !free(v.x, v.floor, v.y + v.h, ABYSS_GAP - 6)) v.h *= 0.8
+      if (v.h < 12) b.plan.vents.splice(b.plan.vents.indexOf(v), 1)
+    }
+  }
+  /** 一片天花板（頭上的岩棚、井頂）：鐘乳石 */
+  const roof = (xa: number, xb: number, y: number): void => {
+    for (let x = xa + b.range(8, 26); x < xb - 8; x += b.range(26, 64)) if (b.chance(0.7)) spike(x, y, 1, b.range(20, 62), b.range(6, 13), ice)
+  }
+  /** 轉角的路標：只放在從路線上看得到的地方（離路線很遠的平台也發光的話，會被騙過去） */
+  const corner = (x: number, y: number): void => {
+    if (lineDist(pts, x, y) < LEDGE_SEEN) b.plan.lumes.push({ x, y, r: LEDGE_LUME })
+  }
+  const nv = biome === 'vent' ? 4 : biome === 'cave' ? 1 : 0
+  roof(slabs[0].x0, slabs[0].x1, yt)
+  for (let k = 0; k < n - 1; k++) {
+    const u = slabs[k]
+    const d = slabs[k + 1]
+    // 下面那一截縮進來的地方是平台，上面那一截縮進來的地方是岩棚；路標放在轉角上（關了燈看得到下面還有路）
+    for (const [xu, xd] of [[u.x0, d.x0], [u.x1, d.x1]]) {
+      const lo = Math.min(xu, xd)
+      const hi = Math.max(xu, xd)
+      if (hi - lo < 24) continue
+      const left = xu === u.x0
+      if (left ? xd > xu : xd < xu) {
+        ground(lo, hi, u.y0, b.chance(biome === 'vent' ? 0.9 : 0.5) ? nv : 0)
+        corner(xd, u.y0)
+      } else {
+        roof(lo, hi, d.y1)
+        corner(xu, d.y1)
+      }
+    }
+  }
+  if (big) volcano(b, xv, yb + 2, s, h, foot.y1 + 200, (foot.x1 - foot.x0) / 2 - 22)
+  else ground(foot.x0, foot.x1, yb, nv * 2)
+  // 牆上凸出來的岩架：很長、扁扁的一條，從路線對面的牆伸出來
+  for (let k = 0; k < n; k++) {
+    const q = slabs[k]
+    if (q.y1 - q.y0 < 100 || !b.chance(0.6)) continue
+    const y = (q.y0 + q.y1) / 2 + (q.y1 - q.y0) * b.range(-0.18, 0.18)
+    const at = pts[down ? k + 1 : n - k].x
+    const d = at < (q.x0 + q.x1) / 2 ? -1 : 1
+    const wall = d < 0 ? q.x1 : q.x0
+    const ry = b.range(7, 14)
+    let rx = (q.x1 - q.x0) * b.range(0.2, 0.42)
+    while (rx > 16 && !free(wall + d * rx, y - ry, y + ry)) rx *= 0.85
+    if (rx > 16) b.plan.blobs.push({ x: wall - d * 6, y, rx: rx + 6, ry, ice })
+  }
+  // 浮著的岩塊
+  for (let k = 0; k < Math.round(n * 0.8); k++) {
+    const q = slabs[Math.floor(b.rnd() * n)]
+    const x = b.range(q.x0 + 40, q.x1 - 40)
+    const y = b.range(q.y0 + 40, q.y1 - 40)
+    const rx = b.range(8, 20)
+    const ry = b.range(5, 12)
+    if (lineDist(pts, x, y) > rx + ABYSS_GAP - 6) b.plan.blobs.push({ x, y, rx, ry, ice: false, free: true })
+  }
+  const strong = biome === 'murk' && b.murkStrong(A.x, A.y, B.x, B.y)
+  const whole = (o: Partial<Zone>, ya = yb, yc = yt): void => {
+    Object.assign(b.zone(segs, o, 0), { x0, x1, y0: ya, y1: yc })
+  }
+  whole({
+    fog: biome === 'murk' ? b.range(0.4, 0.6) : 0.03, smoke: big ? b.range(0.06, 0.12) : 0, fy: b.range(-0.5, 0.5), gust: b.range(0.5, 0.9),
+    surge: biome === 'murk' ? b.range(20, 32) : 0, cold: ice ? 0.25 : 0,
+    style: biome === 'murk' ? STYLE.SILT : biome === 'vent' ? STYLE.CRUST : big ? STYLE.VOLCANIC : STYLE.NONE,
+  })
+  if (ice) whole({ ice: 1, top: yt - 30, cold: 0.3, fog: 0.04, style: STYLE.ICE }, yt - 40, yt + 8)
+  // 井裡一層一層橫的水流：每一層方向不一樣（冰洞裡不放：iceAlone）
+  let dir = b.chance(0.5) ? -1 : 1
+  for (let k = 0; k < n && !ice; k++) {
+    if (!b.chance(n >= 5 ? 0.45 : 0.25)) continue
+    whole({ fx: dir * b.range(1.6, 3.4) * (strong ? 1.5 : 1), gust: b.range(0.4, 0.8) }, cut[k + 1] + 14, cut[k] - 14)
+    dir = -dir
+  }
+}
+
 // ── 路線：格子上走一條 ────────────────────────────────────────────
-/** 格子上的一步：橫的、直的、穿過超大洞窟（block：洞窟佔的格子） */
+/** 格子上的一步：橫的、直的、穿過超大洞窟（block：洞窟佔的格子；tall：上下很高的，用 abyss 蓋） */
 interface Step {
   kind: 'h' | 'v' | 'vast'
   a: number
   b: number
   block?: number[]
+  tall?: boolean
+}
+
+/** 超大洞窟佔幾格寬、幾層高 */
+type Size = readonly [number, number]
+/** 寬的大廳、上下很高的洞（兩百到六百多公尺寬，一百多到四百公尺高） */
+const HALLS: readonly [Size, number][] = [[[2, 2], 2], [[3, 2], 2.5], [[4, 2], 2], [[5, 2], 1.2], [[3, 3], 1.5], [[4, 3], 1.5], [[5, 3], 0.8]]
+const TALLS: readonly [Size, number][] = [[[2, 3], 2], [[2, 4], 2], [[3, 4], 1.5], [[2, 5], 1.2], [[3, 5], 1]]
+/** 超大的井：上下幾層（13 層 ≈ 一千公尺）、幾格寬（三到五格：350～650 公尺，大約 10～20 艘船身長）；多少關卡有一口 */
+const WELL_ROWS = 13
+const WELLS: readonly [Size, number][] = [[[3, WELL_ROWS], 1], [[4, WELL_ROWS], 1], [[5, WELL_ROWS], 0.7]]
+const WELL_P = 0.5
+/** 有井的關卡長這麼多（公尺）：井本身就要一千多公尺，別的路段才不會少太多 */
+const WELL_MORE = 700
+/** 兩個超大洞窟中間至少隔幾步普通的路：窄的、大的輪流，大的才顯得大 */
+const VAST_REST = 2
+
+/**
+ * 路上要放一個超大洞窟：走到總長的 from～to 成之間開始；size 是有哪幾種大小可以挑。
+ */
+interface Want {
+  from: number
+  to: number
+  size: readonly Size[]
+  tall: boolean
+  well: boolean
+}
+
+/**
+ * 這一關有哪幾個超大洞窟（照先後）：兩到四個，分散在整條路上；寬的、高的各半，大小照權重抽；一半的關卡其中一個是井。
+ * 以前一關只有一個、差不多大，每次看到的都一樣
+ */
+function vastPlan(b: Builder, def: LevelDef): Want[] {
+  if (def.vasts === 'one') return [{ from: 0.2, to: 0.7, size: [[3, 2], [3, 3], [4, 2], [4, 3]], tall: false, well: false }]
+  const well = b.chance(WELL_P)
+  const n = b.pick(well ? [[2, 1], [3, 1.2]] : [[2, 0.8], [3, 1.4], [4, 0.8]])
+  const at = well ? Math.floor(b.rnd() * n) : -1
+  const out: Want[] = []
+  for (let k = 0; k < n; k++) {
+    const from = 0.06 + (0.8 * k) / n
+    const tall = k === at || b.chance(0.45)
+    const size = [b.pick([...(k === at ? WELLS : tall ? TALLS : HALLS)])]
+    out.push({ from, to: from + 0.8 / n, size, tall, well: k === at })
+  }
+  return out
 }
 
 /** 格子上每一個點的位置 */
@@ -1332,11 +1609,11 @@ const id = (c: number, r: number): number => c * LAYERS + r
 const colOf = (k: number): number => Math.floor(k / LAYERS)
 const rowOf = (k: number): number => k % LAYERS
 
-function makeGrid(b: Builder): Grid {
+function makeGrid(b: Builder, layers: number): Grid {
   const x = new Float64Array(COLS * LAYERS)
   const y = new Float64Array(COLS * LAYERS)
   for (let c = 0; c < COLS; c++) {
-    for (let r = 0; r < LAYERS; r++) {
+    for (let r = 0; r < layers; r++) {
       const { lo, hi } = bandOf(r)
       x[id(c, r)] = c * CW + b.range(-JIT, JIT)
       y[id(c, r)] = b.range(lo + ED + 9, hi - EU - 9)
@@ -1345,33 +1622,48 @@ function makeGrid(b: Builder): Grid {
   return { x, y }
 }
 
-/** 一步大概多長（公尺）：橫的彎來彎去多一點、直的前後還要接一段（照一百個種子實際蓋出來的長度調過） */
-function stepLen(G: Grid, s: Step): number {
+/**
+ * 一步大概多長（公尺）：橫的彎來彎去多一點、直的前後還要接一段。照六十個種子實際蓋出來的長度調過
+ * （新手關用以前的數字：改了的話排出來的路會變）
+ */
+function stepLen(G: Grid, s: Step, many: boolean): number {
   const dx = G.x[s.b] - G.x[s.a]
   const dy = G.y[s.b] - G.y[s.a]
-  if (s.kind === 'h') return Math.abs(dx) * 0.99
-  if (s.kind === 'v') return Math.hypot(dx, dy) * 1.0 + 13
-  return Math.hypot(dx, dy) * 1.06
+  if (s.kind === 'h') return Math.abs(dx) * (many ? 1.08 : 0.99)
+  if (s.kind === 'v') return Math.hypot(dx, dy) + (many ? 16 : 13)
+  // 高的洞、井一截一截左右彎著走；大廳先到中間再出去
+  return s.tall ? Math.abs(dy) * 1.25 + 45 : Math.hypot(dx, dy) * (many ? 1.03 : 1.06)
 }
+
+/** 路線在同一個超大洞窟前（後）最多離那裡幾層：不會為了湊長度一直往上、往下跑，路線擠在一起才會有繞一圈的岔路、隔壁的洞 */
+const ROAM = 3
 
 /**
  * 在格子上走一條路（深度優先，方向照權重亂排；走不下去就退回去換一條）：不走回已經走過的點，第一步、最後一步是橫的
- * （起點、終點的房間在旁邊），直直往同一邊最多三格，上下最多連兩格；中間穿過一次超大洞窟；總長在 target 附近
+ * （起點、終點的房間在旁邊），直直往同一邊最多三格，上下最多連兩格；中間照 wants 穿過超大洞窟；總長在 target 附近
  */
-function walk(b: Builder, G: Grid, target: number): Step[] {
+function walk(b: Builder, G: Grid, target: number, layers: number, wants: readonly Want[], many: boolean): Step[] {
   const N = COLS * LAYERS
+  const wellAt = wants.findIndex((w) => w.well)
   for (let attempt = 0; attempt < 400; attempt++) {
     const used = new Uint8Array(N)
     const steps: Step[] = []
     let budget = 6000
-    const start = id(Math.floor(b.rnd() * COLS), Math.floor(b.rnd() * LAYERS))
+    const c0 = Math.floor(b.rnd() * COLS)
+    let r0 = Math.floor(b.rnd() * layers)
+    // 有井的話從最上面幾層（或最下面幾層）開始，不然上下放不下一千公尺；大多是往下
+    if (wellAt >= 0) r0 = b.chance(0.7) ? layers - 1 - (r0 % 4) : r0 % 4
+    const start = id(c0, r0)
     used[start] = 1
     const lo = target - 220
     const hi = target + 260
-    const dfs = (k: number, len: number, hRun: number, vRun: number, vastDone: boolean): boolean => {
+    /** 走到 k（總長 len）；直直走了幾格、放好幾個超大洞窟（done）、上一個以後走了幾步（rest）、在哪一層附近（home） */
+    const dfs = (k: number, len: number, hRun: number, vRun: number, done: number, rest: number, home: number): boolean => {
       if (--budget < 0) return false
-      if (len >= lo && len <= hi && vastDone && steps.length >= 8 && steps[steps.length - 1].kind === 'h') return true
+      if (len >= lo && len <= hi && done === wants.length && steps.length >= 8 && steps[steps.length - 1].kind === 'h') return true
       if (len > hi) return false
+      const want = done < wants.length ? wants[done] : null
+      if (many && want && len > want.to * target) return false
       const c = colOf(k)
       const r = rowOf(k)
       const cand: { s: Step; key: number; hr: number; vr: number }[] = []
@@ -1389,30 +1681,31 @@ function walk(b: Builder, G: Grid, target: number): Step[] {
       {
         for (const dy of [-1, 1]) {
           const rr = r + dy
-          if (rr < 0 || rr >= LAYERS || used[id(c, rr)]) continue
+          if (rr < 0 || rr >= layers || used[id(c, rr)] || (many && Math.abs(rr - home) > ROAM)) continue
           const same = vRun * dy > 0
           add({ kind: 'v', a: k, b: id(c, rr) }, same && Math.abs(vRun) >= 2 ? 0 : same ? 0.4 : 0.9, 0, same ? vRun + dy : dy)
         }
       }
-      if (!vastDone && steps.length > 2 && len > 0.2 * target && len < 0.7 * target) {
-        for (const wc of [3, 4]) {
-          for (const hr of [2, 3]) {
-            for (const dx of [-1, 1]) {
-              for (const dy of [-1, 1]) {
-                const c1 = c + (wc - 1) * dx
-                const r1 = r + (hr - 1) * dy
-                if (c1 < 0 || c1 >= COLS || r1 < 0 || r1 >= LAYERS) continue
-                const block: number[] = []
-                let free = true
-                for (let i = 0; i < wc && free; i++) {
-                  for (let j = 0; j < hr; j++) {
-                    const q = id(c + i * dx, r + j * dy)
-                    if (q !== k && used[q]) free = false
-                    block.push(q)
-                  }
+      if (want && steps.length > (many ? 1 : 2) && rest >= (many ? VAST_REST : 0) && len > want.from * target && len < want.to * target) {
+        for (const [wc, hr] of want.size) {
+          for (const dx of [-1, 1]) {
+            for (const dy of [-1, 1]) {
+              const c1 = c + (wc - 1) * dx
+              const r1 = r + (hr - 1) * dy
+              if (c1 < 0 || c1 >= COLS || r1 < 0 || r1 >= layers) continue
+              const block: number[] = []
+              let free = true
+              for (let i = 0; i < wc && free; i++) {
+                for (let j = 0; j < hr; j++) {
+                  const q = id(c + i * dx, r + j * dy)
+                  if (q !== k && used[q]) free = false
+                  block.push(q)
                 }
-                if (free) add({ kind: 'vast', a: k, b: id(c1, r1), block }, 2.5, 0, 0)
               }
+              if (!free) continue
+              add({ kind: 'vast', a: k, b: id(c1, r1), block, tall: want.tall }, 2.5, 0, 0)
+              // 出口也可以在同一邊：大廳從同一層的另一頭出去，高的洞從正下方（正上方）出去
+              if (many) add({ kind: 'vast', a: k, b: want.tall ? id(c, r1) : id(c1, r), block, tall: want.tall }, 1.2, 0, 0)
             }
           }
         }
@@ -1422,14 +1715,15 @@ function walk(b: Builder, G: Grid, target: number): Step[] {
         const marks = s.block ?? [s.b]
         for (const q of marks) used[q] = 1
         steps.push(s)
-        if (dfs(s.b, len + stepLen(G, s), hr, vr, vastDone || s.kind === 'vast')) return true
+        const v = s.kind === 'vast'
+        if (dfs(s.b, len + stepLen(G, s, many), hr, vr, done + (v ? 1 : 0), v ? 0 : rest + 1, v ? rowOf(s.b) : home)) return true
         steps.pop()
         for (const q of marks) if (q !== k) used[q] = 0
         if (budget < 0) return false
       }
       return false
     }
-    if (dfs(start, 0, 0, 0, false)) return steps
+    if (dfs(start, 0, 0, 0, 0, VAST_REST, r0)) return steps
   }
   throw new Error('walk: 找不到路線')
 }
@@ -1464,9 +1758,7 @@ function assignBiomes(b: Builder, steps: Step[], def: LevelDef): Biome[] {
     for (let k = 0; k < len && out.length < steps.length; k++) out.push(bio)
     prev = bio
   }
-  // 超大洞窟大多是火山（中間一座超級火山）
-  const vk = steps.findIndex((st) => st.kind === 'vast')
-  if (vk >= 0 && def.biomes.includes('volcano') && b.chance(0.7)) out[vk] = 'volcano'
+  if (def.vasts === 'many') vastBiomes(b, steps, out)
   // 火山群至少三格（橫的格子；一格就有兩、三座火山）、冰層至少三步、地熱至少四步：不夠的話把旁邊的格子換過去
   const want: [Biome, number, boolean][] = [['volcano', 3, true], ['ice', 3, false], ['vent', 4, false]]
   for (const [bio, m, hOnly] of want) {
@@ -1501,6 +1793,25 @@ function assignBiomes(b: Builder, steps: Step[], def: LevelDef): Biome[] {
   return out
 }
 
+/** 前面這幾步（大約 400 公尺）沒有超級火山：剛出發還在熟悉操作 */
+const CALM = 4
+/**
+ * 超大洞窟在哪個環境：最多一個是火山（以前七成都配最大的火山，每次看到的都一樣），其他的大多跟著前後的路段，
+ * 有時候換一種。井不放冰（上下一千公尺的冰牆看不清楚，太難）
+ */
+function vastBiomes(b: Builder, steps: Step[], out: Biome[]): void {
+  const ks = steps.map((_, k) => k).filter((k) => steps[k].kind === 'vast')
+  const far = ks.filter((k) => k >= CALM)
+  const hot = b.chance(0.5) && far.length > 0 ? far[Math.floor(b.rnd() * far.length)] : -1
+  for (const k of ks) {
+    const well = steps[k].block!.length >= 3 * WELL_ROWS
+    if (k === hot) out[k] = 'volcano'
+    else if (out[k] === 'volcano' || (well && out[k] === 'ice') || b.chance(0.2)) {
+      out[k] = b.pick<Biome>([['cave', 1.3], ['vent', 1.1], ['murk', well ? 0.6 : 0.9], ['ice', well ? 0 : 0.9]])
+    }
+  }
+}
+
 /** 很深的豎井（往上 up、往下）有沒有：34 公尺以上 */
 const deepShaft = (p: LevelPlan, up: boolean): boolean =>
   p.segs.some((s) => s.kind === 'shaft' && (up ? s.by - s.ay : s.ay - s.by) >= 34)
@@ -1518,15 +1829,33 @@ function complete(p: LevelPlan, def: LevelDef): boolean {
   const hidden = p.segs.some((sh) => sh.kind === 'shaft' && sh.padX <= 1.8 &&
     p.spurs.some((sp) => sp.kind === 'decoy' && Math.hypot(sp.segs[0].ax - sh.ax, sp.segs[0].ay - sh.ay) < 0.01))
   if (!hidden) return false
+  if (def.vasts === 'many') {
+    // 至少一條繞一圈的岔路、一塊帶電的礦石；冰洞的範圍裡不能有火山（路段轉彎的地方，隔壁的小火山有時候會伸進來）
+    if (!p.spurs.some((s) => s.kind === 'loop') || p.charges.length === 0) return false
+    const ice = iceBoxes(p)
+    if (p.volcanoes.some((v) => ice.some((c) => v.x > c.x0 && v.x < c.x1 && v.y > c.y0 && v.y < c.y1))) return false
+  }
   return p.legs.some((l, i) => i > 0 && i < p.legs.length - 1 && (l.act === 'squeeze' || l.act === 'slalom'))
 }
 
 /**
  * 產生一個關卡（同一個種子、同一個配方每次都一樣）。一定有的東西（complete）沒排到的話換一串亂數重產（最多 40 次）；
- * 一定有很深的豎井（往上、往下各一口 34 公尺以上）：沒有的話用同一串亂數再產一次，指定一格夠高的直格子做成豎井
+ * 一定有很深的豎井（往上、往下各一口 34 公尺以上）：沒有的話用同一串亂數再產一次，指定一格夠高的直格子做成豎井。
+ * 海怪的窩最後才放、地盤裡的特殊地形清掉：沒有地方放，或清掉以後少了一定要有的東西，也換下一串（六十關大約一、兩關）
  */
 export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
-  const p = pick(seed, def)
+  const first = finish(pick(seed, def), def)
+  let p = first
+  for (let n = 0; n < 6 && !whole(p, def); n++) p = finish(pick(seed, def, p.salt + 1), def)
+  return whole(p, def) ? p : first
+}
+
+/** 千眼的地盤清完以後，牠和一定要有的東西（礦脈、帶電的礦石、濁水）都還在 */
+const whole = (p: LevelPlan, def: LevelDef): boolean =>
+  def.vasts !== 'many' || (p.lairs.length > 0 && p.ores.length > 0 && p.charges.length > 0 && p.zones.some(isMurk))
+
+function finish(p: LevelPlan, def: LevelDef): LevelPlan {
+  asideVolcano(p)
   // 地形定案了才整理（都不用亂數）：石頭、熱泉、冷泉接到真的挖出來的岩石上，再清掉濁水的邊、起點附近、冰洞裡不該有的
   settle(p)
   trimMurk(p)
@@ -1534,12 +1863,58 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
   iceAlone(p)
   // 最後才算火山的熱傳得到哪裡、把那裡的冰退掉（冷泉、冷水的範圍都定案了）
   meltIce(p)
+  // 海怪的窩（新手關沒有）；地盤裡的特殊地形清掉
+  if (def.vasts === 'many') {
+    p.lairs = placeLairs(p)
+    lairAlone(p)
+  }
   return p
 }
 
-function pick(seed: number, def: LevelDef): LevelPlan {
+/** 高洞（abyss）窄到這樣（公尺）、高到這樣才要挪火山；挪到離牆幾公尺；火山口上面幾公尺以內不能有凸出來的石頭 */
+const TIGHT_W = 300
+const TALL_H = 180
+const ASIDE = 50
+const HEADROOM = 110
+/**
+ * 只有兩格寬的火山高洞：火山在正中間的話，洞底的出入口離火山口只有十幾公尺、差不多一樣高，一直過熱停機、開不過去
+ * （第 6、35、91 關的自動駕駛停機兩到十二次）。把火山挪到出入口對面的牆邊：洞底整片挖開才有地方放，那裡橫的水流也拿掉。
+ * 藍圖選好以後才挪、不用亂數：別的路段、別的關卡都不變
+ */
+function asideVolcano(plan: LevelPlan): void {
+  const ice = iceBoxes(plan)
+  for (const l of plan.legs) {
+    const q = l.box
+    if (l.biome !== 'volcano' || !q || q.x1 - q.x0 >= TIGHT_W || q.y1 - q.y0 < TALL_H) continue
+    const v = plan.volcanoes.find((c) => c.x > q.x0 && c.x < q.x1 && Math.abs(c.floor - q.y0 - 2) < 0.5)
+    const foot = plan.rooms.find((r) => r.x0 >= q.x0 - 1 && r.x1 <= q.x1 + 1 && Math.abs(r.y0 - q.y0) < 0.5)
+    if (!v || !foot) continue
+    const right = (l.ay < l.by ? l.ax : l.bx) > (q.x0 + q.x1) / 2
+    // 不要挪進隔壁的冰洞
+    let x = right ? q.x0 + ASIDE : q.x1 - ASIDE
+    const d = right ? 5 : -5
+    while (Math.abs(x - v.x) > 5 && ice.some((c) => x > c.x0 && x < c.x1 && v.y > c.y0 && v.y < c.y1)) x += d
+    v.x = x
+    // 火山口正上方的岩架、鐘乳石、浮著的石頭拿掉，不然噴發柱會穿過去
+    const over = (ox: number, r: number, lo: number, hi: number): boolean => Math.abs(ox - x) < r + 14 && hi > v.y && lo < v.y + HEADROOM
+    plan.blobs = plan.blobs.filter((o) => !over(o.x, o.rx, o.y - o.ry, o.y + o.ry))
+    plan.spikes = plan.spikes.filter((o) => !over(o.x, o.w, Math.min(o.base, o.tip), Math.max(o.base, o.tip)))
+    // 噴發柱、煙最高到真的洞頂（上面那一截縮進來的話，牆邊比較低；牆的凹凸、圓角也算進去）
+    const mine = plan.rooms.filter((r) => r.x0 >= q.x0 - 1 && r.x1 <= q.x1 + 1 && r.y0 >= q.y0 - 1 && r.y1 <= q.y1 + 1).sort((a, b) => a.y0 - b.y0)
+    let top = foot.y1
+    for (const r of mine) if (r.x0 < x - 30 && r.x1 > x + 30 && r.y0 < top) top = Math.max(top, r.y1)
+    v.top = Math.min(v.top, top)
+    // 原本縮進來的那一階平台沒了，平台轉角上的路標也拿掉
+    plan.lumes = plan.lumes.filter((o) => Math.abs(o.y - foot.y1 + 52) > 1 || Math.min(Math.abs(o.x - foot.x0), Math.abs(o.x - foot.x1)) > 1)
+    plan.rooms.push({ ...foot, x0: q.x0, x1: q.x1 })
+    plan.zones = plan.zones.filter((z) => z.fx === 0 || z.x0 < q.x0 - 1 || z.x1 > q.x1 + 1 || z.y0 < q.y0 || z.y0 > q.y0 + 40)
+  }
+}
+
+/** 從第 from 串亂數開始，找第一張合格的藍圖 */
+function pick(seed: number, def: LevelDef, from = 0): LevelPlan {
   let first: LevelPlan | null = null
-  for (let salt = 0; salt < 40; salt++) {
+  for (let salt = from; salt < from + 40; salt++) {
     let p = build(seed, def, salt, false, false)
     first ??= p
     if (!complete(p, def)) continue
@@ -1557,8 +1932,10 @@ function pick(seed: number, def: LevelDef): LevelPlan {
 function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forceDown: boolean): LevelPlan {
   const b = new Builder(seed, def.name, salt)
   const plan = b.plan
-  const G = makeGrid(b)
-  const steps = walk(b, G, def.length)
+  const many = def.vasts === 'many'
+  const G = makeGrid(b, def.layers)
+  const wants = vastPlan(b, def)
+  const steps = walk(b, G, def.length + (wants.some((w) => w.well) ? WELL_MORE : 0), def.layers, wants, many)
   const bios = assignBiomes(b, steps, def)
   const N = COLS * LAYERS
   /** 每個點：0 沒用到、1 路線、2 超大洞窟、3 被別的東西佔了（火山的盆地、支線的盡頭、假路） */
@@ -1637,8 +2014,11 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
   }
   // 每一關至少一座超級火山：超大洞窟不是火山的話，挑一格火山群（不是第一步、最後一步）讓主火山長成超級火山
   let superAt = -1
-  if (!steps.some((st, i) => st.kind === 'vast' && bios[i] === 'volcano')) {
-    const ks = steps.map((_, i) => i).filter((i) => i > 0 && i < steps.length - 1 && steps[i].kind === 'h' && bios[i] === 'volcano')
+  if (!steps.some((st, i) => st.kind === 'vast' && !st.tall && bios[i] === 'volcano')) {
+    const all = steps.map((_, i) => i).filter((i) => i > 0 && i < steps.length - 1 && steps[i].kind === 'h' && bios[i] === 'volcano')
+    // 不要在起點旁邊（一開場就被噴穿）：前面幾步的火山群維持一般大小
+    const far = many ? all.filter((i) => i >= CALM) : all
+    const ks = far.length > 0 ? far : all
     if (ks.length > 0) superAt = ks[Math.floor(b.rnd() * ks.length)]
   }
   steps.forEach((s, i) => {
@@ -1651,13 +2031,14 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
     b.y = A.y
     let act: string
     let deep = false
+    let whole: Box | undefined
     const seg0 = plan.segs.length
     if (s.kind === 'h') {
       b.d = dirOf(s)
       const band = bandOf(rowOf(s.a))
       b.band = { lo: band.lo, hi: band.hi }
-      // 火山：下面那一層的兩個點都沒人用的話，盆地可以往下挖到那一層（火山可以很大）
-      if (bio === 'volcano' && rowOf(s.a) > 0) {
+      // 火山：下面那一層的兩個點都沒人用的話，盆地可以往下挖到那一層（火山可以很大；前面幾步不挖，見 CALM）
+      if (bio === 'volcano' && rowOf(s.a) > 0 && (!many || i >= CALM)) {
         const qa = id(colOf(s.a), rowOf(s.a) - 1)
         const qb = id(colOf(s.b), rowOf(s.a) - 1)
         if (!use[qa] && !use[qb] && !inStep(qa) && !inStep(qb) && b.chance(0.75)) {
@@ -1692,8 +2073,10 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
         x0: Math.min(...cs) * CW - 24, x1: Math.max(...cs) * CW + 24,
         y0: bandOf(Math.min(...rs)).lo + 6, y1: bandOf(Math.max(...rs)).hi - 6,
       }
-      b.d = dirOf(s)
-      vast(b, B, box, bio)
+      whole = box
+      b.d = dirOf(s) || 1
+      if (s.tall) abyss(b, B, box, bio)
+      else vast(b, B, box, bio, many)
       act = 'vast'
       for (const q of s.block!) use[q] = 2
       // 從洞窟的入口、出口岔出去的支線會跟洞窟疊在一起
@@ -1716,7 +2099,7 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
     order[s.a] = i
     order[s.b] = i + 1
     plan.acts.push(act)
-    plan.legs.push({ kind: s.kind, biome: bio, act, ax: A.x, ay: A.y, bx: B.x, by: B.y, seg0, seg1: plan.segs.length, deep })
+    plan.legs.push({ kind: s.kind, biome: bio, act, ax: A.x, ay: A.y, bx: B.x, by: B.y, seg0, seg1: plan.segs.length, deep, ...(whole && { box: whole }) })
   })
 
   // 終點：信標前面的房間（在往前的方向）
@@ -1776,7 +2159,7 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
     if (c > 0) out.push([id(c - 1, r), -1])
     if (c < COLS - 1) out.push([id(c + 1, r), 1])
     if (r > 0) out.push([id(c, r - 1), 0])
-    if (r < LAYERS - 1) out.push([id(c, r + 1), 0])
+    if (r < def.layers - 1) out.push([id(c, r + 1), 0])
     return out
   }
   /** k 往上（下）有沒有路線的井、斜的通道 */
@@ -1930,7 +2313,7 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
  * 照路線量（種子 1～8）：濁水從路線的 21% 降到 16% 左右。不用亂數：地形、危險的位置都不變
  */
 const MURK_TRIM = 45
-const isMurk = (z: Zone): boolean => z.fog >= 0.4 && z.style !== STYLE.ICE
+export const isMurk = (z: Zone): boolean => z.fog >= 0.4 && z.style !== STYLE.ICE
 function trimMurk(plan: LevelPlan): void {
   const murk = plan.zones.filter(isMurk)
   // 先看每一頭有沒有接著別段濁水（全部看完再縮：縮了一段不影響旁邊那段的判斷）
@@ -2079,7 +2462,7 @@ function cutSeg(s: Seg, z: Box): Seg | null {
 }
 
 /** 礦脈、帶電礦石離冰的路段至少幾公尺；帶電礦石離地熱的路段、火山和熱泉推得到的地方也是（邊上 CHG_EDGE 公尺慢慢變少，所以那裡一叢都沒有） */
-const ORE_GAP = 12
+export const ORE_GAP = 12
 /** 超大的冰洞裡海流只留這麼多（跟一般的冰洞一樣緩） */
 const ICE_CALM = 0.3
 /**
@@ -2200,7 +2583,7 @@ export const CHG_W1 = 150
 /** 豎井的寬（padX）小於這個不放 */
 const CHG_NARROW = 2.2
 /** 退到冰洞、地熱、火山外面以後至少要剩這麼長（公尺，含往外多的一圈） */
-const CHG_MIN = 40
+export const CHG_MIN = 40
 function charges(b: Builder): void {
   const plan = b.plan
   const hit = (x0: number, x1: number, y0: number, y1: number): boolean =>

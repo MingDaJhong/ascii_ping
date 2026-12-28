@@ -7,7 +7,10 @@ import type { World } from '../world'
 import { CaveShape } from './cave'
 import { hazardAt, newHaz, shakeAt, surgeNow, zoneW, type SurgeNow } from './env'
 import { Coach } from './coach'
+import { Eyes } from './eyes'
 import { Salvage } from './loot'
+import type { Blips } from '../ocean'
+import type { Ping } from '../sonar'
 import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
 import { type Result, resultOf } from './score'
 
@@ -16,6 +19,10 @@ const SONAR_WAIT: string[] = []
 function sonarWait(k: number): string {
   return (SONAR_WAIT[k] ??= `聲納重新啟動 ${k}`)
 }
+
+/** ?eyes= 放在哪裡：離千眼的窩這麼近（公尺）、直直看得到牠的第一個地方，再往回退一點 */
+const MEET_R = 105
+const MEET_BACK = 15
 
 export class Level {
   readonly shape: CaveShape
@@ -29,6 +36,8 @@ export class Level {
   readonly salvage: Salvage
   /** 新手關的教學（其他的關卡是 null） */
   readonly coach: Coach | null
+  /** 千眼（一個窩一隻） */
+  readonly eyes: Eyes[]
 
   readonly plan: LevelPlan
   /** 這是哪一種關卡 */
@@ -39,6 +48,7 @@ export class Level {
     this.def = LEVELS.find((d) => d.name === plan.name) ?? LEVEL_1
     this.salvage = new Salvage(plan)
     this.coach = this.def.id === 'train' ? new Coach() : null
+    this.eyes = plan.lairs.map((l) => new Eyes(l, plan))
     this.shape = new CaveShape(plan)
     this.length = routeLength(plan)
     this.cum = new Float64Array(plan.route.length)
@@ -123,11 +133,60 @@ export class Level {
     return Math.hypot(x - g.x, y + BODY_MID - (g.y + BODY_MID))
   }
 
-  /** 每一步：打撈、教學、到了沒 */
+  /** 聲納的波前從 r0 掃到 r1：打撈箱、千眼留下回波（千眼也聽到了） */
+  pinged(p: Ping, r0: number, r1: number, blips: Blips): void {
+    this.salvage.pinged(p, r0, r1, blips)
+    for (let k = 0; k < this.eyes.length; k++) this.eyes[k].pinged(p, r0, r1, blips)
+  }
+
+  /** 離船最近的一隻千眼（散掉了、離得很遠的不算；沒有 = null）：圖標、聲音、第一次遇到的教學用 */
+  nearEyes(): Eyes | null {
+    let best: Eyes | null = null
+    for (let k = 0; k < this.eyes.length; k++) {
+      const e = this.eyes[k]
+      if (e.here && e.near < (best ? best.near : Infinity)) best = e
+    }
+    return best
+  }
+
+  /**
+   * 第 k 隻千眼，從路線上幾公尺的地方開始遇得到（?eyes= 用；這一關沒有千眼的話是 NaN）：
+   * 地盤裡第一個直直看得到窩的地方（發一次聲納就掃得到牠）；窩在彎進去的死路裡、都看不到的話就是離窩最近的地方
+   */
+  eyesAt(k: number): number {
+    const L = this.plan.lairs
+    if (L.length === 0) return NaN
+    const l = L[Math.max(0, Math.min(L.length - 1, k))]
+    // 不用 this.shape：它記著現在算到哪一欄，地形可能正算到一半
+    const cave = new CaveShape(this.plan)
+    let best = Infinity
+    let at = l.s0
+    for (let s = l.s0; s <= l.s1; s += 5) {
+      this.pointAt(s, this.fa)
+      const { x } = this.fa
+      const y = this.fa.y + BODY_MID
+      const d = Math.hypot(l.x - x, l.y - y)
+      if (d < best) {
+        best = d
+        at = s
+      }
+      if (d > MEET_R) continue
+      let open = true
+      for (let u = 0; open && u < d; u += 3) {
+        const px = x + ((l.x - x) * u) / d
+        open = !cave.column(px) && cave.density(px, y + ((l.y - y) * u) / d) < 0
+      }
+      if (open) return Math.max(l.s0, s - MEET_BACK)
+    }
+    return Math.max(l.s0, at - MEET_BACK)
+  }
+
+  /** 每一步：打撈、教學、千眼、到了沒 */
   update(w: World, dt: number): void {
     if (this.done) return
     this.salvage.step(w, dt)
     this.coach?.step(w)
+    for (let k = 0; k < this.eyes.length; k++) this.eyes[k].step(w, dt)
     if (this.goalDist(w.sub.x, w.sub.y) < GOAL_R) {
       this.doneAt = w.t
       this.result = resultOf(w)
@@ -172,8 +231,8 @@ export class Level {
   }
 
   /** 畫面晃多少（公尺） */
-  shake(x: number, t: number): number {
-    return shakeAt(this.plan, x, t)
+  shake(x: number, y: number, t: number): number {
+    return shakeAt(this.plan, x, y, t)
   }
 }
 
@@ -188,7 +247,8 @@ export class Level {
  * 會在中間被噴到、過熱停機），會的話等（火山一輪很長，不會等一陣子就硬衝）；穿過火山的時候開快一點。
  * 過熱停機、進水斷電的時候什麼都不能做，算在等（斷電的時候一樣抓時機補洞）。
  * 離路線 2.5 公尺以上的話先開回路線上最近的那一點（往前一點），再往前（大洞窟、海流裡不會斜斜地撞上出口旁邊的牆）；
- * 卡住（2.5 秒沒前進）就往回退一點、對準路線再試；離路線很遠又卡住（被噴發柱吹到岩壁的凹處）的話往附近最空的方向開出去再回來。
+ * 卡住（2.5 秒沒前進）就往回退一點、對準路線再試；離路線很遠又卡住（被噴發柱吹到岩壁的凹處）的話往附近最空的方向開出去再回來
+ * （離得遠、可是一直在靠近的不算卡住：超大洞窟裡被撞開、沉下去的話，光是開回來就要好幾秒）。
  * 螺旋槳結冰超過 45%、旁邊沒有危險的時候，全速前進接全速倒車把冰震掉（4 秒一次）。
  * 船頭朝路線往的那一邊（input.face；往回退、等的時候不轉）。
  * 故障跟玩家一樣用按鍵修（World.press）：抓時機的（破洞、冰封、系統當機）游標到了就按空白鍵，邊修邊開；
@@ -207,6 +267,8 @@ export class RouteBot {
   private readonly hz = newHaz()
   private bestS = 0
   private bestT = 0
+  /** 最近一次算「有前進」的時候離路線多遠 */
+  private bestOff = Infinity
   private backUntil = -Infinity
   /** 偏離路線又卡住（被噴發柱吹到岩壁的凹處，直直往路線開被岩石擋住）：往最空的方向開出去，開到什麼時候、往哪裡 */
   private escUntil = -Infinity
@@ -236,9 +298,9 @@ export class RouteBot {
     return H.turb > 0.15 || Math.abs(H.ay) > 2.5 || H.burn > 0.3
   }
 
-  /** x 附近有沒有火山（噴發柱、火山彈碰得到的範圍） */
-  private nearVolc(x: number): boolean {
-    for (const c of this.level.plan.volcanoes) if (Math.abs(c.x - x) < 25 + 18 * c.s) return true
+  /** (x, y) 附近有沒有火山（噴發柱、火山彈碰得到的範圍；上下離兩層以上的不算） */
+  private nearVolc(x: number, y: number): boolean {
+    for (const c of this.level.plan.volcanoes) if (Math.abs(c.x - x) < 25 + 18 * c.s && y > c.floor - 40 && y < c.y + 75 * c.s) return true
     return false
   }
 
@@ -257,7 +319,7 @@ export class RouteBot {
     }
     for (let d = 12; d <= 120; d += 12) {
       this.level.pointAt(this.s + d, this.ahead)
-      if (!this.nearVolc(this.ahead.x)) continue
+      if (!this.nearVolc(this.ahead.x, this.ahead.y)) continue
       const ta = d / 16 + 1
       for (const dt of [ta - 2, ta, ta + 2]) {
         if (!this.hot(this.ahead.x, this.ahead.y, t + dt, true)) continue
@@ -328,8 +390,6 @@ export class RouteBot {
     for (let j = k; j < r.length - 1; j++) {
       const sa = segs[j - 1]
       const sb = segs[j]
-      // 超大洞窟裡的轉彎不用停準（四周都很空）
-      if (sa?.kind === 'vast' && sb?.kind === 'vast') continue
       const a = r[j - 1]
       const b = r[j]
       const c = r[j + 1]
@@ -337,6 +397,8 @@ export class RouteBot {
       const a2 = Math.atan2(c.y - b.y, c.x - b.x)
       let da = Math.abs(a2 - a1)
       if (da > Math.PI) da = 2 * Math.PI - da
+      // 超大洞窟裡的轉彎不用停準（四周都很空）；折回來的急轉彎還是要，不然抄近路離開路線又被拉回來，一直在原地繞
+      if (sa?.kind === 'vast' && sb?.kind === 'vast' && da < 1.2) continue
       const tight = !sa || !sb || sa.kind === 'shaft' || sb.kind === 'shaft' || sa.kind === 'squeeze' || sb.kind === 'squeeze' ||
         Math.min(sa.padY, sb.padY) < 2.6 || Math.min(sa.padX, sb.padX) < 2.5
       if ((da > 0.26 && tight) || da > 0.7) {
@@ -362,14 +424,15 @@ export class RouteBot {
         this.waitRun = 0
       }
     } else if (!go) this.waitRun = 0
-    // 卡住了：往回退一點再試（退完以後有 2.5 秒往前開）
-    if (this.s > this.bestS + 1 || this.waiting || rush) {
-      this.bestS = Math.max(this.bestS, this.s)
-      this.bestT = t
-    }
     // 離路線多遠（到路線上最近的點；被海流沖回去的話不是到 this.s）：遠的話先開回路線上（最近的那一點再往前 3 公尺）
     L.pointAt(here, this.on)
     const off = Math.hypot(this.on.x - x, this.on.y - y)
+    // 卡住了：往回退一點再試（退完以後有 2.5 秒往前開）。還沒回到路線上，但一直在靠近的不算
+    if (this.s > this.bestS + 1 || this.waiting || rush || off < this.bestOff - 1) {
+      this.bestS = Math.max(this.bestS, this.s)
+      this.bestT = t
+      this.bestOff = off
+    }
     if (t - this.bestT > 2.5 && t > this.backUntil && t > this.escUntil) {
       if (off > 4) {
         // 離路線很遠又卡住：直直往路線開被擋住了，往附近最空的方向開出去 2 秒再回來
@@ -391,21 +454,24 @@ export class RouteBot {
       }
     }
     if (t < this.escUntil && !w.off && !w.blackout) {
+      this.bestOff = Infinity
       w.input.x = this.escX || 1e-4
       w.input.y = this.escY || 1e-4
       return
     }
     const back = t < this.backUntil
-    // 目標點在前面多遠：速度大約是距離的一半（穿過火山的時候放遠一點，開得快）
-    const lead = this.nearVolc(x) ? 36 : 14
-    const ahead = off > 2.5 && !rush ? Math.min(here + 3, this.s + lead) : this.s + lead
+    // 目標點在前面多遠：速度大約是距離的一半（穿過火山的時候放遠一點，開得快）。
+    // 離路線遠的話先開回路線上：路線是斜的時候會一直差幾公尺，每一步只往前看 3 公尺等於慢慢爬，火山上面不能這樣（下一輪就噴到了）
+    const volc = this.nearVolc(x, y)
+    const lead = volc ? 36 : 14
+    const ahead = off > 2.5 && !rush ? Math.min(here + (volc ? 14 : 3), this.s + lead) : this.s + lead
     const look = retreat ? this.s - 15 : back ? this.s - 8 : this.waiting ? this.s : Math.min(ahead, L.at(corner), this.s + this.cap)
     L.pointAt(look, this.tgt)
     const ex = this.tgt.x - x
     const ey = this.tgt.y - y
     // 速度照距離（越近越慢），但留一點最低速度：螺旋槳結冰推力小的時候，只照距離的話會停在差一兩公尺的地方
     // 穿過火山的時候開快一點（大火山噴完的空檔照全速算，太慢的話會在中間被下一次噴到）
-    const vm = this.nearVolc(x) ? 19 : 9.5
+    const vm = volc ? 19 : 9.5
     const vxDes = Math.max(-vm, Math.min(vm, 0.5 * ex + 0.4 * Math.sign(ex) * Math.min(1, Math.abs(ex))))
     const vyDes = Math.max(-9, Math.min(9, 0.6 * ey + 0.5 * Math.sign(ey) * Math.min(1, Math.abs(ey))))
     w.input.x = Math.max(-1, Math.min(1, (vxDes - vx) * 0.9 + vxDes * 0.145)) || 1e-4

@@ -21,7 +21,7 @@
 import { EDGE_REL, EDGE_T, OBJ, SX, SY } from '../../core/field'
 import { MAT, MAT_COUNT } from '../../core/grid'
 import { TILE } from '../../core/ocean'
-import { BAYER, CONTRAST, DUO_BG, DUO_BG_MAX, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
+import { BAYER, CONTRAST, DOT_GAIN, DOT_ROUND, DOTS, DUO_BG, DUO_BG_MAX, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
 import {
   BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
   CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, PL_BASE, PL_FAT, PL_FLICK, PL_HOT, PL_K,
@@ -35,12 +35,14 @@ import {
   SAIL_B, SAIL_ROUND, SAIL_T0, SAIL_T1, SAIL_TOP, SAIL_U0, SAIL_U1, STERN0, STERN_K, STERNP_LE, STERNP_S, STERNP_SW, STERNP_T, STERNP_TE,
   SNAG_U0, SNAG_U1, SNAG_V, STROBE_U, STROBE_V, TU0, TV0, U_BOW, U_STERN, HOLE_EDGE, CRACK_R, PATCH_K, WEAR_SCR, WEAR_DENT, WEAR_TEAR,
 } from '../../core/sub'
-import { CHUNK, CHUNK_M, DMAX, ROWS, SKIN, STRIDE, TEX, Y0, Y1 } from '../../core/terrain'
+import { CHUNK, CHUNK_H, CHUNK_HM, CHUNK_M, DMAX, SKIN, STRIDE, TEX, VSTRIDE } from '../../core/terrain'
 import {
   BOMB_G, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE, DOUBLE, EMBERS, FLOE_A, FOG_F, JET_CORE, MURK, NCLIFF, NFLOE,
   CRATE_H, CRATE_LAMP, CRATE_R, CRATE_W, NCRATE, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SHAFT_ON, SHAFT_V, SOOT, STREAK_F, WHITEOUT,
   GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
 } from '../../core/level/env'
+import { NBUB, NEYE } from '../../core/level/eyes'
+import { EYES_ECHO, EYES_ECHO_MAX, EYES_ECHO_T, EYES_GRAIN, EYES_MAT, EYES_REACH, EYES_SEED, EYES_SOFT, EYES_TEX, RIM_W } from '../../core/level/eyeskin'
 import { FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_SEED, FROST_TILE, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from '../../core/level/ice'
 import { RELIEF_M } from '../../core/level/relief'
 import { ICE_THRU, ICICLE, SHEET_M, WALL, WALL_CAP } from '../../core/level/icewall'
@@ -51,8 +53,10 @@ import { GLOW } from '../screen'
 
 /** 最多記幾個 ping（回波記憶留 ECHO_KEEP 秒；world.pastPings 最多 ECHO_PINGS 個，加上還在傳的） */
 export const NP = 24
-/** 地形塊的貼圖放幾塊（畫面最寬 132 公尺 ≈ 4 塊多，加上左右各一塊） */
+/** 地形塊的貼圖左右放幾塊（畫面最寬 132 公尺 ≈ 4 塊多，加上左右各一塊） */
 export const NSLOT = 8
+/** 上下放幾塊（一塊 64 公尺；直的手機畫面大約 120 公尺高 ≈ 2～3 塊，加上上下各一塊） */
+export const NSLOT_J = 5
 
 const f = (x: number): string => {
   const s = String(x)
@@ -70,15 +74,16 @@ const int OBJ_WATER = ${OBJ.WATER};
 const int OBJ_ROCK = ${OBJ.ROCK};
 const int OBJ_SUB = ${OBJ.SUB};
 const int OBJ_BOMB = ${OBJ.BOMB};
+const int OBJ_BEAST = ${OBJ.BEAST};
 const int SX = ${SX};
 const int SY = ${SY};
 const float TEX = ${f(TEX)};
 const int CHUNK = ${CHUNK};
 const float CHUNK_M = ${f(CHUNK_M)};
-const int ROWS = ${ROWS};
+const int CHUNK_H = ${CHUNK_H};
+const float CHUNK_HM = ${f(CHUNK_HM)};
+const int VSTRIDE = ${VSTRIDE};
 const int STRIDE = ${STRIDE};
-const float Y0 = ${f(Y0)};
-const float Y1 = ${f(Y1)};
 const float DMAX = ${f(DMAX)};
 const float SKIN = ${f(SKIN)};
 const float SKIN_FADE = ${f(SKIN_FADE)};
@@ -100,6 +105,8 @@ const float HAZE = ${f(HAZE)};
 const float TILE = ${f(TILE)};
 const int NP = ${NP};
 const int NSLOT = ${NSLOT};
+const int NSLOT_J = ${NSLOT_J};
+const int NSLOTS = ${NSLOT * NSLOT_J};
 const float ICE_DEPTH = ${f(ICE_DEPTH)};
 const float ORE_ECHO = ${f(ORE_ECHO)};
 const float ORE_FADE = ${f(ORE_FADE)};
@@ -234,21 +241,27 @@ float ringProfile(float u, float w) {
 }
 `
 
-/** 地形：地形塊並排放在一張貼圖上（每塊 STRIDE 欄 × ROWS 列：距離、法向量） */
+/** 地形：地形塊排在一張貼圖上（NSLOT × NSLOT_J 格，每格 STRIDE 欄 × VSTRIDE 列：距離、法向量） */
 const TERRAIN = `
 uniform sampler2D u_terr;
-uniform int u_slot[NSLOT]; // 第 kBase + n 塊放在第幾格（-1 = 沒有）
-uniform float u_xoff;      // 畫面左邊 - 第 kBase 塊的左邊（公尺）
+uniform int u_slot[NSLOTS]; // 第 kBase + n 欄、第 jBase + m 排的塊放在第幾格（[m * NSLOT + n]；-1 = 沒有或整塊是海水、-2 = 整塊是岩石）
+uniform float u_xoff;       // 畫面左邊 - 第 kBase 塊的左邊（公尺）
+uniform float u_yBase;      // 第 jBase 排的最下面有多高（公尺）
 
-int slotOf(int kr) { return kr >= 0 && kr < NSLOT ? u_slot[kr] : -1; }
+// 欄（g、a）從第 kBase 塊的左邊數，列（b）從第 jBase 排的最下面數
+int slotOf(int kr, int jr) {
+  return kr >= 0 && kr < NSLOT && jr >= 0 && jr < NSLOT_J ? u_slot[jr * NSLOT + kr] : -1;
+}
+/** 地形格 (kr 塊的第 a 欄, 第 b 列) 有沒有資料 */
+bool terrOn(int kr, int b) { return b >= 0 && slotOf(kr, b / CHUNK_H) >= 0; }
+/** 地形格的距離、法向量、種類（terrOn 的才能查） */
 vec4 terrAt(int kr, int a, int b) {
-  int s = slotOf(kr);
-  if (s < 0) return vec4(DMAX, 0.0, 1.0, 0.0);
-  return texelFetch(u_terr, ivec2(s * STRIDE + a, b), 0);
+  int jr = b / CHUNK_H;
+  int s = slotOf(kr, jr);
+  return texelFetch(u_terr, ivec2((s % NSLOT) * STRIDE + a, (s / NSLOT) * VSTRIDE + b - jr * CHUNK_H), 0);
 }
 /** 到岩壁的距離（Terrain.sdf：雙線性內插）。xr：離畫面左邊幾公尺 */
 float sdfAt(float xr, float y) {
-  if (y <= Y0 + TEX || y >= Y1 - TEX) return -DMAX;
   float xl = xr + u_xoff;
   float kf = floor(xl / CHUNK_M);
   int kr = int(kf);
@@ -259,16 +272,18 @@ float sdfAt(float xr, float y) {
   }
   int a = min(CHUNK - 1, int(floor(fx)));
   float tx = fx - float(a);
-  float fy = (y - Y0) / TEX - 0.5;
-  int b = min(ROWS - 2, int(floor(fy)));
+  float fy = (y - u_yBase) / TEX - 0.5;
+  int b = int(floor(fy));
   float ty = fy - float(b);
-  int s = slotOf(kr);
-  if (s < 0) return DMAX;
-  int c = s * STRIDE + a;
-  float s00 = texelFetch(u_terr, ivec2(c, b), 0).r;
-  float s10 = texelFetch(u_terr, ivec2(c + 1, b), 0).r;
-  float s01 = texelFetch(u_terr, ivec2(c, b + 1), 0).r;
-  float s11 = texelFetch(u_terr, ivec2(c + 1, b + 1), 0).r;
+  if (b < 0) return DMAX;
+  int jr = b / CHUNK_H;
+  int s = slotOf(kr, jr);
+  if (s < 0) return s == -2 ? -DMAX : DMAX;
+  ivec2 c = ivec2((s % NSLOT) * STRIDE + a, (s / NSLOT) * VSTRIDE + b - jr * CHUNK_H);
+  float s00 = texelFetch(u_terr, c, 0).r;
+  float s10 = texelFetch(u_terr, c + ivec2(1, 0), 0).r;
+  float s01 = texelFetch(u_terr, c + ivec2(0, 1), 0).r;
+  float s11 = texelFetch(u_terr, c + ivec2(1, 1), 0).r;
   float top = s00 + (s10 - s00) * tx;
   float bot = s01 + (s11 - s01) * tx;
   return top + (bot - top) * ty;
@@ -1095,7 +1110,7 @@ void main() {
 
 // ── echo：回波記憶 ───────────────────────────────────────────────────
 export const ECHO_FRAG = HEAD + consts() + PINGS + TERRAIN + `
-uniform ivec2 u_e0; // 第 0 欄、第 0 列是哪個地形格（欄從第 kBase 塊的左邊算）
+uniform ivec2 u_e0; // 第 0 欄、第 0 列是哪個地形格（從第 kBase 欄的左邊、第 jBase 排的下面算）
 out vec4 o;
 
 void main() {
@@ -1103,10 +1118,10 @@ void main() {
   int g = u_e0.x + p.x;
   int b = u_e0.y + p.y;
   o = vec4(0.0, 1e9, 0.0, 0.0);
-  if (g < 0 || b < 0 || b >= ROWS) return;
+  if (g < 0) return;
   int kr = g / CHUNK;
   int a = g - kr * CHUNK;
-  if (slotOf(kr) < 0) return;
+  if (!terrOn(kr, b)) return;
   vec4 T = terrAt(kr, a, b);
   // 岩壁表面（SKIN 以內）才記回波
   if (T.r > 0.35 || T.r < -SKIN) return;
@@ -1114,7 +1129,7 @@ void main() {
   bool ore = T.a > 1.5 && T.a < 2.5;
   float fade = ore ? ORE_FADE : 1.0;
   float xr = (float(g) + 0.5) * TEX - u_xoff;
-  float y = Y0 + (float(b) + 0.5) * TEX;
+  float y = u_yBase + (float(b) + 0.5) * TEX;
   float A = 0.0;
   float age = 1e9;
   for (int k = 0; k < NP; k++) {
@@ -2079,7 +2094,7 @@ uniform sampler2D u_light; // 每一格的探照燈
 uniform sampler2D u_echo;  // 每個地形格的回波：多強、打到以後幾秒
 uniform ivec2 u_e0;
 uniform ivec2 u_eN;
-uniform int u_gBase;       // 第 kBase 塊第 0 欄是第幾個地形格（雜湊用）
+uniform ivec2 u_gBase;     // 第 kBase 塊第 0 欄、第 jBase 排第 0 列是第幾個地形格（雜湊用）
 uniform vec2 u_lampP;      // 燈頭（離畫面左邊幾公尺、y）
 uniform vec2 u_nb11;       // 岩石紋理的雜訊座標（x × 1.1）：畫面左邊的整數、小數部分
 uniform vec2 u_nb35;       // 岩層的雜訊座標（x × 0.035）
@@ -2154,9 +2169,9 @@ void main() {
       float xl = x + u_xoff;
       float kf = floor(xl / CHUNK_M);
       int kr = int(kf);
-      if (slotOf(kr) >= 0) {
+      int b = int(floor((y - u_yBase) / TEX));
+      if (terrOn(kr, b)) {
         int a = min(CHUNK - 1, int(floor((xl - kf * CHUNK_M) / TEX)));
-        int b = clamp(int(floor((y - Y0) / TEX)), 0, ROWS - 1);
         float tm = terrAt(kr, a, b).a;
         if (tm > 2.5 && tm < 3.5) {
           float z = 1.0 - ds / PL_R;
@@ -2189,8 +2204,9 @@ void main() {
     float kf = floor(xl / CHUNK_M);
     int kr = int(kf);
     int a = min(CHUNK - 1, int(floor((xl - kf * CHUNK_M) / TEX)));
-    int b = clamp(int(floor((y - Y0) / TEX)), 0, ROWS - 1);
+    int b = int(floor((y - u_yBase) / TEX));
     int g = kr * CHUNK + a;
+    bool on = terrOn(kr, b); // 沒有資料（還沒傳上來）、整塊都是岩石深處的：沒有法向量、回波
     float ev = 0.0;
     float age = 1e9;
     float face = 0.6;
@@ -2200,7 +2216,7 @@ void main() {
     bool chg = false;
     bool iced = false;
     vec2 lav = vec2(0.0);
-    if (slotOf(kr) >= 0) {
+    if (on) {
       ivec2 e = ivec2(g - u_e0.x, b - u_e0.y);
       if (e.x >= 0 && e.y >= 0 && e.x < u_eN.x && e.y < u_eN.y) {
         vec2 E = texelFetch(u_echo, e, 0).rg;
@@ -2208,7 +2224,7 @@ void main() {
           age = E.y;
           if (age >= 0.0) {
             float z = 1.0 + ds / SKIN_FADE;
-            if (z > 0.0) ev = ECHO_GAIN * E.x * echoDecay(age) * z * z * (0.4 + 0.9 * float(hashU(u_gBase + g, b, 29) >> 22u) / 1023.0);
+            if (z > 0.0) ev = ECHO_GAIN * E.x * echoDecay(age) * z * z * (0.4 + 0.9 * float(hashU(u_gBase.x + g, u_gBase.y + b, 29) >> 22u) / 1023.0);
           }
         }
       }
@@ -2219,7 +2235,7 @@ void main() {
         ore = T.a > 1.5 && T.a < 2.5;
         chg = T.a > 2.5 && T.a < 3.5;
         iced = T.a > 3.5;
-        if (ore || iced) glint = (hashU(u_gBase + g, b, 31) >> 24u) < (ore ? ORE_GLINT : ${ICED.GLINT}u);
+        if (ore || iced) glint = (hashU(u_gBase.x + g, u_gBase.y + b, 31) >> 24u) < (ore ? ORE_GLINT : ${ICED.GLINT}u);
         if (hot) lav = lavaAt(x, y, ds, T.g, T.b);
         if (rq > 0.004) {
           float ex = x - u_lampP.x;
@@ -2301,14 +2317,14 @@ void main() {
       float pulse = 0.65 + 0.35 * sin(u_subT * CHG_PULSE + vn * 12.0);
       float vw = CHG_LINE + 0.25 * mps;
       cg = ((dv < vw ? CHG_V * (1.0 - dv / vw) : 0.0) + CHG_BASE) * pulse * (1.0 + CHG_NEAR_K * near) * z * z;
-      if (float(hashU(u_gBase + g, b, u_chgK + 7919) >> 22u) < CHG_SPARK * (1.0 + 4.0 * near)) {
+      if (float(hashU(u_gBase.x + g, u_gBase.y + b, u_chgK + 7919) >> 22u) < CHG_SPARK * (1.0 + 4.0 * near)) {
         spark = true;
         cg = max(cg, 0.95 * z);
       }
     }
     // 發光的路標（render.ts 的 base）
     float lg = 0.0;
-    if (u_nLume > 0 && ds > -LUME_SKIN && slotOf(kr) >= 0) lg = lumeAt(x, y, ds, u_gBase + g, b);
+    if (u_nLume > 0 && ds > -LUME_SKIN && on) lg = lumeAt(x, y, ds, u_gBase.x + g, u_gBase.y + b);
     v = ev + lit + lav.x + lav.y + cg + lg + ig;
     if (lav.x > 0.05 && lav.x >= lav.y && lav.x > ev && lav.x > lit) m = M_LAVA;
     else if (lav.y > 0.04 && lav.y > ev && lav.y > lit) m = M_LAVA_LIT;
@@ -2534,7 +2550,8 @@ vec2 rockAt(vec2 P, float mps, float beam) {
 `
 /**
  * 一個 shader 畫好幾種東西（u_kind）：0 海雪（一個點）、1 魚的回波（一個圓）、2 魚（一個點）、3 氣泡（小的一個點、大的一圈）、
- * 4 熔岩碎塊（一個點）、5 火山彈（一塊石頭）、6 冰晶（一個點）、7 火山彈後面的氣泡（一個點，或 2 × 2）。
+ * 4 熔岩碎塊（一個點）、5 火山彈（一塊石頭）、6 冰晶（一個點）、7 火山彈後面的氣泡（一個點，或 2 × 2）、
+ * 8 千眼的身體（一隻一塊）、9 千眼的眼睛（一隻眼睛一塊）。
  * 位置、亮度在這裡（頂點）算；每個取樣點要看的條件（是不是海水、在不在圓裡）、石頭的表面在 SPRITE_FRAG
  */
 const SPRITE_COMMON = HEAD + consts() + NOISE + PINGS + ENV_U + `
@@ -2797,6 +2814,36 @@ bool sprite(int id, out ivec2 k, out int n) {
     v_s = vec4(0.0, 0.0, 0.0, 4.0);
     return true;
   }
+  if (u_kind == 8) {
+    // 千眼的身體（level/eyeskin.ts 的 packEyes：標頭 2 個像素、泡泡一顆 1 個、眼睛一隻 2 個）：每個取樣點的顏色在 SPRITE_FRAG 的 eyesBody
+    int at = id * ${EYES_TEX};
+    vec4 A = dataAt(at);
+    vec4 B = dataAt(at + 1);
+    n = int(ceil(A.z / u_mps)) + 1;
+    k = ivec2(int(floor(A.x / u_mps)), int(floor((u_y0 - A.y) / u_mps)));
+    v_v = 0.0;
+    v_s = vec4(B.xyz, 5.0);
+    v_r0 = vec4(B.w, A.w, float(u_dataAt + at + 2), float(id));
+    return true;
+  }
+  if (u_kind == 9) {
+    int c = id / ${NEYE};
+    int e = id - c * ${NEYE};
+    int at = c * ${EYES_TEX};
+    vec4 E = dataAt(at + ${2 + NBUB} + 2 * e);
+    if (E.w <= 0.0) return false;
+    vec4 P = dataAt(at + ${3 + NBUB} + 2 * e);
+    // 至少一個取樣點大：小的眼睛不會不見
+    float ax = max(E.z, 0.6 * u_mps);
+    float ay = max(E.z * E.w, 0.6 * u_mps);
+    n = int(ceil(ax / u_mps)) + 1;
+    k = ivec2(int(floor(E.x / u_mps)), int(floor((u_y0 - E.y) / u_mps)));
+    v_v = float(e + 1) / ${f(NEYE + 1)}; // 編號大的在前面
+    v_s = vec4(E.xy, ax, 6.0);
+    v_r0 = vec4(dataAt(at + 1).w, dataAt(at).w, 0.0, float(c));
+    v_r1 = vec4(ay, P.xyz);
+    return true;
+  }
   vec4 d = dataAt(id);
   if (u_kind == 1) {
     // 魚的回波：一個小圓（亮度 CPU 算好，太暗的是 0）
@@ -2848,6 +2895,111 @@ bool sprite(int id, out ivec2 k, out int n) {
 }
 `
 
+/**
+ * 千眼的一個取樣點（level/eyeskin.ts 的 body、eye、put，公式要一樣）：回傳亮度、材質（亮度是負的 = 這裡沒有）。
+ * v_r0：自己發的光多亮、心情、泡泡從 u_data 的第幾個開始、第幾隻
+ */
+const EYES_AT = `
+/** 聲納掃過去的回波 */
+float eyesEcho(float x, float y) {
+  float v = 0.0;
+  for (int p = 0; p < NP; p++) {
+    if (p >= u_np) break;
+    vec4 P = u_ping[p];
+    if (P.w < 0.5) continue;
+    float dx = x - P.x;
+    float dy = y - P.y;
+    float r = sqrt(dx * dx + dy * dy);
+    float age = P.z - r / SPEED;
+    if (age < 0.0 || age > ${f(EYES_ECHO_MAX)}) continue;
+    v = max(v, ${f(EYES_ECHO)} * ringAmp(r) * exp(-age / ${f(EYES_ECHO_T)}) * pshade(p, dx, dy, r));
+  }
+  return v;
+}
+/** 探照燈照到的 a（材質 m）、自己發的光 g（材質 gm）、回波 e，哪個亮就用哪個的顏色 */
+vec2 eyesPut(float x, float y, float lit, float a, int m, float g, int gm, float e) {
+  float v = a * lit;
+  g *= v_r0.x;
+  if (g > v) m = gm;
+  v += g;
+  float ec = e * eyesEcho(x, y);
+  if (ec > v) {
+    v = ec;
+    m = M_BLIP;
+  }
+  return vec2(v, float(m));
+}
+vec2 eyesBody(float x, float y, float lit) {
+  int at = int(v_r0.z + 0.5);
+  float s = 0.0;
+  int on = -1;
+  int nk = 0;
+  float od = 0.0;
+  float nd = 1e9;
+  vec3 N = vec3(0.0); // 看得到的那一顆（都沒有碰到的話是最近的）
+  for (int k = 0; k < ${NBUB}; k++) {
+    int i = at + k;
+    vec3 B = texelFetch(u_data, ivec2(i & 1023, i >> 10), 0).xyz;
+    float dx = x - B.x;
+    float dy = y - B.y;
+    float far = B.z + ${f(EYES_REACH)};
+    float D2 = dx * dx + dy * dy;
+    if (D2 > far * far) continue;
+    float d = sqrt(D2) - B.z;
+    s += exp(-d / ${f(EYES_SOFT)});
+    if (on < 0 && d < nd) {
+      nd = d;
+      nk = k;
+      N = B;
+    }
+    if (d < 0.0) {
+      on = k;
+      od = d;
+      nk = k;
+      N = B;
+    }
+  }
+  if (s < 1.0) return vec2(-1.0, 0.0);
+  float D = -${f(EYES_SOFT)} * log(s);
+  float rim = clamp(1.0 + D / ${f(RIM_W)}, 0.0, 1.0);
+  float nz = 0.25;
+  float mem = 0.0;
+  float shine = 0.0;
+  if (on >= 0) {
+    float r = 1.0 + od / N.z;
+    nz = sqrt(max(0.0, 1.0 - r * r));
+    mem = clamp(1.0 + od / max(0.3, 0.9 * u_mps), 0.0, 1.0);
+    float hx = (x - N.x) / N.z + 0.42;
+    float hy = (y - N.y) / N.z - 0.45;
+    shine = sst(0.34, 0.12, sqrt(hx * hx * 1.6 + hy * hy * 1.6));
+  }
+  float ph = v_s.z;
+  float fk = float(nk);
+  float gr = vnoise2((x - N.x) * ${f(EYES_GRAIN)} + ph * 0.2 + 13.7 * fk, (y - N.y) * ${f(EYES_GRAIN)} + 5.3 * fk, ${EYES_SEED});
+  float u = x - v_s.x;
+  float v = y - v_s.y;
+  float h = sin(u * 0.17 + v * 0.11 + ph * 0.3) + 0.6 * sin(v * 0.23 - u * 0.07 - ph * 0.21);
+  return eyesPut(x, y, lit,
+    0.05 + 0.5 * nz * nz * (0.55 + 0.45 * gr) + 0.3 * mem + 0.55 * rim + 0.8 * shine,
+    shine > 0.3 ? M_LUME : M_BEAST,
+    0.015 + 0.07 * nz + 0.26 * mem + 0.62 * rim * rim + 0.2 * shine,
+    h > 0.55 ? (v_r0.y > 1.5 ? M_BEAST_IRIS : M_PLASMA) : h > -0.35 ? M_BEAST_GLOW : M_LUME,
+    0.15 + 0.8 * rim + 0.35 * mem);
+}
+/** v_s：中心、半徑；v_r1：上下的半徑、瞳孔偏到哪裡、是不是直的瞳孔 */
+vec2 eyesEye(float x, float y, float lit) {
+  float u = (x - v_s.x) / v_s.z;
+  float v = (y - v_s.y) / v_r1.x;
+  float r = sqrt(u * u + v * v);
+  if (r >= 1.0) return vec2(-1.0, 0.0);
+  float eu = u - v_r1.y;
+  float ev = v - v_r1.z;
+  int m = v_r0.y < 0.5 ? ${EYES_MAT[0]} : v_r0.y < 1.5 ? ${EYES_MAT[1]} : ${EYES_MAT[2]};
+  bool pupil = v_r1.w > 0.5 ? abs(eu) / 0.2 + abs(ev) / 0.8 < 1.0 : eu * eu + ev * ev < 0.11;
+  return pupil ? eyesPut(x, y, lit, 0.03, m, 0.0, m, 0.5) : eyesPut(x, y, lit, 1.0, m, 1.0 - 0.45 * r, m, 0.5);
+}
+`
+
 /** 疊到取樣點上：點（海雪、魚）、方塊（魚的回波、氣泡；6 個頂點一個方塊） */
 export const SPRITE_VERT = SPRITE_COMMON + `
 uniform bool u_quads;
@@ -2875,17 +3027,18 @@ void main() {
   gl_Position = vec4(mix(lo, hi, q) / sz * 2.0 - 1.0, 0.0, 1.0);
 }`
 
-export const SPRITE_FRAG = HEAD + consts() + `
+export const SPRITE_FRAG = HEAD + consts() + NOISE + PINGS + `
 uniform float u_mps;
 uniform float u_y0;
 uniform sampler2D u_field;
 uniform sampler2D u_light;
+uniform sampler2D u_data;
 flat in float v_v;
 flat in int v_m;
 flat in vec4 v_s;
 flat in int v_code;
 out vec4 o;
-` + ROCK_AT + `
+` + ROCK_AT + EYES_AT + `
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float v = v_v;
@@ -2898,6 +3051,17 @@ void main() {
       if (R.x < 0.0) discard;
       gl_FragDepth = 1.0 - (8.0 + 7.0 * v_v) / 16.0;
       o = vec4(R.x, R.y + 64.0 * float(OBJ_BOMB), 0.0, 0.0);
+      return;
+    }
+    if (v_s.w > 4.5) {
+      // 千眼：蓋住所有的小東西（火山彈在牠前面）；眼睛在身體前面，第二隻在第一隻前面
+      float x = (float(p.x) + 0.5) * u_mps;
+      float y = u_y0 - (float(p.y) + 0.5) * u_mps;
+      float lit = min(1.1, texelFetch(u_light, ivec2(p.x / SX, p.y / SY), 0).r * 3.2);
+      vec2 R = v_s.w < 5.5 ? eyesBody(x, y, lit) : eyesEye(x, y, lit);
+      if (R.x < 0.0) discard;
+      gl_FragDepth = 0.52 - 0.008 * v_r0.w - 0.006 * v_v;
+      o = vec4(R.x, R.y + 64.0 * float(OBJ_BEAST), 0.0, 0.0);
       return;
     }
   } else if (v_s.w > 0.0) {
@@ -2964,6 +3128,7 @@ uniform sampler2D u_env;   // 關卡：每一格的霧（light 算的）
 uniform float u_emi;       // 過載斷電的電波紋（World.emi；0 = 沒有）
 uniform float u_emiT;      // 世界的時間（電波紋捲動）
 uniform ivec2 u_emiN;      // 取樣點有幾欄、幾列（電波紋照畫面的比例畫）
+uniform int u_dots;        // 圓點（千眼）的第一個字（core/hifi.ts 的 DOTS0）；0 = 畫面上沒有千眼
 uniform int u_emiK;        // 雪花擲到第幾次（floor(t × EMI_HZ)，CPU 先算好：float 的 t 剛好在整數邊上的時候兩邊才會一樣）
 layout(location = 0) out vec4 oCell; // 字的編號（低、高 8 位元）、材質
 layout(location = 1) out vec4 oRgb;
@@ -2998,6 +3163,8 @@ float emiAt(float X, float Y, int i, int jj, float t, int K, float e, float SH, 
   float db = min(abs(Y - yb), 1.0 - abs(Y - yb));
   return a + (db < 0.06 ? 0.12 * e * (1.0 - db / 0.06) : 0.0);
 }
+
+int dotSize(float v) { return min(${DOTS - 1}, int(sqrt(min(1.0, v * ${f(DOT_GAIN)})) * ${f(DOTS - 1)} + ${f(DOT_ROUND)})); }
 
 bool acoustic(int m) { return m == M_RING || m == M_WAKE || m == M_ECHO || m == M_ECHO_HOT || m == M_BLIP || m == M_BEACON || m == M_CLIFF; }
 
@@ -3039,6 +3206,8 @@ void main() {
   bool mixed = false;
   bool solid = false;
   int o0 = 0;
+  int nBeast = 0; // 幾個取樣點是千眼、岩石
+  int nRock = 0;
   vec4 EV = vec4(0.0);
   vec4 SK = vec4(0.0);
   float smkCov = 0.0;
@@ -3069,7 +3238,7 @@ void main() {
     int m = fm & 63;
     int om = int(O.y + 0.5);
     if (om > 63) {
-      // 火山彈：實心的，再暗也蓋過去
+      // 火山彈、千眼：實心的，再暗也蓋過去
       v = O.x;
       m = om & 63;
       ob = om >> 6;
@@ -3152,11 +3321,31 @@ void main() {
     if (s == 0) o0 = ob;
     else if (ob != o0) mixed = true;
     if (ob == OBJ_SUB) solid = true;
+    else if (ob == OBJ_BEAST) nBeast++;
+    else if (ob == OBJ_ROCK) nRock++;
   }
   float vq = sum / 8.0;
   int mt = sm[best];
   vec3 pc = u_pal[mt];
   bool edge = hi > 0.05 && (mixed || hi - lo > max(${f(EDGE_T)}, ${f(EDGE_REL)} * hi));
+  if (u_dots > 0 && nBeast > 0 && nBeast >= nRock && !solid) {
+    // 千眼：上下兩個圓點，大小照亮度（level/eyeskin.ts 的 mark、hifi.ts 的 paintAlt，公式要一樣）
+    float top = 0.0;
+    float bot = 0.0;
+    float ws = 0.0;
+    vec3 col = vec3(0.0);
+    for (int s = 0; s < 8; s++) {
+      float x = max(0.0, sv[s]);
+      float w = x * x + 1e-6;
+      col += w * u_pal[sm[s]];
+      ws += w;
+      if (s < 4) top += x * 0.25;
+      else bot += x * 0.25;
+    }
+    int g = dotSize(top) * ${DOTS} + dotSize(bot);
+    put(g == 0 ? 0 : u_dots + g, mt, col / ws, g == 0 ? 0.0 : 0.42 + 0.58 * pow(clamp(hi, 0.0, 1.0), 0.6));
+    return;
+  }
   // 冰後面的小東西（魚、氣泡）不要另外畫成一個字
   int code = covered > 4 ? 0 : int(texelFetch(u_codes, c, 0).r * 255.0 + 0.5);
   if (u_duo) {

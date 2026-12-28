@@ -969,13 +969,13 @@ export function hazardAt(
   return o
 }
 
-/** 畫面晃多少（公尺）：附近的火山快要噴、正在噴、衝擊波經過。小小的就好（提示用；晃太大會頭暈），最多 0.35 */
-export function shakeAt(plan: LevelPlan, x: number, t: number): number {
+/** 畫面晃多少（公尺）：附近（上下也算：井底的火山離井口一千公尺）的火山快要噴、正在噴、衝擊波經過。小小的就好（提示用；晃太大會頭暈），最多 0.35 */
+export function shakeAt(plan: LevelPlan, x: number, y: number, t: number): number {
   let a = 0
   for (let ic = 0; ic < plan.volcanoes.length; ic++) {
     const c = plan.volcanoes[ic]
     const R = 90 + 50 * c.s
-    const d = Math.abs(c.x - x)
+    const d = Math.hypot(c.x - x, c.y - y)
     if (d > R) continue
     const s = volcNow(c, t, cTmp)
     a += (s.erupt * 0.14 * Math.sqrt(c.s) + s.warn * 0.06 + s.sh * 0.15) * (1 - d / R)

@@ -1,7 +1,7 @@
 /**
  * 地形塊交給背景執行緒算（Web Worker，terrain-worker.ts）。
  *
- * 為什麼：關卡的地形一塊（32 公尺）要算一兩百毫秒，手機更久。以前在主執行緒每一格只分 1.5 毫秒慢慢算，
+ * 為什麼：關卡的地形一塊（32 × 64 公尺）要算幾十毫秒，手機更久。以前在主執行緒每一格只分 1.5 毫秒慢慢算，
  * 潛水艇開快一點就追不上；要畫、要撞的那一塊還沒好的時候只能當場整塊算完，整個畫面卡住幾百毫秒。
  * 交給背景執行緒以後主執行緒只要說「要哪一塊」，算好的陣列直接轉移過來（不複製）。
  *
@@ -13,7 +13,8 @@ import type { ChunkData, ChunkFarm, Terrain } from '../core/terrain'
 /** 每個 Worker 最多同時交幾塊（多交的話，潛水艇轉頭以後要的近的塊要排在一堆遠的後面） */
 const PER = 2
 
-type Reply = ChunkData & { gen: number; k: number; ms: number }
+/** d 是 null：整塊都一樣（flat，見 terrain.ts 的 FLAT），陣列不用傳 */
+type Reply = { d: ChunkData | null; flat: number; gen: number; k: number; j: number; ms: number }
 
 /** 背景執行緒的狀況（除錯的時候顯示在畫面上：手機上背景執行緒開不開得了、追不追得上） */
 export interface FarmInfo {
@@ -87,11 +88,11 @@ class Farm implements ChunkFarm {
   }
 
   /** 交給手上最少的那個 */
-  send(k: number): void {
+  send(k: number, j: number): void {
     let best = 0
     for (let i = 1; i < this.busy.length; i++) if (this.busy[i] < this.busy[best]) best = i
     this.busy[best]++
-    this.workers[best].postMessage({ gen: this.gen, k })
+    this.workers[best].postMessage({ gen: this.gen, k, j })
   }
 
   private got(i: number, d: Reply): void {
@@ -100,7 +101,7 @@ class Farm implements ChunkFarm {
     this.built++
     this.msSum += d.ms
     this.msMax = Math.max(this.msMax, d.ms)
-    this.terrain?.adopt(d.k, d)
+    this.terrain?.adopt(d.k, d.j, d.d, d.flat)
   }
 
   /** Worker 壞了：全部關掉，地形換回自己算 */

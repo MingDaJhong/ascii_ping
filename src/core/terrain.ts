@@ -2,12 +2,12 @@
  * 地形：一條往左右無限延伸的海底峽谷（洞穴）。天花板、地板上下起伏，有鐘乳石、石筍、海床上的大石頭、浮在中間的岩塊。
  *
  * - 形狀是一個「密度」函數 F(x, y)（公尺；正的是岩石），用雜訊疊出來，同一個種子永遠長一樣
- * - 每 32 公尺切一塊（Chunk），第一次用到才算：每 0.25 公尺一格，存「到岩壁的距離」（sdf，岩石裡是負的）和
- *   往外的法向量。距離用 F / |∇F| 估（只有靠近岩壁的地方準，聲納、畫面也只用到那裡）
+ * - 每 32 公尺寬、64 公尺高切一塊（Chunk，第 k 欄第 j 排），第一次用到才算：每 0.25 公尺一格，存「到岩壁的距離」
+ *   （sdf，岩石裡是負的）和往外的法向量。距離用 F / |∇F| 估（只有靠近岩壁的地方準，聲納、畫面也只用到那裡）
  * - 每一塊另外記回波（echoT、echoA）：聲納的波打到岩壁的哪裡、什麼時候、多強（sonar.ts 寫、render.ts 讀），
  *   等於一張會慢慢褪色的「聲納記憶」。只有 CPU 版的畫面會讀，第一次要寫的時候才配（Chunk.wakeEcho）
  *
- * 座標：x 往右、y 往上，單位公尺。y 只算 Y0～Y1，外面都當成岩石。
+ * 座標：x 往右、y 往上，單位公尺。左右、上下都沒有界線（關卡的洞穴外面全是岩石：Shape.lo～hi 以外）。
  *
  * 地形長什麼樣子由 Shape 決定：預設是 CanyonShape（自由探索那條無限長的峽谷）；關卡用 level/cave.ts 的 CaveShape
  * （有起點、終點，照產生的路線挖出來的洞穴）。Terrain 只管切塊、算距離和法向量、回波記憶，換一種地形不用改這裡
@@ -18,15 +18,17 @@ export const TEX = 0.25 // 一格幾公尺
 export const CHUNK = 128 // 一塊幾格寬
 export const CHUNK_M = CHUNK * TEX // 一塊幾公尺寬（32）
 /**
- * 上下的範圍：關卡是上下四層的洞穴網路（每層之間隔一層岩石），還要放得下兩百多公尺高的大洞窟。
- * 每一欄只算形狀說的那一段（Shape.lo～hi），距離、法向量也只算整塊裡有用到的那幾列，外面直接當成很深的岩石，
- * 所以範圍大不會變慢（記憶體大一點：一塊大約 2 MB，CPU 版的畫面加上回波記憶 3.3 MB）
+ * 地形塊上下也切：一塊 CHUNK_H 格（64 公尺）高，只算潛水艇附近的，所以世界上下要多高都可以（關卡有上千公尺深的井）。
+ * 以前一塊是一整條直的、上下固定 320 公尺：再高的話每一塊都要多算、多佔記憶體。
+ * 一塊大約 0.4 MB（CPU 版的畫面加上回波記憶 0.7 MB）；整塊都是岩石深處、整塊都是離岩壁很遠的海水的共用同一份（flatOf），不佔記憶體
  */
+export const CHUNK_H = 256
+export const CHUNK_HM = CHUNK_H * TEX // 64
+/** 第 0 列（第 0 排的最下面）有多高。往上、往下都沒有界線：第 j 排是 Y0 + 64 j 開始的 64 公尺 */
 export const Y0 = -160
-export const Y1 = 160
-export const ROWS = Math.round((Y1 - Y0) / TEX) // 1280
-/** sdf、法向量一列幾格：右邊多存一格（下一塊的第一格），雙線性內插才不用跨塊 */
+/** sdf、法向量一列幾格、一欄幾格：右邊、上面各多存一格（下一塊的第一格），雙線性內插才不用跨塊 */
 export const STRIDE = CHUNK + 1
+export const VSTRIDE = CHUNK_H + 1
 /** 回波亮多深（從岩壁表面往岩石裡，公尺） */
 export const SKIN = 1.6
 export const DMAX = 16
@@ -84,9 +86,15 @@ export interface Shape {
   density(x: number, y: number): number
   mat: number
   clear: number
-  /** 通道的中間、半高（魚群、鏡頭用） */
+  /** 通道的中間、半高 */
   centerY(x: number): number
   halfH(x: number): number
+  /** 魚群用：x 這一欄、高度 y0～y1 之間有沒有通道；有的話填 laneY（中間）、laneH（半高） */
+  lane(x: number, y0: number, y1: number): boolean
+  /** 同一個 x 上上下下有好幾層通道（關卡的洞穴）；自由探索的峽谷只有一條 */
+  readonly layered: boolean
+  laneY: number
+  laneH: number
   /** 一定過得去的通道的中線（自由探索的自動駕駛照這條開） */
   pathY(x: number): number
   /** 離 x0～x1 很遠的快取丟掉 */
@@ -101,41 +109,71 @@ export interface ChunkData {
   ny: Float32Array
 }
 
+/** 整塊都一樣的地形塊：NO 不是、ROCK 整塊都在岩石深處、WATER 整塊都是離岩壁 DMAX 以上的海水 */
+export const FLAT = { NO: 0, ROCK: 1, WATER: 2 } as const
+
+const flats: (ChunkData | null)[] = [null, null, null]
+/** 整塊都一樣的塊共用的陣列（只讀）：超大洞窟、很深的井中間大多是海水，每一塊各存一份的話很浪費 */
+export function flatOf(kind: number): ChunkData {
+  let d = flats[kind]
+  if (!d) {
+    const n = STRIDE * VSTRIDE
+    d = flats[kind] = {
+      sdf: new Float32Array(n).fill(kind === FLAT.ROCK ? -DMAX : DMAX),
+      mat: new Uint8Array(n).fill(TMAT.ROCK),
+      nx: new Float32Array(n),
+      ny: new Float32Array(n).fill(1),
+    }
+  }
+  return d
+}
+
 /** 還沒有回波記憶的塊共用的空陣列 */
 const NO_ECHO = new Float32Array(0)
 
 export class Chunk implements ChunkData {
-  /** 到岩壁的距離（公尺，岩石裡是負的），STRIDE × ROWS */
+  /** 到岩壁的距離（公尺，岩石裡是負的），STRIDE × VSTRIDE */
   readonly sdf: Float32Array
-  /** 岩石的種類（TMAT），STRIDE × ROWS（跟 sdf 一樣排，GPU 版一起上傳） */
+  /** 岩石的種類（TMAT），STRIDE × VSTRIDE（跟 sdf 一樣排，GPU 版一起上傳） */
   readonly mat: Uint8Array
   /** 往外（岩石 → 海水）的法向量 */
   readonly nx: Float32Array
   readonly ny: Float32Array
+  /** 整塊都一樣（FLAT）：陣列是共用的 */
+  readonly flat: number
   /**
-   * 回波：什麼時候被打到（秒）、多強；CHUNK × ROWS。長度 0 = 還沒有回波：GPU 版的回波直接從最近幾個 ping 算，
-   * 用不到這兩個（一塊 1.3 MB），所以波真的打到、而且要記的時候才配
+   * 回波：什麼時候被打到（秒）、多強；CHUNK × CHUNK_H。長度 0 = 還沒有回波：GPU 版的回波直接從最近幾個 ping 算，
+   * 用不到這兩個（一塊 0.26 MB），所以波真的打到、而且要記的時候才配
    */
   echoT: Float32Array = NO_ECHO
   echoA: Float32Array = NO_ECHO
 
+  /** 第幾欄（x 從 k × 32 公尺開始）、第幾排（y 從 Y0 + j × 64 公尺開始） */
   readonly k: number
+  readonly j: number
 
-  /** d：別的執行緒算好的資料（直接拿來用，不用再配置） */
-  constructor(k: number, d?: ChunkData) {
+  /** d：別的執行緒算好的資料（直接拿來用，不用再配置）；flat：整塊都一樣（用共用的陣列） */
+  constructor(k: number, j: number, d?: ChunkData | null, flat: number = FLAT.NO) {
     this.k = k
-    this.sdf = d?.sdf ?? new Float32Array(STRIDE * ROWS)
-    this.mat = d?.mat ?? new Uint8Array(STRIDE * ROWS)
-    this.nx = d?.nx ?? new Float32Array(STRIDE * ROWS)
-    this.ny = d?.ny ?? new Float32Array(STRIDE * ROWS)
+    this.j = j
+    this.flat = flat
+    const n = STRIDE * VSTRIDE
+    const from = flat !== FLAT.NO ? flatOf(flat) : d
+    this.sdf = from?.sdf ?? new Float32Array(n)
+    this.mat = from?.mat ?? new Uint8Array(n)
+    this.nx = from?.nx ?? new Float32Array(n)
+    this.ny = from?.ny ?? new Float32Array(n)
   }
 
   /** 第一次要寫回波：配好 */
   wakeEcho(): void {
-    this.echoT = new Float32Array(CHUNK * ROWS).fill(-1e9)
-    this.echoA = new Float32Array(CHUNK * ROWS)
+    this.echoT = new Float32Array(CHUNK * CHUNK_H).fill(-1e9)
+    this.echoA = new Float32Array(CHUNK * CHUNK_H)
   }
 }
+
+/** 第 k 欄第 j 排的塊在 Map 裡的鑰匙（j 在 ±4096 以內：上下二十幾萬公尺） */
+const keyOf = (k: number, j: number): number => k * 8192 + j + 4096
 
 /**
  * 幫忙算地形塊的別的執行緒（platform/terrain-farm.ts 用 Web Worker；core 不管怎麼做到的）。
@@ -145,8 +183,8 @@ export class Chunk implements ChunkData {
 export interface ChunkFarm {
   /** 還能再交幾塊（交太多的話，之後要的近的塊排在後面要等很久） */
   room(): number
-  /** 第 k 塊交出去算；算好了會呼叫 Terrain.adopt() */
-  send(k: number): void
+  /** 第 k 欄第 j 排那一塊交出去算；算好了會呼叫 Terrain.adopt() */
+  send(k: number, j: number): void
 }
 
 /**
@@ -154,7 +192,10 @@ export interface ChunkFarm {
  * 分成小段是為了可以分好幾格畫面慢慢算（一塊一次算完要十幾毫秒，等於整格畫面卡一下）
  */
 interface Job {
-  ch: Chunk
+  k: number
+  j: number
+  /** 算好的塊（密度算完才配：整塊都是岩石的話用共用的那一份） */
+  ch: Chunk | null
   /** 密度、岩石種類的暫存（慢慢算的那一塊有自己的一份，中間有別的塊要馬上算也不會弄亂） */
   F: Float32Array
   M: Uint8Array
@@ -166,6 +207,8 @@ interface Job {
   /** 每一欄算過的列（Shape.lo～hi）合起來的範圍：外面整列都是很深的岩石 */
   lo: number
   hi: number
+  /** 到現在為止每一格都是離岩壁 DMAX 以上的海水 */
+  water: boolean
   /** 花了多久（毫秒） */
   ms: number
 }
@@ -179,14 +222,14 @@ type Feature =
 
 export class Terrain {
   private chunks = new Map<number, Chunk>()
-  private F = new Float32Array((CHUNK + 3) * (ROWS + 2))
-  private M = new Uint8Array((CHUNK + 3) * (ROWS + 2))
-  private L = new Float32Array((CHUNK + 3) * (ROWS + 2))
+  private F = new Float32Array((CHUNK + 3) * (CHUNK_H + 3))
+  private M = new Uint8Array((CHUNK + 3) * (CHUNK_H + 3))
+  private L = new Float32Array((CHUNK + 3) * (CHUNK_H + 3))
   /** 慢慢算的那一塊（prefetch 每次算一點）和它的密度暫存 */
   private bg: Job | null = null
-  private Fbg = new Float32Array((CHUNK + 3) * (ROWS + 2))
-  private Mbg = new Uint8Array((CHUNK + 3) * (ROWS + 2))
-  private Lbg = new Float32Array((CHUNK + 3) * (ROWS + 2))
+  private Fbg = new Float32Array((CHUNK + 3) * (CHUNK_H + 3))
+  private Mbg = new Uint8Array((CHUNK + 3) * (CHUNK_H + 3))
+  private Lbg = new Float32Array((CHUNK + 3) * (CHUNK_H + 3))
   /** tighten() 的暫存（簡化的地形才用） */
   private S: Float32Array | null = null
   /** 算一塊花了多久（毫秒，除錯用；慢慢算的話是加起來的時間） */
@@ -195,7 +238,7 @@ export class Terrain {
   syncBuilds = 0
   /** 幫忙算的別的執行緒（沒有的話 prefetch() 自己分很多格慢慢算） */
   farm: ChunkFarm | null = null
-  /** 交出去、還沒收到的塊 */
+  /** 交出去、還沒收到的塊（鑰匙：keyOf） */
   private asked = new Set<number>()
   readonly shape: Shape
   readonly seed: number
@@ -222,47 +265,63 @@ export class Terrain {
     return this.shape.halfH(x)
   }
 
+  /** 魚群用：見 Shape.lane */
+  lane(x: number, y0: number, y1: number): boolean {
+    return this.shape.lane(x, y0, y1)
+  }
+  get laneY(): number {
+    return this.shape.laneY
+  }
+  get layered(): boolean {
+    return this.shape.layered
+  }
+  get laneH(): number {
+    return this.shape.laneH
+  }
+
   pathY(x: number): number {
     return this.shape.pathY(x)
   }
 
-  /** 第 k 塊（沒有就馬上算；正好在慢慢算的話，把剩下的算完） */
-  chunk(k: number): Chunk {
-    if (k === this.lastK && this.lastC) return this.lastC
-    let ch = this.chunks.get(k)
+  /** 第 k 欄第 j 排的塊（沒有就馬上算；正好在慢慢算的話，把剩下的算完） */
+  chunk(k: number, j: number): Chunk {
+    if (k === this.lastK && j === this.lastJ && this.lastC) return this.lastC
+    let ch = this.chunks.get(keyOf(k, j))
     if (!ch) {
-      if (this.bg && this.bg.ch.k === k) {
-        const job = this.bg
+      const job = this.bg
+      if (job && job.k === k && job.j === j) {
         this.bg = null
         while (!this.work(job)) {
           // 一直算到好
         }
-        ch = job.ch
-      } else ch = this.build(k)
+        ch = job.ch!
+      } else ch = this.build(k, j)
       this.syncBuilds++
-      this.chunks.set(k, ch)
+      this.chunks.set(keyOf(k, j), ch)
     }
     this.lastK = k
+    this.lastJ = j
     this.lastC = ch
     return ch
   }
 
-  /** 馬上整塊算好第 k 塊，不存起來（chunk() 用；別的執行緒算好以後整塊傳走） */
-  build(k: number): Chunk {
-    const job = this.begin(k, this.F, this.M, this.L)
+  /** 馬上整塊算好，不存起來（chunk() 用；別的執行緒算好以後整塊傳走） */
+  build(k: number, j: number): Chunk {
+    const job = this.begin(k, j, this.F, this.M, this.L)
     while (!this.work(job)) {
       // 一直算到好
     }
-    return job.ch
+    return job.ch!
   }
 
   /**
-   * 別的執行緒算好的第 k 塊。等不及、自己先算好的話不要換掉：回波的記憶可能已經寫在那一塊上了
+   * 別的執行緒算好的塊（d；整塊都一樣的話是 null，看 flat）。等不及、自己先算好的話不要換掉：回波的記憶可能已經寫在那一塊上了
    * （兩邊算出來的地形一模一樣，同一份程式、同一個種子）
    */
-  adopt(k: number, d: ChunkData): void {
-    this.asked.delete(k)
-    if (!this.chunks.has(k)) this.chunks.set(k, new Chunk(k, d))
+  adopt(k: number, j: number, d: ChunkData | null, flat: number = FLAT.NO): void {
+    const id = keyOf(k, j)
+    this.asked.delete(id)
+    if (!this.chunks.has(id)) this.chunks.set(id, new Chunk(k, j, d, flat))
   }
 
   /** 換回自己算（別的執行緒壞了、換了一個世界）：交出去還沒收到的忘掉，之後照常自己慢慢算 */
@@ -273,75 +332,91 @@ export class Terrain {
 
   // 上一次查的塊（畫面一列一列往右查，通常連續好幾百次都是同一塊）
   private lastK = NaN
+  private lastJ = NaN
   private lastC: Chunk | null = null
 
-  has(k: number): boolean {
-    return this.chunks.has(k)
+  has(k: number, j: number): boolean {
+    return this.chunks.has(keyOf(k, j))
+  }
+
+  // next() 找到的塊
+  private nk = 0
+  private nj = 0
+
+  /** x0～x1、y0～y1 裡還沒算（也還沒交出去）的塊，找離中間最近的放到 nk、nj；都好了回傳 false */
+  private next(x0: number, x1: number, y0: number, y1: number): boolean {
+    const k0 = Math.floor(x0 / CHUNK_M)
+    const k1 = Math.floor(x1 / CHUNK_M)
+    const j0 = Math.floor((y0 - Y0) / CHUNK_HM)
+    const j1 = Math.floor((y1 - Y0) / CHUNK_HM)
+    const cx = (x0 + x1) / 2 / CHUNK_M - 0.5
+    const cy = ((y0 + y1) / 2 - Y0) / CHUNK_HM - 0.5
+    let best = Infinity
+    for (let j = j0; j <= j1; j++) {
+      const dy = (j - cy) * CHUNK_HM
+      for (let k = k0; k <= k1; k++) {
+        const dx = (k - cx) * CHUNK_M
+        const d = dx * dx + dy * dy
+        if (d >= best) continue
+        const id = keyOf(k, j)
+        if (this.chunks.has(id) || this.asked.has(id)) continue
+        best = d
+        this.nk = k
+        this.nj = j
+      }
+    }
+    return best < Infinity
   }
 
   /**
-   * x0～x1 之間的地形先算好，從中間往兩邊（離潛水艇近的先算）。一次最多花大約 budget 毫秒：
+   * x0～x1、y0～y1 之間的地形先算好，從中間往外（離潛水艇近的先算）。一次最多花大約 budget 毫秒：
    * 一塊算不完就記著，下一次接著算（每一格畫面都花一點點，不會有哪一格突然卡住）
    */
-  prefetch(x0: number, x1: number, budget: number): void {
+  prefetch(x0: number, x1: number, y0: number, y1: number, budget: number): void {
     const t0 = now()
-    const k0 = Math.floor(x0 / CHUNK_M)
-    const k1 = Math.floor(x1 / CHUNK_M)
-    const kc = Math.floor((x0 + x1) / 2 / CHUNK_M)
     const farm = this.farm
     if (farm) {
       // 有別的執行緒幫忙：近的先交出去（一次只交幾塊，潛水艇走了以後新的近的塊才不用排在一堆遠的後面）
-      for (let d = 0; d <= Math.max(kc - k0, k1 - kc); d++) {
-        for (let s = 0; s < 2; s++) {
-          const k = s === 0 ? kc + d : kc - d
-          if (k < k0 || k > k1 || (s === 1 && d === 0)) continue
-          if (this.chunks.has(k) || this.asked.has(k)) continue
-          if (farm.room() <= 0) return
-          this.asked.add(k)
-          farm.send(k)
-        }
+      while (farm.room() > 0 && this.next(x0, x1, y0, y1)) {
+        this.asked.add(keyOf(this.nk, this.nj))
+        farm.send(this.nk, this.nj)
       }
       return
     }
     for (;;) {
       if (!this.bg) {
-        let next = NaN
-        for (let d = 0; d <= Math.max(kc - k0, k1 - kc); d++) {
-          if (kc + d <= k1 && !this.chunks.has(kc + d)) {
-            next = kc + d
-            break
-          }
-          if (kc - d >= k0 && !this.chunks.has(kc - d)) {
-            next = kc - d
-            break
-          }
-        }
-        if (Number.isNaN(next)) return
-        this.bg = this.begin(next, this.Fbg, this.Mbg, this.Lbg)
+        if (!this.next(x0, x1, y0, y1)) return
+        this.bg = this.begin(this.nk, this.nj, this.Fbg, this.Mbg, this.Lbg)
       }
-      if (this.work(this.bg)) {
-        this.chunks.set(this.bg.ch.k, this.bg.ch)
+      const job = this.bg
+      if (this.work(job)) {
+        this.chunks.set(keyOf(job.k, job.j), job.ch!)
         this.bg = null
       }
       if (now() - t0 > budget) return
     }
   }
 
-  /** x0～x1 之間的地形塊算好幾成了（0～1；分段載入的進度條） */
-  readyFrac(x0: number, x1: number): number {
+  /** x0～x1、y0～y1 之間的地形塊算好幾成了（0～1；分段載入的進度條） */
+  readyFrac(x0: number, x1: number, y0: number, y1: number): number {
     const k0 = Math.floor(x0 / CHUNK_M)
     const k1 = Math.floor(x1 / CHUNK_M)
+    const j0 = Math.floor((y0 - Y0) / CHUNK_HM)
+    const j1 = Math.floor((y1 - Y0) / CHUNK_HM)
     let n = 0
-    for (let k = k0; k <= k1; k++) if (this.chunks.has(k)) n++
-    return n / (k1 - k0 + 1)
+    for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) if (this.has(k, j)) n++
+    return n / ((k1 - k0 + 1) * (j1 - j0 + 1))
   }
 
-  /** 離 x0～x1 很遠的塊丟掉（回波的記憶也一起丟掉；回來時地形會重算出一樣的） */
-  prune(x0: number, x1: number): void {
+  /** 離 x0～x1、y0～y1 很遠的塊丟掉（回波的記憶也一起丟掉；回來時地形會重算出一樣的） */
+  prune(x0: number, x1: number, y0: number, y1: number): void {
     const k0 = Math.floor(x0 / CHUNK_M) - 2
     const k1 = Math.floor(x1 / CHUNK_M) + 2
-    for (const k of this.chunks.keys()) if (k < k0 || k > k1) this.chunks.delete(k)
-    if (this.bg && (this.bg.ch.k < k0 || this.bg.ch.k > k1)) this.bg = null
+    const j0 = Math.floor((y0 - Y0) / CHUNK_HM) - 1
+    const j1 = Math.floor((y1 - Y0) / CHUNK_HM) + 1
+    const out = (c: { k: number; j: number }): boolean => c.k < k0 || c.k > k1 || c.j < j0 || c.j > j1
+    for (const [id, ch] of this.chunks) if (out(ch)) this.chunks.delete(id)
+    if (this.bg && out(this.bg)) this.bg = null
     this.lastK = NaN
     this.lastC = null
     this.shape.prune(x0, x1)
@@ -356,21 +431,29 @@ export class Terrain {
     for (const ch of this.chunks.values()) ch.echoT = ch.echoA = NO_ECHO
   }
 
-  /** 開始算第 k 塊 */
-  private begin(k: number, F: Float32Array, M: Uint8Array, L: Float32Array): Job {
-    return { ch: new Chunk(k), F, M, L, a: -1, b: 0, ms: 0, lo: ROWS, hi: -1 }
+  /** 開始算第 k 欄第 j 排的塊 */
+  private begin(k: number, j: number, F: Float32Array, M: Uint8Array, L: Float32Array): Job {
+    return { k, j, ch: null, F, M, L, a: -1, b: 0, ms: 0, lo: VSTRIDE + 1, hi: -2, water: true }
   }
 
   /** 算一小段：密度的一欄，或距離、法向量的 16 列。整塊算完回傳 true */
   private work(job: Job): boolean {
     const t0 = now()
-    if (job.a <= CHUNK + 1) this.column(job)
-    else this.rows(job, 16)
+    if (job.a <= CHUNK + 1) {
+      this.column(job)
+      // 每一欄都在岩石深處：整塊都是岩石，距離、法向量不用算
+      if (job.a > CHUNK + 1 && job.hi < job.lo) {
+        job.ch = new Chunk(job.k, job.j, null, FLAT.ROCK)
+        job.b = VSTRIDE
+        job.water = false
+      }
+    } else this.rows(job, 16)
     job.ms += now() - t0
-    if (job.b < ROWS) return false
-    if (this.coarse) {
+    if (job.b < VSTRIDE) return false
+    if (job.water) job.ch = new Chunk(job.k, job.j, null, FLAT.WATER)
+    if (this.coarse && job.ch!.flat === FLAT.NO) {
       const t1 = now()
-      this.tighten(job.ch)
+      this.tighten(job.ch!)
       job.ms += now() - t1
     }
     this.msBuild = job.ms
@@ -400,29 +483,39 @@ export class Terrain {
     }
   }
 
-  /** 算第 a 欄的密度、岩石種類、到岩石至少多遠（half：每隔一列算，中間的上下兩列都在岩石深處的話取平均，不然真的算） */
+  /** 形狀說這一欄可能有水的那一段（Shape.lo～hi）是這一塊的第幾列到第幾列（bLo > bHi：這一塊裡整欄都是很深的岩石） */
+  private bLo = 0
+  private bHi = -1
+  private span(job: Job): void {
+    const g0 = job.j * CHUNK_H
+    this.bLo = Math.max(-1, Math.floor((this.shape.lo - Y0) / TEX - 0.5) - g0)
+    this.bHi = Math.min(CHUNK_H + 1, Math.ceil((this.shape.hi - Y0) / TEX - 0.5) - g0)
+    if (this.bLo > this.bHi) return
+    job.lo = Math.min(job.lo, this.bLo)
+    job.hi = Math.max(job.hi, this.bHi)
+  }
+
+  /**
+   * 算第 a 欄的密度、岩石種類、到岩石至少多遠（half：偶數列先跳過，上下兩列都在岩石深處的話取平均，不然真的算）。
+   * CHUNK_H 是偶數，上下兩塊重疊的列奇偶一樣；兩塊共用的那一列（0、CHUNK_H）不取平均，兩塊各自算的時候一定要一模一樣（見 tighten()）
+   */
   private fill(job: Job, a: number, half: boolean): void {
     const FW = CHUNK + 3
     const { F, M, L } = job
     const shape = this.shape
-    const x = job.ch.k * CHUNK_M + (a + 0.5) * TEX
-    if (shape.column(x)) {
-      // 整欄都是很深的岩石（關卡的路線外面）：不用一格一格算
-      for (let b = -1; b <= ROWS; b++) this.point(job, (b + 1) * FW + (a + 1), x, b, true)
-      return
-    }
-    // 只算形狀說可能有水的那一段（其他的是很深的岩石，跟上面整欄都是岩石一樣填）
-    const bLo = Math.max(-1, Math.floor((shape.lo - Y0) / TEX - 0.5))
-    const bHi = Math.min(ROWS, Math.ceil((shape.hi - Y0) / TEX - 0.5))
-    job.lo = Math.min(job.lo, bLo)
-    job.hi = Math.max(job.hi, bHi)
-    for (let b = -1; b <= ROWS; b++) {
-      // 每隔一列：跟 bLo 差奇數列的之後再補（最後一列 bHi 一定算，補的時候上下兩列都是真的算的）
-      if (half && b > bLo && b < bHi && ((b - bLo) & 1) !== 0) continue
+    const x = job.k * CHUNK_M + (a + 0.5) * TEX
+    // 整欄都是很深的岩石（關卡的路線外面）：不用一格一格算；不然只算形狀說可能有水的那一段（其他的是很深的岩石）
+    const deep = shape.column(x)
+    if (!deep) this.span(job)
+    const bLo = deep ? 0 : this.bLo
+    const bHi = deep ? -1 : this.bHi
+    for (let b = -1; b <= CHUNK_H + 1; b++) {
+      if (half && (b & 1) === 0 && b !== 0 && b !== CHUNK_H && b > bLo && b < bHi) continue
       this.point(job, (b + 1) * FW + (a + 1), x, b, b < bLo || b > bHi)
     }
     if (!half) return
-    for (let b = bLo + 1; b < bHi; b += 2) {
+    for (let b = 2; b < CHUNK_H; b += 2) {
+      if (b <= bLo || b >= bHi) continue
       const q = (b + 1) * FW + (a + 1)
       if (far(F[q - FW], F[q + FW])) this.mid(F, M, L, q, FW)
       else this.point(job, q, x, b, false)
@@ -436,27 +529,25 @@ export class Terrain {
   private blend(job: Job, a: number): void {
     const FW = CHUNK + 3
     const { F, M, L } = job
-    const shape = this.shape
-    const x = job.ch.k * CHUNK_M + (a + 0.5) * TEX
+    const x = job.k * CHUNK_M + (a + 0.5) * TEX
     let deep = -1 // -1：這一欄還沒準備；1：整欄都是很深的岩石；0：lo～hi 之間要算
     let bLo = 0
     let bHi = -1
-    for (let b = -1; b <= ROWS; b++) {
+    for (let b = -1; b <= CHUNK_H + 1; b++) {
       const q = (b + 1) * FW + (a + 1)
       if (far(F[q - 1], F[q + 1])) {
         this.mid(F, M, L, q, 1)
         continue
       }
       if (deep < 0) {
-        deep = shape.column(x) ? 1 : 0
+        deep = this.shape.column(x) ? 1 : 0
         if (deep === 0) {
-          bLo = Math.max(-1, Math.floor((shape.lo - Y0) / TEX - 0.5))
-          bHi = Math.min(ROWS, Math.ceil((shape.hi - Y0) / TEX - 0.5))
-          job.lo = Math.min(job.lo, bLo)
-          job.hi = Math.max(job.hi, bHi)
+          this.span(job)
+          bLo = this.bLo
+          bHi = this.bHi
         }
       }
-      this.point(job, q, x, b, deep === 1 || b < bLo || b > bHi)
+      this.point(job, q, x, b, b < bLo || b > bHi)
     }
   }
 
@@ -472,7 +563,7 @@ export class Terrain {
     const shape = this.shape
     // 先夾在 ±REACH 以內：離岩壁很遠的地方（海水中間、岩石深處）就算密度有一點跳動，算出來的斜率也是 0，
     // 不會因為「距離 = 密度 / 斜率」被放大成一道假的薄牆
-    F[q] = clamp(shape.density(x, Y0 + (b + 0.5) * TEX), -REACH, REACH)
+    F[q] = clamp(shape.density(x, Y0 + (job.j * CHUNK_H + b + 0.5) * TEX), -REACH, REACH)
     M[q] = shape.mat
     L[q] = shape.clear
   }
@@ -494,23 +585,22 @@ export class Terrain {
    * 簡化的地形算完距離以後：岩石裡 TIGHT 公尺以深的點，深度不能比上下左右的點多一格以上（真的距離本來就是這樣）。
    * 內插的點落在岩石的稜線上（兩邊都是海水的岩石正中間）的話，兩邊的斜率被平均掉，深度會估得太深
    * （萬一潛水艇被推進岩石，以為陷得很深，一下被推出去很遠）；這裡拉回來，只會變淺、不會變深。
-   * 海水、岩壁附近的點（都是真的算的，跟完整的地形一樣）不動。兩塊交界的那兩欄（0、CHUNK）只看上下：
-   * 左右的鄰居在兩塊裡不一樣，看左右的話兩塊算出來的交界會對不起來
+   * 海水、岩壁附近的點（都是真的算的，跟完整的地形一樣）不動。兩塊交界的那兩欄（0、CHUNK）只看上下、
+   * 那兩列（0、CHUNK_H）只看左右：外面的鄰居在兩塊裡不一樣，看的話兩塊算出來的交界會對不起來
    */
   private tighten(ch: Chunk): void {
     const sdf = ch.sdf
-    const n = STRIDE * ROWS
+    const n = STRIDE * VSTRIDE
     if (!this.S) this.S = new Float32Array(n)
     const S = this.S
     S.set(sdf)
-    for (let b = 0; b < ROWS; b++) {
+    for (let b = 0; b < VSTRIDE; b++) {
       for (let a = 0; a < STRIDE; a++) {
         const o = b * STRIDE + a
         const d = S[o]
         if (d >= -TIGHT) continue
         let m = d
-        if (b > 0) m = Math.max(m, S[o - STRIDE] - TEX)
-        if (b < ROWS - 1) m = Math.max(m, S[o + STRIDE] - TEX)
+        if (b > 0 && b < CHUNK_H) m = Math.max(m, S[o - STRIDE] - TEX, S[o + STRIDE] - TEX)
         if (a > 0 && a < CHUNK) m = Math.max(m, S[o - 1] - TEX, S[o + 1] - TEX)
         sdf[o] = m
       }
@@ -521,9 +611,9 @@ export class Terrain {
   private rows(job: Job, n: number): void {
     const FW = CHUNK + 3
     const { F, M, L } = job
-    const { sdf, nx, ny, mat } = job.ch
+    const { sdf, nx, ny, mat } = (job.ch ??= new Chunk(job.k, job.j))
     const inv = 1 / (2 * TEX)
-    const b1 = Math.min(ROWS, job.b + n)
+    const b1 = Math.min(VSTRIDE, job.b + n)
     for (let b = job.b; b < b1; b++) {
       if (b < job.lo - 1 || b > job.hi + 1) {
         // 這一列和上下兩列整列都是很深的岩石（密度都是 REACH）：斜率 0，距離是 -DMAX、法向量朝上
@@ -532,6 +622,7 @@ export class Terrain {
         mat.fill(TMAT.ROCK, o, o + STRIDE)
         nx.fill(0, o, o + STRIDE)
         ny.fill(1, o, o + STRIDE)
+        job.water = false
         continue
       }
       for (let a = 0; a <= CHUNK; a++) {
@@ -549,6 +640,7 @@ export class Terrain {
         // 岩壁的起伏讓斜率變大的地方「密度 / 斜率」會估得太近（水裡一道看不見的牆）：
         // 形狀知道這裡到岩石至少多遠（關卡的核心）的話，不會比那個近
         if (L[q] > 0 && L[q] > sdf[o]) sdf[o] = Math.min(L[q], DMAX)
+        if (sdf[o] < DMAX) job.water = false
         mat[o] = M[q]
         if (g > 1e-6) {
           nx[o] = -gx / g
@@ -564,19 +656,20 @@ export class Terrain {
 
   /** 到岩壁的距離（公尺，岩石裡是負的；雙線性內插） */
   sdf(x: number, y: number): number {
-    if (y <= Y0 + TEX || y >= Y1 - TEX) return -DMAX
     let k = Math.floor(x / CHUNK_M)
     let fx = (x - k * CHUNK_M) / TEX - 0.5
     if (fx < 0) {
       k--
       fx += CHUNK
     }
-    const ch = this.chunk(k)
     const a = Math.min(CHUNK - 1, Math.floor(fx))
     const tx = fx - a
     const fy = (y - Y0) / TEX - 0.5
-    const b = Math.min(ROWS - 2, Math.floor(fy))
-    const ty = fy - b
+    const g = Math.floor(fy)
+    const ty = fy - g
+    const j = Math.floor(g / CHUNK_H)
+    const b = g - j * CHUNK_H
+    const ch = this.chunk(k, j)
     const s = ch.sdf
     const i = b * STRIDE + a
     const top = s[i] + (s[i + 1] - s[i]) * tx
@@ -589,42 +682,37 @@ export class Terrain {
    * 給不重要的東西用（氣泡）：熱泉、火山的氣泡可能飄在潛水艇後面很遠，為了它當場算一整塊的話畫面會卡住
    */
   sdfLoaded(x: number, y: number): number {
-    let k = Math.floor(x / CHUNK_M)
-    if ((x - k * CHUNK_M) / TEX - 0.5 < 0) k-- // 跟 sdf() 查同一塊
-    return k === this.lastK || this.chunks.has(k) ? this.sdf(x, y) : DMAX
+    return this.loadedAt(x, y) ? this.sdf(x, y) : DMAX
   }
 
-  /** x 那裡的地形塊算好了沒（sdf() 要的那一塊：查了不會當場整塊算） */
-  loadedAt(x: number): boolean {
+  /** (x, y) 那裡的地形塊算好了沒（sdf() 要的那一塊：查了不會當場整塊算） */
+  loadedAt(x: number, y: number): boolean {
     let k = Math.floor(x / CHUNK_M)
-    if ((x - k * CHUNK_M) / TEX - 0.5 < 0) k--
-    return this.chunks.has(k)
+    if ((x - k * CHUNK_M) / TEX - 0.5 < 0) k-- // 跟 sdf() 查同一塊
+    const j = Math.floor(Math.floor((y - Y0) / TEX - 0.5) / CHUNK_H)
+    return (k === this.lastK && j === this.lastJ) || this.has(k, j)
   }
 
   /** 最近一格的岩石種類（TMAT；地形塊還沒算好就當一般的岩石） */
   matAt(x: number, y: number): number {
-    if (y <= Y0 || y >= Y1) return TMAT.ROCK
     const k = Math.floor(x / CHUNK_M)
-    if (!this.has(k)) return TMAT.ROCK
-    const ch = this.chunk(k)
+    const g = Math.floor((y - Y0) / TEX)
+    const j = Math.floor(g / CHUNK_H)
+    if (!this.has(k, j)) return TMAT.ROCK
     const a = Math.min(CHUNK - 1, Math.max(0, Math.floor((x - k * CHUNK_M) / TEX)))
-    const b = Math.min(ROWS - 1, Math.max(0, Math.floor((y - Y0) / TEX)))
-    return ch.mat[b * STRIDE + a]
+    return this.chunk(k, j).mat[(g - j * CHUNK_H) * STRIDE + a]
   }
 
   /** 最近一格的法向量（往外），寫到 out */
   normal(x: number, y: number, out: { x: number; y: number }): void {
-    if (y <= Y0 + TEX || y >= Y1 - TEX) {
-      out.x = 0
-      out.y = y > 0 ? -1 : 1
-      return
-    }
     const k = Math.floor(x / CHUNK_M)
-    const ch = this.chunk(k)
+    const g = Math.round((y - Y0) / TEX - 0.5)
+    const j = Math.floor(g / CHUNK_H)
+    const ch = this.chunk(k, j)
     const a = Math.min(CHUNK, Math.max(0, Math.round((x - k * CHUNK_M) / TEX - 0.5)))
-    const b = Math.min(ROWS - 1, Math.max(0, Math.round((y - Y0) / TEX - 0.5)))
-    out.x = ch.nx[b * STRIDE + a]
-    out.y = ch.ny[b * STRIDE + a]
+    const o = (g - j * CHUNK_H) * STRIDE + a
+    out.x = ch.nx[o]
+    out.y = ch.ny[o]
   }
 
   /**
@@ -652,8 +740,8 @@ export class Terrain {
 export class CanyonShape implements Shape {
   mat = 0
   clear = 0
-  lo = Y0
-  hi = Y1
+  lo = 0
+  hi = 0
   private feats = new Map<number, Feature[]>()
   private near: Feature[] = []
   private c = 0
@@ -674,6 +762,17 @@ export class CanyonShape implements Shape {
   /** 峽谷的半高（中線到天花板、地板，還沒加上岩壁的起伏） */
   halfH(x: number): number {
     return 27 + 8 * fbm1(x / 120 + 37.1, 3, this.seed + 13)
+  }
+
+  readonly layered = false
+  laneY = 0
+  laneH = 0
+  lane(x: number, y0: number, y1: number): boolean {
+    const c = this.centerY(x)
+    if (c < y0 || c >= y1) return false
+    this.laneY = c
+    this.laneH = this.halfH(x)
+    return true
   }
 
   /**

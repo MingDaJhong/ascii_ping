@@ -21,44 +21,45 @@
  */
 import { SX, SY } from '../../core/field'
 import { MAT_COUNT } from '../../core/grid'
-import { GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
+import { DOTS0, GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
 import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, LUME_K, lumeK, makeAim, PL_DRIFT, PL_K, viewOf, type View } from '../../core/render'
 import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NCRATE, NFLOE, NLUME, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
+import { type Eyes, NEYE } from '../../core/level/eyes'
+import { EYES_MAX, EYES_TEX, eyesIn, eyesLum, packEyes } from '../../core/level/eyeskin'
 import { puffsFor, SITES } from '../../core/level/rock'
 import { FROST_N, FROST_TILE, ICE_Q } from '../../core/level/ice'
 import { iceTable, SHEET_N, type WallMap } from '../../core/level/icewall'
 import { relief, RELIEF_N } from '../../core/level/relief'
 import { CLUMP_F } from '../../core/level/smoke'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
-import { SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
+import { FISH_MAX, SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
 import { SubSprite, ZAP_HZ } from '../../core/sub'
-import { CHUNK, CHUNK_M, ROWS, STRIDE, TEX, Y0, type Chunk } from '../../core/terrain'
+import { CHUNK, CHUNK_H, CHUNK_HM, CHUNK_M, type Chunk, FLAT, STRIDE, TEX, VSTRIDE, Y0 } from '../../core/terrain'
 import { vnoise2 } from '../../core/noise'
 import type { World } from '../../core/world'
 import { GLOW } from '../screen'
 import { getWebGL, type WebGLScreen } from '../webgl'
 import {
   CELL_FRAG, CODES_FRAG, CODES_VERT, ECHO_FRAG, FIELD_FRAG, FULL_VERT, LIGHT_FRAG, BLUR_FRAG,
-  NP, NSLOT, SPRITE_FRAG, SPRITE_VERT, ZONE_FRAG,
+  NP, NSLOT, NSLOT_J, SPRITE_FRAG, SPRITE_VERT, ZONE_FRAG,
 } from './glsl'
 
-const FISH_MAX = 256
 /** 沒有破洞的裂縫（SubPose.crack 沒寫的時候傳這個） */
 const NO_CRACK = new Float32Array(8)
-/** u_data 一列幾個（魚的回波、魚、氣泡排在一起） */
+/** u_data 一列幾個（魚的回波、魚、氣泡、千眼排在一起） */
 const DATA_W = 1024
-const DATA_N = Blips.MAX + FISH_MAX + Bubbles.MAX
+const DATA_N = Blips.MAX + FISH_MAX + Bubbles.MAX + EYES_MAX * EYES_TEX
 const DATA_H = Math.ceil(DATA_N / DATA_W)
 const AT_BLIP = 0
 const AT_FISH = Blips.MAX
 const AT_BUBBLE = Blips.MAX + FISH_MAX
+const AT_EYES = AT_BUBBLE + Bubbles.MAX
 const MAX_PAL = MAT_COUNT // u_pal 的大小（跟 glsl.ts 一樣照 MAT 的種類數）
 /**
- * 地形塊一次傳給 GPU 幾列（一段；一塊 ROWS = 1280 列，剛好十段）。一整塊是 2.6 MB 的浮點數貼圖，
- * 手機上一次傳完那一格會卡幾十毫秒（船開得快的時候一兩秒就有一塊新的進畫面，一直一頓一頓的）。
- * 改成畫面兩邊的下一塊每一格先傳一段，進畫面的時候已經在 GPU 上了
+ * 地形塊一次傳給 GPU 幾列（一段；一塊 257 列，兩段）。一塊是 0.5 MB 的浮點數貼圖，手機上畫面邊上好幾塊同一格一起傳會卡
+ * （船開得快的時候一兩秒就有新的進畫面，一直一頓一頓的）。改成畫面外面的下一圈每一格先傳一段，進畫面的時候已經在 GPU 上了
  */
-const BAND = 128
+const BAND = 129
 
 /** 一組 shader：uniform 的位置先查好 */
 class Prog {
@@ -176,10 +177,13 @@ export class GpuRenderer {
   /** 每個單元現在是哪一張 */
   private onUnit: WebGLTexture[] = []
   // 地形塊：第幾格放的是哪一塊
-  private slotChunk: (Chunk | null)[] = new Array<Chunk | null>(NSLOT).fill(null)
-  /** 那一格的地形塊已經傳了幾列（ROWS = 傳完了） */
-  private slotRows = new Int32Array(NSLOT)
-  private slotOf = new Int32Array(NSLOT)
+  private slotChunk: (Chunk | null)[] = new Array<Chunk | null>(NSLOT * NSLOT_J).fill(null)
+  /** 那一格的地形塊已經傳了幾列（VSTRIDE = 傳完了） */
+  private slotRows = new Int32Array(NSLOT * NSLOT_J)
+  /** 傳給 shader 的（glsl.ts 的 u_slot） */
+  private slotOf = new Int32Array(NSLOT * NSLOT_J)
+  /** 第 jBase 排（畫面最下面那一排）的地形塊最下面有多高 */
+  private yBase = 0
   /** 一段剛好這麼大：給 WebGL 的陣列比要傳的大的話，有的瀏覽器會整個陣列都送去 GPU 那邊 */
   private terrBuf = new Float32Array(STRIDE * BAND * 4)
   // ping：還在傳的 + 傳完、回波還看得到的（world.pastPings），舊的在前面
@@ -189,8 +193,9 @@ export class GpuRenderer {
   // 探照燈
   private readonly aim = makeAim()
   private beamBuf = new Float32Array(BEAM_RAYS)
-  // 魚的回波、魚、氣泡
+  // 魚的回波、魚、氣泡、千眼
   private dataBuf = new Float32Array(DATA_W * DATA_H * 4)
+  private readonly eyes: Eyes[] = []
   // 潛水艇的表
   private readonly sprite = new SubSprite()
   private tabVer = -1
@@ -378,7 +383,7 @@ export class GpuRenderer {
   private ready2(): void {
     const gl = this.gl
     // 不常變的資料
-    this.makeTex('terr', NSLOT * STRIDE, ROWS, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    this.makeTex('terr', NSLOT * STRIDE, NSLOT_J * VSTRIDE, gl.RGBA32F, gl.RGBA, gl.FLOAT)
     this.makeTex('hits', BINS, NP, gl.R32F, gl.RED, gl.FLOAT)
     this.makeTex('beam', BEAM_RAYS, 1, gl.R32F, gl.RED, gl.FLOAT)
     this.makeTex('data', DATA_W, DATA_H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
@@ -472,29 +477,66 @@ export class GpuRenderer {
   // ── 不常變的資料 ────────────────────────────────────────────────
   /**
    * 畫面附近的地形塊：還沒算的現在算（跟 CPU 版查距離時一樣），還沒傳完的現在傳完。
-   * 畫面左右兩邊的下一塊（已經算好的才傳，不會為了這個當場算地形）每一格先傳一段（BAND 列），潛水艇往哪邊開先傳哪邊
+   * 畫面外面的下一圈（已經算好的才傳，不會為了這個當場算地形）每一格先傳一段（BAND 列），潛水艇往哪邊開先傳哪邊
    */
-  private syncTerrain(w: World, x0: number, x1: number, kBase: number): void {
+  private syncTerrain(w: World, x0: number, x1: number, y0: number, y1: number, kBase: number, jBase: number): void {
     const { terrain } = w
     this.slotOf.fill(-1)
     const k0 = Math.floor((x0 - 2) / CHUNK_M)
     const k1 = Math.floor((x1 + 2) / CHUNK_M)
-    for (let k = k0; k <= k1; k++) {
-      const kr = k - kBase
-      if (kr < 0 || kr >= NSLOT) continue
-      // 背景執行緒還在算這一塊：這一格先當成海水（畫面邊上晚一點出來），不在這裡當場整塊算（手機上一卡就是零點幾秒）
-      if (terrain.farm && !terrain.has(k)) continue
-      const slot = ((k % NSLOT) + NSLOT) % NSLOT
-      this.feed(slot, terrain.chunk(k), ROWS)
-      this.slotOf[kr] = slot
+    const j0 = Math.floor((y0 - 2 - Y0) / CHUNK_HM)
+    const j1 = Math.floor((y1 + 2 - Y0) / CHUNK_HM)
+    for (let j = j0; j <= j1; j++) {
+      const jr = j - jBase
+      if (jr < 0 || jr >= NSLOT_J) continue
+      for (let k = k0; k <= k1; k++) {
+        const kr = k - kBase
+        if (kr < 0 || kr >= NSLOT) continue
+        // 背景執行緒還在算這一塊：這一格先當成海水（畫面邊上晚一點出來），不在這裡當場整塊算（手機上一卡就是零點幾秒）
+        if (terrain.farm && !terrain.has(k, j)) continue
+        const ch = terrain.chunk(k, j)
+        // 整塊都一樣的不用傳：shader 看號碼就知道
+        if (ch.flat !== FLAT.NO) {
+          this.slotOf[jr * NSLOT + kr] = ch.flat === FLAT.ROCK ? -2 : -1
+          continue
+        }
+        const slot = this.slotAt(k, j)
+        this.feed(slot, ch, VSTRIDE)
+        this.slotOf[jr * NSLOT + kr] = slot
+      }
     }
-    // 兩邊各多一塊也要放得下（不會蓋掉畫面上的）才先傳
-    if (k1 - k0 + 3 > NSLOT) return
-    const right = w.sub.vx >= 0
-    for (let s = 0; s < 2; s++) {
-      const k = (s === 0) === right ? k1 + 1 : k0 - 1
-      if (terrain.has(k) && this.feed(((k % NSLOT) + NSLOT) % NSLOT, terrain.chunk(k), BAND) > 0) return
+    // 外面多一圈也要放得下（不會蓋掉畫面上的）才先傳
+    const { vx, vy } = w.sub
+    const dk = vx >= 0 ? 1 : -1
+    const dj = vy >= 0 ? 1 : -1
+    const wide = k1 - k0 + 3 <= NSLOT
+    const tall = j1 - j0 + 3 <= NSLOT_J
+    // 一格最多傳一段：上下、左右哪邊開得快先傳哪邊
+    const upFirst = Math.abs(vy) > Math.abs(vx)
+    for (let s = 0; s < 4; s++) {
+      const across = upFirst ? s % 2 === 1 : s % 2 === 0
+      const fwd = s < 2
+      if (across ? !wide : !tall) continue
+      if (across) {
+        const k = (fwd ? dk : -dk) > 0 ? k1 + 1 : k0 - 1
+        for (let j = j0; j <= j1; j++) if (this.ahead(terrain, k, j)) return
+      } else {
+        const j = (fwd ? dj : -dj) > 0 ? j1 + 1 : j0 - 1
+        for (let k = k0; k <= k1; k++) if (this.ahead(terrain, k, j)) return
+      }
     }
+  }
+
+  /** 第 k 欄第 j 排的塊放在貼圖的第幾格（一格一格輪流用，相鄰的塊一定不同格） */
+  private slotAt(k: number, j: number): number {
+    return (((j % NSLOT_J) + NSLOT_J) % NSLOT_J) * NSLOT + (((k % NSLOT) + NSLOT) % NSLOT)
+  }
+
+  /** 畫面外面的塊：算好了、還沒傳完的話先傳一段。有傳回傳 true（這一格傳夠了） */
+  private ahead(terrain: World['terrain'], k: number, j: number): boolean {
+    if (!terrain.has(k, j)) return false
+    const ch = terrain.chunk(k, j)
+    return ch.flat === FLAT.NO && this.feed(this.slotAt(k, j), ch, BAND) > 0
   }
 
   /** 第 slot 格放地形塊 ch：還沒傳的列最多再傳 max 列（一段一段，從上一次傳到的地方接著傳），回傳這次傳了幾列 */
@@ -506,17 +548,16 @@ export class GpuRenderer {
     const buf = this.terrBuf
     const { sdf, nx, ny, mat } = ch
     let sent = 0
-    while (sent < max && this.slotRows[slot] < ROWS) {
+    while (sent < max && this.slotRows[slot] < VSTRIDE) {
       const r0 = this.slotRows[slot]
-      // ROWS 不是 BAND 的倍數的話（改了地形的高度）最後一段短一點
-      const n = Math.min(BAND, ROWS - r0)
+      const n = Math.min(BAND, VSTRIDE - r0)
       for (let o = r0 * STRIDE, e = (r0 + n) * STRIDE, i = 0; o < e; o++, i += 4) {
         buf[i] = sdf[o]
         buf[i + 1] = nx[o]
         buf[i + 2] = ny[o]
         buf[i + 3] = mat[o] // 岩石的種類（TMAT：冰 = 1、礦石 = 2）
       }
-      this.upload('terr', slot * STRIDE, r0, STRIDE, n, buf)
+      this.upload('terr', (slot % NSLOT) * STRIDE, Math.floor(slot / NSLOT) * VSTRIDE + r0, STRIDE, n, buf)
       this.slotRows[slot] = r0 + n
       sent += n
     }
@@ -648,7 +689,9 @@ export class GpuRenderer {
     // ── 傳資料 ──
     const kBase = Math.floor(x0 / CHUNK_M) - 1
     const xoff = x0 - kBase * CHUNK_M
-    this.syncTerrain(w, x0, x0 + viewW, kBase)
+    const jBase = Math.floor((y0 - viewH - 2 - Y0) / CHUNK_HM)
+    this.yBase = Y0 + jBase * CHUNK_HM
+    this.syncTerrain(w, x0, x0 + viewW, y0 - viewH, y0, kBase, jBase)
     const np = this.syncPings(w)
     this.syncStyle(st)
     this.syncSub()
@@ -682,13 +725,15 @@ export class GpuRenderer {
       d[4 * (AT_BUBBLE + n) + 2] = bu.r[n]
       d[4 * (AT_BUBBLE + n) + 3] = Math.min(1, (bu.life[n] - bu.age[n]) / 0.6)
     }
+    const nEyes = eyesIn(w, x0, x0 + viewW, y0 - viewH, y0, this.eyes)
+    for (let n = 0; n < nEyes; n++) packEyes(this.eyes[n], eyesLum(w, this.eyes[n]), x0, d, AT_EYES + n * EYES_TEX)
     this.upload('data', 0, 0, DATA_W, DATA_H, d)
 
     // ── 輸出的貼圖（大小跟著畫面） ──
     const EW = Math.ceil(viewW / TEX) + 4
-    const EH = Math.min(ROWS, Math.ceil(viewH / TEX) + 4)
+    const EH = Math.ceil(viewH / TEX) + 4
     const e0x = Math.floor(xoff / TEX) - 1
-    const e0y = Math.max(0, Math.floor((y0 - viewH - Y0) / TEX) - 1)
+    const e0y = Math.floor((y0 - viewH - this.yBase) / TEX) - 1
     this.makeTex('echo', EW, EH, gl.RG32F, gl.RG, gl.FLOAT)
     this.makeTex('light', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
     this.makeTex('env', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
@@ -751,7 +796,7 @@ export class GpuRenderer {
     this.bind(pf, 'u_light', 'light')
     this.bind(pf, 'u_echo', 'echo')
     pf.i2('u_e0', e0x, e0y).i2('u_eN', EW, EH)
-    pf.i('u_gBase', kBase * CHUNK)
+    pf.i2('u_gBase', kBase * CHUNK, jBase * CHUNK_H)
     pf.f('u_mps', mps).f('u_y0', y0)
     pf.f2('u_lampP', aim.lx - x0, aim.ly)
     const n11 = x0 * 1.1
@@ -820,6 +865,12 @@ export class GpuRenderer {
     if (bu.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bu.n)
     if (E.frosty) this.frost(ps, E, snowK, x0, y0, viewW, viewH)
     this.snow(ps, w, 2, snowK, x0, y0, viewW, viewH)
+    if (nEyes > 0) {
+      ps.i('u_quads', 1).i('u_kind', 8).i('u_dataAt', AT_EYES)
+      gl.drawArrays(gl.TRIANGLES, 0, 6 * nEyes)
+      ps.i('u_kind', 9)
+      gl.drawArrays(gl.TRIANGLES, 0, 6 * nEyes * NEYE)
+    }
     gl.disable(gl.DEPTH_TEST)
 
     // 5. 指定的字（魚、小氣泡）：每格留下最優先的
@@ -862,6 +913,7 @@ export class GpuRenderer {
     this.bind(pk, 'u_light', 'light')
     this.bind(pk, 'u_relief', 'relief')
     pk.f('u_mps', mps).f('u_y0', y0).f('u_emi', w.emi).f('u_emiT', t).i2('u_emiN', SW, SH).i('u_emiK', Math.floor(t * EMI_HZ))
+    pk.i('u_dots', nEyes > 0 ? DOTS0 : 0)
     this.setEnv(pk)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 
@@ -1051,7 +1103,7 @@ export class GpuRenderer {
   private setTerrain(p: Prog, xoff: number): void {
     this.bind(p, 'u_terr', 'terr')
     p.iv('u_slot', this.slotOf)
-    p.f('u_xoff', xoff)
+    p.f('u_xoff', xoff).f('u_yBase', this.yBase)
   }
 
   private setPings(p: Prog, np: number): void {

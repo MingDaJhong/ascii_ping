@@ -27,7 +27,7 @@ import { MAT } from '../grid'
 import { hash1, hash2, vnoise1, vnoise2 } from '../noise'
 import type { EnvFrame } from './env'
 import { meltDist } from './melt'
-import { type LevelPlan, type Room, STYLE, type Zone } from './plan'
+import { type Box, type LevelPlan, STYLE, type Zone } from './plan'
 
 export const WALL = {
   /** 前層、後層的視差（1 = 跟世界一起動） */
@@ -324,16 +324,9 @@ function stops(plan: LevelPlan): Stop[] {
   return out
 }
 
-/** 超大的冰洞：整個洞窟都蓋冰（一個一個的房間） */
-function caverns(plan: LevelPlan): Room[] {
-  const out: Room[] = []
-  for (const leg of plan.legs) {
-    if (leg.kind !== 'vast' || leg.biome !== 'ice') continue
-    const m = plan.segs[leg.seg0]
-    const r = plan.rooms.find((o) => o.x1 - o.x0 > 200 && m.bx > o.x0 && m.bx < o.x1 && m.by > o.y0 && m.by < o.y1)
-    if (r) out.push(r)
-  }
-  return out
+/** 超大的冰洞：整個洞窟都蓋冰 */
+function caverns(plan: LevelPlan): Box[] {
+  return plan.legs.filter((l) => l.kind === 'vast' && l.biome === 'ice' && l.box).map((l) => l.box!)
 }
 
 function build(plan: LevelPlan): WallMap | null {

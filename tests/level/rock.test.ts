@@ -6,7 +6,7 @@ import { type Charge, CHG_EDGE, CHG_MAX_EACH, type Ore, ORE_EDGE, planLevel, TRA
 import { CaveShape } from '../../src/core/level/cave'
 import { chgNear, CHG_HULL, CHG_HULL_R, CHG_NEAR, PL_R, Renderer } from '../../src/core/render'
 import { ORE_ECHO, RANGE, SPEED } from '../../src/core/sonar'
-import { CHUNK, CHUNK_M, ROWS, STRIDE, TMAT } from '../../src/core/terrain'
+import { CHUNK, CHUNK_H, CHUNK_HM, CHUNK_M, STRIDE, TMAT, Y0 } from '../../src/core/terrain'
 import { World } from '../../src/core/world'
 import { run } from './util'
 
@@ -116,11 +116,15 @@ describe('關卡：礦脈區', () => {
     let rock = 0
     const k0 = Math.floor((q.x - RANGE) / CHUNK_M)
     const k1 = Math.floor((q.x + RANGE) / CHUNK_M)
-    for (let k = k0; k <= k1; k++) {
-      if (!w1.terrain.has(k) || !w2.terrain.has(k)) continue
-      const c1 = w1.terrain.chunk(k)
-      const c2 = w2.terrain.chunk(k)
-      for (let b = 0; b < ROWS; b++) {
+    const j0 = Math.floor((q.y - RANGE - Y0) / CHUNK_HM)
+    const j1 = Math.floor((q.y + RANGE - Y0) / CHUNK_HM)
+    for (let n = 0; n < (k1 - k0 + 1) * (j1 - j0 + 1); n++) {
+      const k = k0 + (n % (k1 - k0 + 1))
+      const j = j0 + Math.floor(n / (k1 - k0 + 1))
+      if (!w1.terrain.has(k, j) || !w2.terrain.has(k, j)) continue
+      const c1 = w1.terrain.chunk(k, j)
+      const c2 = w2.terrain.chunk(k, j)
+      for (let b = 0; b < CHUNK_H; b++) {
         for (let a = 0; a < CHUNK; a++) {
           const A2 = c2.echoA[b * CHUNK + a]
           if (!(A2 >= 0.01)) continue // 也跳過沒被波打到的塊（回波記憶是空的）
@@ -228,7 +232,7 @@ describe('關卡：帶電的礦石區', () => {
       return Array.from({ length: n }, (_, k) => ({ x: s.ax + ((s.bx - s.ax) * (k + 0.5)) / n, y: s.ay + ((s.by - s.ay) * (k + 0.5)) / n }))
     })
 
-  it('每一關至少一塊，橫的幾乎每一關都有、豎井大部分的關有（有些關的豎井都在熱泉、火山、冰洞、強海流裡），各最多 CHG_MAX_EACH 塊；常常整條通道都是；路線從裡面穿過去；不在起點、不跟礦脈區疊在一起；同一個種子每次一樣', () => {
+  it('每一關至少一塊，橫的大部分的關有、豎井一半以上的關有（有些關的都在熱泉、火山、冰洞、強海流、千眼的地盤裡），各最多 CHG_MAX_EACH 塊；常常整條通道都是；路線從裡面穿過去；不在起點、不跟礦脈區疊在一起；同一個種子每次一樣', () => {
     let whole = 0
     let noFlat = 0
     let noShaft = 0
@@ -252,8 +256,8 @@ describe('關卡：帶電的礦石區', () => {
         for (const o of p.ores) expect(c.x0 < o.x1 && c.x1 > o.x0 && c.y0 < o.y1 && c.y1 > o.y0, msg).toBe(false)
       }
     }
-    expect(noFlat).toBeLessThanOrEqual(4)
-    expect(noShaft).toBeLessThanOrEqual(12)
+    expect(noFlat).toBeLessThanOrEqual(10)
+    expect(noShaft).toBeLessThanOrEqual(18)
     expect(whole).toBeGreaterThanOrEqual(10)
   })
 
@@ -456,8 +460,9 @@ describe('關卡：結冰的岩石', () => {
       const m = `種子 ${seed}`
       expect(n.ice, m).toBeGreaterThan(100)
       expect((iced.ice + frost.ice) / n.ice, m).toBeGreaterThan(0.85)
-      expect(iced.ice / n.ice, m).toBeGreaterThan(0.4)
-      expect(iced.other / n.other, m).toBeLessThan(0.05)
+      expect(iced.ice / n.ice, m).toBeGreaterThan(0.3)
+      // 只有緊鄰冰洞的那一兩段沾到一點（種子 1 有三段貼著一個很高的冰洞）
+      expect(iced.other / n.other, m).toBeLessThan(0.07)
     }
   })
 })

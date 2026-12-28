@@ -1,5 +1,5 @@
 /**
- * 說明：一頁看完怎麼開、每一種地形要注意什麼、每一種狀況怎麼修（鍵盤 H、選單的「說明」、網址 ?help）。
+ * 說明：一頁看完怎麼開、每一種地形要注意什麼、怎麼躲海怪、每一種狀況怎麼修（鍵盤 H、選單的「說明」、網址 ?help）。
  *
  * 為什麼做在遊戲裡、不是另外一個網頁：玩到一半最需要查怎麼修，同一個分頁跳走再回來整關的進度就不見了。
  * 打開的時候遊戲暫停，關掉接著玩；要傳給別人看就給 ?help 的網址，一打開就是這一頁。
@@ -99,6 +99,15 @@ const PLACES: readonly Place[] = [
   { name: '帶電的礦石', pic: 'charge', key: '不要碰', note: '碰兩下就斷電。離遠一點，電會慢慢放掉' },
 ]
 
+/** 海怪（core/level/eyes.ts）：醒著的、咬過一口以後剩一隻小眼睛的各一張，要做的事剛好相反（慢慢離開、停下來） */
+const BEASTS: readonly Place[] = [
+  {
+    name: '千眼', pic: [['eyes', '聽到你了'], ['eyes-tail', '咬過以後']],
+    key: ['按〔P〕關掉自動聲納，慢慢開過去', '點〔自動〕關掉自動聲納，慢慢開過去'],
+    note: '聲納會吵醒牠。被咬了就停下來、不要發聲納，小眼睛就會跟丟；咬滿三口船就壞了',
+  },
+]
+
 const TROUBLES: readonly Trouble[] = [
   { name: '冰封', clip: 'freeze', fix: [['◆ 到亮的那段，按〔空白鍵〕', '一直點船，一秒 4 下以上']], why: '在冰層待太久' },
   { name: '舵卡死', clip: 'jam', fix: [['照順序按方向鍵', '照箭頭一個一個滑']], why: '火山的衝擊、全速頂著強流。弄錯重來' },
@@ -112,7 +121,7 @@ const TROUBLES: readonly Trouble[] = [
       ['兩條裂縫：一樣的按法', '兩條裂縫：左右來回滑'],
       ['斷電了：照順序按方向鍵，再按住〔空白鍵〕到亮的那段放開', '斷電了：照圖一筆畫完，再按住船、變綠色放開'],
     ],
-    why: '撞太多次、被火山打到，船殼 ▤ 扣光了；或被超級火山正面噴到',
+    why: '撞太多次、被火山打到，船殼 ▤ 扣光了；被超級火山正面噴到；被千眼咬滿三口（要補兩輪）',
   },
 ]
 
@@ -124,7 +133,7 @@ const OTHERS: readonly Tip[] = [
 ]
 
 /**
- * 船旁邊的圖標（ui/heat-mark.ts、volt-mark.ts、hull-mark.ts、marks.ts、flow-mark.ts、sink-mark.ts）：上面一排是量表、下面一排是提醒。
+ * 船旁邊的圖標（ui/heat-mark.ts、volt-mark.ts、hull-mark.ts、ear-mark.ts、marks.ts、flow-mark.ts、sink-mark.ts）：上面一排是量表、下面一排是提醒。
  * 小心方向：船溫、電壓、進水是「滿了出事」，船殼是「還剩多少」（像血條），扣光了出事
  */
 const ICONS: readonly Icon[] = [
@@ -137,6 +146,12 @@ const ICONS: readonly Icon[] = [
   { sign: ['▼▼'], tone: 'flow', name: '往下掉', key: ['按住〔↑〕撐住', '搖桿往上推住'], note: '水變輕了，不是船壞了' },
   { sign: ['●'], tone: 'loot', name: '打撈箱', key: '地圖上的黃點', note: '停在上面 2 秒就撿到' },
 ]
+
+/** 千眼的圖標放在牠的旁邊，不跟上面的排在一起：先知道牠是什麼，才看得懂量的是什麼 */
+const EAR: Icon = {
+  sign: ['◎', '━━━', '┃────'], tone: 'eyes', name: '船旁邊的眼睛', key: '不要超過 ┃，牠會聽到',
+  note: '━ 是你現在多吵。眼睛綠的在睡，黃的在找，紅的來了',
+}
 
 const SCORE: readonly Icon[] = [
   { sign: ['★'], tone: 'loot', name: '準時', key: '在時間內抵達', note: '時間照這一關有多長算' },
@@ -270,6 +285,7 @@ export class Manual {
       keys('mn-main only-kb', MAIN_KB), keys('mn-more only-kb', MORE_KB),
       keys('mn-main only-touch', MAIN_TOUCH), keys('mn-more only-touch', MORE_TOUCH))
     sec('地形', h('div', { class: 'mn-grid' }, ...PLACES.map(place)))
+    sec('海怪', h('div', { class: 'mn-grid' }, ...BEASTS.map(place), tile(EAR, EAR)))
     sec('修船',
       h('div', { class: 'mn-grid mn-fixes' }, ...TROUBLES.map(trouble)),
       h('div', { class: 'mn-tiles mn-three' }, ...OTHERS.map((t) => tile(t))))

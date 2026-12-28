@@ -24,7 +24,7 @@
  * 這是疊在畫面上的 DOM（跟儀表一樣），不是畫進 Field 的東西：它是操作提示，不屬於世界，畫質、密度不用影響它。
  * 每一格都會呼叫 update()：元素、字串先建好重複用（鍵帽的字照框線、鍵先排好），只在值變了的時候才碰 DOM
  */
-import { BOOT_N, BOOT_ROUNDS, FAULT, type Faults, HOLE_PASS, KEY_ORDER, MAX_ACTIVE, SEQ_KEYS, SPOTS } from '../core/fault'
+import { BOOT_N, BOOT_ROUNDS, FAULT, type Faults, HOLE_PASS, KEY_ORDER, MAUL_ROUNDS, MAX_ACTIVE, SEQ_KEYS, SPOTS } from '../core/fault'
 import { BODY_MID } from '../core/level/plan'
 import { BU0, BU1, BV1, toWorld } from '../core/sub'
 import type { World } from '../core/world'
@@ -107,28 +107,41 @@ export const HOW_KEYS: Record<number, string> = {
   [FAULT.TANGLE]: '纏住：↑ ↓ 交替連按，甩掉纏住的東西',
   [FAULT.JAM]: '舵卡死：照順序按方向鍵（按錯從頭來）',
 }
-/** 破洞的說明：補第幾處（洞要焊好幾道：寫第幾道；裂縫一道）、斷電了才補好的話最後點火 */
-const SPOT_HOW: string[] = []
-for (let i = 0; i < SPOTS; i++) {
-  SPOT_HOW.push(`裂縫 ${i + 1}／${SPOTS}：游標經過焊點 ▒ 時按空白鍵，全部焊上就補好這一處；按在別的地方會燒穿進水`)
-}
-/** 洞的說明：[要焊幾道][焊到第幾道] */
+/**
+ * 破洞的說明：補第幾處（洞要焊好幾道：寫第幾道；裂縫一道）、斷電了才補好的話最後點火。
+ * 被千眼咬壞的補完一輪又裂開（Faults.rounds）：處數接著算到 6，一開始就看得出來要修比較久
+ */
 const HOLE_N = HOLE_PASS[HOLE_PASS.length - 1]
-const HOLE_HOW: string[][] = []
-for (let n = 0; n <= HOLE_N; n++) {
-  const a: string[] = []
-  for (let k = 0; k < Math.max(1, n); k++) {
-    a.push(`破洞 1／${SPOTS}・第 ${k + 1}／${n} 道：游標經過焊點 ▒ 時按空白鍵，全部焊上算一道；按在別的地方會燒穿進水`)
+/** 裂縫：[總共幾輪 - 1][全部的第幾處] */
+const SPOT_HOW: string[][] = []
+/** 洞：[總共幾輪 - 1][全部的第幾處][要焊幾道][焊到第幾道] */
+const HOLE_HOW: string[][][][] = []
+for (let r = 1; r <= MAUL_ROUNDS; r++) {
+  const all = r * SPOTS
+  const cracks: string[] = []
+  const holes: string[][][] = []
+  for (let i = 0; i < all; i++) {
+    cracks.push(`裂縫 ${i + 1}／${all}：游標經過焊點 ▒ 時按空白鍵，全部焊上就補好這一處；按在別的地方會燒穿進水`)
+    const byN: string[][] = []
+    for (let n = 0; n <= HOLE_N; n++) {
+      const a: string[] = []
+      for (let k = 0; k < Math.max(1, n); k++) {
+        a.push(`破洞 ${i + 1}／${all}・第 ${k + 1}／${n} 道：游標經過焊點 ▒ 時按空白鍵，全部焊上算一道；按在別的地方會燒穿進水`)
+      }
+      byN.push(a)
+    }
+    holes.push(byN)
   }
-  HOLE_HOW.push(a)
+  SPOT_HOW.push(cracks)
+  HOLE_HOW.push(holes)
 }
 function ignHow(F: Faults, r: number): string {
   const z = F.sev[FAULT.SHOCK] > 0
   return F.ignBoot ? (z ? IGN_BOOT_HOW_Z : IGN_BOOT_HOW)[r] : z ? IGNITE_HOW_Z : IGNITE_HOW
 }
 function spotHow(F: Faults): string {
-  if (F.spotK > 0) return SPOT_HOW[Math.min(SPOTS - 1, F.spotK)]
-  const a = HOLE_HOW[Math.min(HOLE_N, F.passN)]
+  if (F.spotK > 0) return SPOT_HOW[F.rounds - 1][F.spotNo]
+  const a = HOLE_HOW[F.rounds - 1][F.spotNo][Math.min(HOLE_N, F.passN)]
   return a[Math.min(a.length - 1, F.passK)]
 }
 /** 點火：先兩組點火碼（跟開機碼一樣照順序按方向鍵），最後按住發動 */

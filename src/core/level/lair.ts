@@ -1,0 +1,494 @@
+/**
+ * 千眼（level/eyes.ts）的窩、地盤：藍圖整張排好以後最後才挑。只用雜湊、不用亂數，地形和別的危險都不會因為多了牠而改變。
+ *
+ * 放在哪裡（兩種）：
+ *   大廳  超大洞窟裡，路線的旁邊。牆在聲納範圍外面，找出口一定要發聲納，發了牠就聽到：「聲納是你的眼睛，也是牠的耳朵」最明顯的地方，
+ *         四周很空，躲得開（井不放：那裡留給更大的東西）
+ *   通道  死路、假路的洞口往裡面一點。經過岔路口的時候看得到洞裡塞著一團東西；吵到牠，牠就擠出來追。盡頭的打撈箱也變成牠看著的
+ * 兩種都盡量挑從路線上看得到的（玩的人看得到牠才有戲）：安靜、慢慢地從一大團睡著的眼睛旁邊開過去是最緊張的一段。
+ * 死路會轉彎的話偶爾看不到（大約十隻裡一隻），那就要靠聲納。身體不能擋在路線上，回家以後躺下來也不能（nook）
+ * 不放的地方：冰洞（前景的冰牆已經擋掉大半的視線）、火山旁邊、開頭那一段、終點前面。新手關沒有
+ *
+ * 一關通常一隻，有時候兩隻、很少三隻（TWO_P）：各有各的地盤，中間隔得開，不會一次吵醒兩隻。進關卡的時候會先講（ui/coach-text.ts 的 packLine）
+ *
+ * 地盤裡只有牠（lairAlone，使用者要求的）：不能發聲納已經很難了，再疊上濁水、熱泉、帶電的礦石……就太過分。窩挑好以後才清，
+ * 岩石的形狀不變。只管地盤裡面：被牠一路追到別的地方，遇到什麼就是什麼
+ *
+ * 水路：牠不會穿牆。把路線、支線連成一張點跟線的圖（點在通道的正中間），牠照圖走；中間直直過得去的話（大廳裡）就直接游過去。
+ * 圖比地盤長得多（CHASE_OUT）：咬過一口以後留下來的小眼睛會一直跟著船，窄的通道也一樣追得到（使用者決定的）；
+ * 追到冰洞、火山、另一隻的地盤前面就停
+ */
+import { hash1 } from '../noise'
+import { CaveShape } from './cave'
+import { BODY_MID, type Box, boxOf, CHG_MIN, FLOE_PAR, isMurk, leave, type LevelPlan, ORE_GAP, type Seg, type Spur, STYLE } from './plan'
+
+export interface Lair {
+  /** 窩（身體的中間） */
+  x: number
+  y: number
+  /** 地盤：路線上從幾公尺到幾公尺（在這裡吵到牠；追出去可以更遠） */
+  s0: number
+  s1: number
+  /** 地盤佔的範圍（路線 s0～s1、從那裡岔出去的支線、整個大廳）：裡面沒有別的特殊地形（lairAlone） */
+  turf: Box[]
+  /** 大廳的範圍（通道的窩是 null） */
+  hall: Box | null
+  seed: number
+  /** 水路（地盤加上追得到的地方）：每個點在哪裡、接到哪些點；home：窩是第幾個點 */
+  nodes: { x: number; y: number }[]
+  links: number[][]
+  home: number
+  /** 回家的時候頭游到哪裡：窩的裡面 MID 公尺（身體跟在頭後面，這樣才會剛好躺在窩裡，不會拖到路線上） */
+  nook: { x: number; y: number }
+}
+
+/** 身體的中間在頭後面幾公尺 */
+export const MID = 15
+
+/** 開頭幾公尺、終點前面幾公尺不放 */
+const CALM_S = 350
+const END_S = 120
+/** 地盤：大廳往外多幾公尺的通道、死路的岔路口前後各幾公尺（寬的會讓這一關少一樣東西的話用窄的，見 loss） */
+const HALL_OUT = 90
+const FORK_OUT = [140, 90]
+/** 通道的地盤至少多長（岔路口有一邊是冰洞、火山的話只剩一邊）；岔路口前後都有 FORK_SIDE 公尺才算好的窩 */
+const FORK_MIN = 80
+const FORK_SIDE = 50
+/** 路線離火山噴得到的地方至少幾公尺（通道的一半寬再多一點） */
+const WALL_R = 15
+/** 兩個地盤中間至少隔幾公尺（路線上）：躲過一隻以後要能喘口氣。隔 CHASE_OUT 以上的先挑，才不會一隻還在追、另一隻也醒了 */
+const APART = 250
+/** 追出地盤最遠幾公尺（路線上）；離另一隻的地盤這麼近就不過去 */
+const CHASE_OUT = 600
+const CHASE_GAP = 60
+/** 井（超大洞窟裡特別高的）不放 */
+const WELL_H = 600
+/** 死路在窩的後面至少還有幾公尺：太短的話放不下後半身 */
+const SPUR_IN = 10
+/**
+ * 一關幾隻（使用者決定的：通常一隻，有機會兩、三隻；放不下不勉強，也不用擠在同一區）。放得下兩隻的關卡三成多，真的放兩隻的機會；
+ * 放得下三隻的三十關才一關，就放滿。實際大約：一隻的八成、兩隻的兩成、三隻的百分之三
+ */
+const TWO_P = 0.6
+/** 窩的正中間離岩壁至少幾公尺（大廳） */
+const ROOMY = 11
+/**
+ * 船照路線開過去的時候，船身離牠的身體最好幾公尺、至少幾公尺。太近的話慢慢開也會吵到牠；太遠的話整隻都在畫面外面。
+ * 照船身的形狀算（中心往左右、上下各幾公尺）：船很長，轉彎的地方船頭會先伸過去，只看船的中心的話會以為還很遠
+ */
+const PASS = 13
+const PASS_MIN = 9
+const SHIP_X = 17
+const SHIP_Y = 5
+/** 身體的前面離窩的正中間幾公尺（頭在 MID 公尺，再加一顆泡泡） */
+const FRONT = MID + 6
+/** 頭在畫面裡（離船左右、上下各幾公尺以內）；路線上至少幾公尺看得到牠 */
+const VIEW_X = 48
+const VIEW_Y = 28
+const SEEN_MIN = 24
+/** 通道的窩：從岔路口往裡面幾公尺（FRONT + PASS + 船身）。直的井近很多：船身很扁，而且畫面上下看得比左右少 */
+const DEN_X = 49
+const DEN_Y = 37
+/** 牠的正中間游得過去：離岩壁至少幾公尺 */
+const SLIM = 4
+/** 清完地盤，熱泉至少還要剩幾成（不然地熱的路段都不熱了）；幾個連在一起才算一串（一個接一個噴） */
+const VENTS_LEFT = 0.6
+const CHAIN = 4
+
+interface Pt {
+  x: number
+  y: number
+}
+
+/** 大廳的窩：在哪裡、從路線上幾公尺的地方接過去 */
+interface Spot {
+  c: Pt
+  join: number
+}
+
+/** 清地盤的時候：熱泉左右幾公尺以內碰得到地盤就拿掉（更遠的推不動船）；水域退到外面以後至少要剩多寬、多高 */
+const VENT_NEAR = 12
+const ZONE_W = 40
+const ZONE_H = 25
+
+type Extras = Pick<LevelPlan, 'zones' | 'vents' | 'ores' | 'charges' | 'cliffs' | 'veils' | 'floes'>
+
+/**
+ * 把 turf 裡的特殊地形清掉以後剩下什麼（不改 plan）：伸進來的退到外面，退不了的拿掉。
+ * 岩壁的樣子留著（Zone.style），所以岩石的形狀不變：石筍、大石頭還是接在岩壁上（settle.ts 已經接好了）
+ */
+function without(plan: LevelPlan, turf: Box[]): Extras {
+  const touch = (b: Box, gx = 0, gy = 0): boolean => turf.some((c) => b.x0 < c.x1 + gx && b.x1 > c.x0 - gx && b.y0 < c.y1 + gy && b.y1 > c.y0 - gy)
+  const zones: LevelPlan['zones'] = []
+  for (const z of plan.zones) {
+    const harsh = z.smoke > 0 || z.fog > 0.1 || z.surge > 0 || Math.hypot(z.fx, z.fy) > 1
+    // 水域的邊上左右 15、上下 10 公尺慢慢變。隔壁冰洞的水不動（冰的形狀照它）
+    if (!harsh || z.ice > 0 || z.cold > 0 || !touch(z, 15, 10)) {
+      zones.push(z)
+      continue
+    }
+    if (z.style) zones.push({ ...z, fog: 0, smoke: 0, fx: 0, fy: 0, gust: 0, surge: 0 })
+    const o = { ...z, style: STYLE.NONE }
+    if (leave(o, turf, 15, 10, ZONE_W, ZONE_H)) zones.push(o)
+  }
+  // 礦石區只沿著通道縮（橫的縮左右、豎井縮上下），不然會剩洞頂上薄薄的一條
+  const ore = <T extends Box & { kind: 'h' | 'v' | 'vast' }>(a: T[]): T[] => a.map((c) => ({ ...c })).filter((c) => !touch(c) ||
+    leave(c, turf, ORE_GAP, ORE_GAP, c.kind === 'v' ? c.x1 - c.x0 : CHG_MIN, c.kind === 'h' ? c.y1 - c.y0 : CHG_MIN))
+  return {
+    zones,
+    vents: plan.vents.filter((v) => v.dir < 0 || !touch({ x0: v.x - v.w, x1: v.x + v.w, y0: v.floor, y1: v.y + v.h }, VENT_NEAR)),
+    ores: ore(plan.ores),
+    charges: ore(plan.charges),
+    cliffs: plan.cliffs.filter((c) => !touch({ x0: c.x0, x1: c.x1, y0: c.yb, y1: c.yt }, 8, 4)),
+    veils: plan.veils.filter((v) => !touch({ x0: v.x - v.rx, x1: v.x + v.rx, y0: v.y - v.ry, y1: v.y + v.ry })),
+    // 漂在前面的泥沙：座標是視差層的（floe()），換回世界的範圍再看
+    floes: plan.floes.map((f) => ({ ...f })).filter((f) => {
+      const m = f.hx + 30
+      const y = f.y / FLOE_PAR
+      const o = { x0: (f.x0 + m) / FLOE_PAR, x1: (f.x0 + f.span - m) / FLOE_PAR, y0: y - 14, y1: y + 14 }
+      if (!touch(o)) return true
+      if (!leave(o, turf, 0, 0, ZONE_W, 28)) return false
+      f.x0 = o.x0 * FLOE_PAR - m
+      f.span = (o.x1 - o.x0) * FLOE_PAR + 2 * m
+      return true
+    }),
+  }
+}
+
+/** 地盤裡只有千眼：把每一隻的地盤清乾淨（最後才做，不用亂數） */
+export function lairAlone(plan: LevelPlan): void {
+  Object.assign(plan, without(plan, plan.lairs.flatMap((l) => l.turf)))
+}
+
+export function placeLairs(plan: LevelPlan): Lair[] {
+  const R = plan.route
+  /** 每個路線點以前走了多遠 */
+  const cum = [0]
+  for (let k = 1; k < R.length; k++) cum.push(cum[k - 1] + Math.hypot(R[k].x - R[k - 1].x, R[k].y - R[k - 1].y))
+  const total = cum[cum.length - 1]
+  const cave = new CaveShape(plan)
+  /** 離岩壁大約幾公尺（岩石裡是負的） */
+  const gap = (x: number, y: number): number => (cave.column(x) ? -1 : -cave.density(x, y))
+  /** 直直游過去會不會碰到岩壁 */
+  const open = (a: Pt, b: Pt): boolean => {
+    const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 3))
+    for (let k = 0; k <= n; k++) if (gap(a.x + ((b.x - a.x) * k) / n, a.y + ((b.y - a.y) * k) / n) < SLIM) return false
+    return true
+  }
+  const boxes = plan.legs.map((l) => l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1)))
+  /** 火山噴得到、熱得到的地方 */
+  const hot = plan.volcanoes.map((v) => {
+    const r = 14 + 34 * v.s ** 0.6
+    return { x0: v.x - r, x1: v.x + r, y0: v.floor - 6, y1: v.top + 6 }
+  })
+  /** 牠去得了的路段：不是冰洞、不是火山的路段、整格都不在火山旁邊（大廳要整個都能放） */
+  const wild = plan.legs.map((l, i) => l.biome !== 'ice' && l.biome !== 'volcano' &&
+    !hot.some((h) => h.x0 < boxes[i].x1 && h.x1 > boxes[i].x0 && h.y0 < boxes[i].y1 && h.y1 > boxes[i].y0))
+  const ok = plan.legs.map((l, i) => wild[i] && cum[l.seg0] >= CALM_S && cum[l.seg1] <= total - END_S)
+  const at = (s: number): Pt => {
+    let k = 1
+    while (k < R.length - 1 && cum[k] < s) k++
+    const t = cum[k] > cum[k - 1] ? Math.max(0, Math.min(1, (s - cum[k - 1]) / (cum[k] - cum[k - 1]))) : 0
+    return { x: R[k - 1].x + (R[k].x - R[k - 1].x) * t, y: R[k - 1].y + (R[k].y - R[k - 1].y) * t }
+  }
+  /**
+   * 沿著路線從 s 往 dir 那邊一段一段走，最多 far 公尺，碰到冰洞、火山噴得到的地方就停（halls：大廳也停）。
+   * 一段一段量，不是整格路段一起算：一格一、兩百公尺，只有一角靠近火山的話別的地方還是可以放
+   */
+  const walk = (s: number, dir: number, far: number, halls: boolean): number => {
+    const STEP = 5
+    for (let d = STEP; ; d += STEP) {
+      const q = s + dir * (d - STEP / 2)
+      const p = at(q)
+      const l = plan.legs.find((g) => q < cum[g.seg1]) ?? plan.legs[plan.legs.length - 1]
+      if (d - STEP >= far || q < 0 || q > total || l.biome === 'ice' || l.biome === 'volcano' || (halls && l.kind === 'vast') ||
+        hot.some((h) => p.x > h.x0 - WALL_R && p.x < h.x1 + WALL_R && p.y > h.y0 - WALL_R && p.y < h.y1 + WALL_R)) return s + dir * Math.min(d - STEP, far)
+    }
+  }
+  /** 地盤從路線的 s 往 dir 那邊最多鋪到哪裡（最多 far 公尺；開頭、終點前面留著） */
+  const reach = (s: number, dir: number, far: number): number =>
+    Math.max(CALM_S, Math.min(total - END_S, walk(s, dir, far, true)))
+
+  const out: Lair[] = []
+  /** 每一隻的窩從哪裡接到路線上（net 的 join、den）：全部挑好以後把水路接長 */
+  const roots: { join: number; den: Spur | null }[] = []
+
+  /** 地盤佔的範圍：路線 s0～s1 的每一截、從那裡岔出去的支線、整個大廳 */
+  const turfOf = (s0: number, s1: number, hall: Box | null): Box[] => {
+    const a: Box[] = hall ? [{ ...hall }] : []
+    plan.segs.forEach((g, k) => {
+      const len = cum[k + 1] - cum[k]
+      const u = Math.max(0, (s0 - cum[k]) / len)
+      const v = Math.min(1, (s1 - cum[k]) / len)
+      if (!(u < v)) return
+      const dx = g.bx - g.ax
+      const dy = g.by - g.ay
+      a.push(boxOf([{ ...g, ax: g.ax + dx * u, ay: g.ay + dy * u, bx: g.ax + dx * v, by: g.ay + dy * v }]))
+    })
+    const on = (x: number, y: number): boolean => R.some((p, k) => cum[k] > s0 - 1 && cum[k] < s1 + 1 && Math.hypot(p.x - x, p.y - y) < 1.5)
+    for (const { kind, segs } of plan.spurs) {
+      const g: Seg | undefined = segs[0]
+      const e = segs[segs.length - 1]
+      if (g && (on(g.ax, g.ay) || (kind === 'loop' && on(e.bx, e.by)))) for (const s of segs) a.push(boxOf([s]))
+    }
+    return a
+  }
+  /**
+   * 除了已經挑好的地盤，再清 turf 這些地方的話，這一關會少多少東西（0 = 每一種地形別的地方都還遇得到）：
+   * 每一關一定要有的礦脈、帶電的礦石、濁水整關都沒了最糟，再來是熱泉剩不到 VENTS_LEFT，一整串的熱泉、斷崖、泥沙團比較不要緊
+   */
+  const loss = (turf: Box[]): number => {
+    const used = out.flatMap((l) => l.turf)
+    const was = without(plan, used)
+    const r = without(plan, used.concat(turf))
+    const hot = (a: Extras): number => a.vents.filter((v) => v.dir > 0).length
+    const has: [number, (a: Extras) => boolean][] = [
+      [4, (a) => a.ores.length > 0],
+      [4, (a) => a.charges.length > 0],
+      [4, (a) => a.zones.some(isMurk)],
+      [3, (a) => hot(a) >= VENTS_LEFT * hot(plan)],
+      [1, (a) => a.vents.some((v) => v.ev !== undefined && a.vents.filter((q) => q.ev === v.ev).length >= CHAIN)],
+      [1, (a) => a.cliffs.length > 0],
+      [1, (a) => a.veils.length > 0],
+    ]
+    return has.reduce((n, [k, f]) => n + (f(was) && !f(r) ? k : 0), 0)
+  }
+
+  /** 沿著支線從岔路口往裡面 d 公尺的地方（比支線長的話就是盡頭） */
+  const along = (sp: Spur, d: number): Pt => {
+    for (const g of sp.segs) {
+      const len = Math.hypot(g.bx - g.ax, g.by - g.ay)
+      if (d <= len) return { x: g.ax + ((g.bx - g.ax) * d) / len, y: g.ay + ((g.by - g.ay) * d) / len + BODY_MID }
+      d -= len
+    }
+    return { x: sp.end.x, y: sp.end.y + BODY_MID }
+  }
+
+  const denIn = (sp: Spur): number => {
+    const g = sp.segs[0]
+    return Math.abs(g.by - g.ay) > Math.abs(g.bx - g.ax) ? DEN_Y : DEN_X
+  }
+
+  /** 地盤裡的水路：路線 s0～s1，加上岔出去的支線。窩：從路線的 join 接出來（大廳），或在支線 den 裡面（通道，join 是 NaN） */
+  const net = (s0: number, s1: number, nest: Pt, join: number, den: Spur | null): Pick<Lair, 'nodes' | 'links' | 'home'> => {
+    const nodes: Pt[] = []
+    const links: number[][] = []
+    const add = (x: number, y: number): number => {
+      nodes.push({ x, y: y + BODY_MID })
+      links.push([])
+      return nodes.length - 1
+    }
+    const tie = (a: number, b: number): void => {
+      links[a].push(b)
+      links[b].push(a)
+    }
+    const stops = [s0, ...cum.filter((c) => c > s0 + 1 && c < s1 - 1), s1]
+    if (!Number.isNaN(join)) stops.push(join)
+    stops.sort((a, b) => a - b)
+    let last = -1
+    let home = -1
+    for (const s of stops) {
+      const p = at(s)
+      const k = add(p.x, p.y)
+      if (last >= 0) tie(last, k)
+      last = k
+      if (s === join) {
+        home = add(nest.x, nest.y - BODY_MID)
+        tie(k, home)
+      }
+    }
+    const main = nodes.length
+    const nodeAt = (x: number, y: number): number => {
+      for (let k = 0; k < main; k++) if (Math.hypot(nodes[k].x - x, nodes[k].y - y - BODY_MID) < 1.5) return k
+      return -1
+    }
+    for (const sp of plan.spurs) {
+      const g = sp.segs[0]
+      let k = g ? nodeAt(g.ax, g.ay) : -1
+      if (k < 0) continue
+      let run = 0
+      for (const s of sp.segs) {
+        const len = Math.hypot(s.bx - s.ax, s.by - s.ay)
+        if (sp === den && home < 0 && run + len > denIn(sp)) {
+          home = add(nest.x, nest.y - BODY_MID)
+          tie(k, home)
+          k = home
+        }
+        run += len
+        const q = sp.kind === 'loop' && s === sp.segs[sp.segs.length - 1] ? nodeAt(s.bx, s.by) : -1
+        const n = q >= 0 ? q : add(s.bx, s.by)
+        tie(k, n)
+        k = n
+      }
+    }
+    return { nodes, links, home }
+  }
+
+  /** 從地盤的邊上（路線的 s）往 dir 那邊追出去，最遠到路線的哪裡 */
+  const chase = (s: number, dir: number, me: Lair): number => {
+    let end = Math.max(CALM_S, Math.min(total - END_S, walk(s, dir, CHASE_OUT, false)))
+    for (const o of out) {
+      if (o === me) continue
+      if (dir > 0 && o.s0 > s) end = Math.min(end, o.s0 - CHASE_GAP)
+      if (dir < 0 && o.s1 < s) end = Math.max(end, o.s1 + CHASE_GAP)
+    }
+    return dir > 0 ? Math.max(s, end) : Math.min(s, end)
+  }
+
+  const rnd = (n: number): number => hash1(n, plan.seed + 7013)
+  const free = (s0: number, s1: number): boolean => out.every((l) => s0 > l.s1 + APART || s1 < l.s0 - APART)
+
+  // ── 通道：死路、假路的洞口 ──
+  const forks: { sp: Spur; nest: Pt; s0: number; s1: number; water: ReturnType<typeof net>; turf: Box[]; q: number; good: boolean }[] = []
+  plan.spurs.forEach((sp, n) => {
+    if (sp.kind !== 'dead' && sp.kind !== 'decoy') return
+    const g = sp.segs[0]
+    if (!g) return
+    let len = 0
+    for (const s of sp.segs) len += Math.hypot(s.bx - s.ax, s.by - s.ay)
+    if (len < denIn(sp) + SPUR_IN) return
+    // 從路線的哪一個點岔出去（大廳的出入口不算）
+    const k = R.findIndex((p) => Math.hypot(p.x - g.ax, p.y - g.ay) < 0.5)
+    const i = plan.legs.findIndex((l) => l.seg0 === k)
+    if (k < 0 || i < 1 || cum[k] < CALM_S || cum[k] > total - END_S || plan.legs[i].kind === 'vast' || plan.legs[i - 1].kind === 'vast') return
+    const nest = along(sp, denIn(sp))
+    FORK_OUT.forEach((far, m) => {
+      const s0 = reach(cum[k], -1, far)
+      const s1 = reach(cum[k], 1, far)
+      if (s1 - s0 < FORK_MIN) return
+      const water = net(s0, s1, nest, NaN, sp)
+      const good = Math.min(cum[k] - s0, s1 - cum[k]) >= FORK_SIDE
+      if (water.home >= 0) forks.push({ sp, nest, s0, s1, water, turf: turfOf(s0, s1, null), q: m + rnd(n + 400), good })
+    })
+  })
+
+  // ── 大廳 ──
+  const halls = plan.legs.map((_, i) => i).filter((i) => ok[i] && plan.legs[i].kind === 'vast' && boxes[i].y1 - boxes[i].y0 < WELL_H).map((i) => {
+    const s0 = reach(cum[plan.legs[i].seg0], -1, HALL_OUT * 0.5)
+    const s1 = reach(cum[plan.legs[i].seg1], 1, HALL_OUT)
+    const turf = turfOf(s0, s1, boxes[i])
+    return { i, s0, s1, turf, loss: loss(turf), q: rnd(i + 200) }
+  }).sort((a, b) => a.loss - b.loss || a.q - b.q)
+  /** 在大廳裡挑一個地方放窩；沒有夠空、又接得到路線的地方回傳 false */
+  const inHall = ({ i, s0, s1, turf }: (typeof halls)[number]): boolean => {
+    const lg = plan.legs[i]
+    const b = boxes[i]
+    const A = { x: lg.ax, y: lg.ay + BODY_MID }
+    const B = { x: lg.bx, y: lg.by + BODY_MID }
+    /** 這一段路線每 STEP 公尺一個點 */
+    const STEP = 6
+    const way: Pt[] = []
+    for (let s = cum[lg.seg0]; s <= cum[lg.seg1]; s += STEP) {
+      const p = at(s)
+      way.push({ x: p.x, y: p.y + BODY_MID })
+    }
+    /** 船在 w 的時候，船身離 c 多遠 */
+    const clearOf = (w: Pt, c: Pt): number => Math.hypot(Math.max(0, Math.abs(w.x - c.x) - SHIP_X), Math.max(0, Math.abs(w.y - c.y) - SHIP_Y))
+    /** 窩在 c、頭朝著 w 睡的時候，頭在哪裡 */
+    const headOf = (c: Pt, w: Pt): Pt => {
+      const d = Math.hypot(w.x - c.x, w.y - c.y) || 1
+      return { x: c.x + ((w.x - c.x) * MID) / d, y: c.y + ((w.y - c.y) * MID) / d }
+    }
+    const inView = (w: Pt, h: Pt): boolean => Math.abs(w.x - h.x) < VIEW_X && Math.abs(w.y - h.y) < VIEW_Y
+    // 在路線旁邊、開過去的時候畫面上看得到最久的地方；離入口遠一點（進來不會馬上撞到）
+    const cand: { x: number; y: number; q: number }[] = []
+    for (let x = b.x0 + 16; x <= b.x1 - 16; x += 12) {
+      if (cave.column(x)) continue
+      for (let y = b.y0 + 14; y <= b.y1 - 14; y += 12) {
+        const dA = Math.hypot(x - A.x, y - A.y)
+        const dB = Math.hypot(x - B.x, y - B.y)
+        if (dA < 100 || dB < 70 || -cave.density(x, y) < ROOMY) continue
+        const c = { x, y }
+        let near = way[0]
+        let d = Infinity
+        let gapTo = Infinity
+        for (const w of way) {
+          gapTo = Math.min(gapTo, clearOf(w, c) - FRONT)
+          const e = Math.hypot(w.x - x, w.y - y)
+          if (e < d) {
+            d = e
+            near = w
+          }
+        }
+        if (gapTo < PASS_MIN) continue
+        const h = headOf(c, near)
+        let seen = 0
+        for (const w of way) if (inView(w, h)) seen += STEP
+        cand.push({ x, y, q: 0.9 * Math.min(seen, 70) - 1.2 * Math.max(0, gapTo - PASS) + 0.06 * Math.min(dA, 220) + 12 * rnd(cand.length + 100) })
+      }
+    }
+    cand.sort((p, q) => q.q - p.q)
+    // 要有一條直直的水路接到路線上（從路線上最近的、看得到窩的地方接出去）；中間有岩石擋著、經過的時候看不到的放到最後才用
+    let spare: Spot | null = null
+    let pick: Spot | null = null
+    for (const c of cand.slice(0, 40)) {
+      let best = Infinity
+      let join = NaN
+      let near = way[0]
+      way.forEach((w, k) => {
+        const d = Math.hypot(w.x - c.x, w.y - c.y)
+        if (d >= best || !open(w, c)) return
+        best = d
+        join = cum[lg.seg0] + k * STEP
+        near = w
+      })
+      if (Number.isNaN(join)) continue
+      spare ??= { c, join }
+      const h = headOf(c, near)
+      let seen = 0
+      for (const w of way) if (inView(w, h) && open(w, h)) seen += STEP
+      if (seen < SEEN_MIN) continue
+      pick = { c, join }
+      break
+    }
+    pick ??= spare
+    if (!pick) return false
+    const { c, join } = pick
+    // 頭朝著路線睡，回家的時候游到另一邊：那邊放不下就少游一點
+    const p = at(join)
+    const d = Math.hypot(p.x - c.x, p.y + BODY_MID - c.y)
+    let nook = c
+    for (let m = MID; m > 0; m -= 3) {
+      const q = { x: c.x - ((p.x - c.x) * m) / d, y: c.y - ((p.y + BODY_MID - c.y) * m) / d }
+      if (!open(c, q)) continue
+      nook = q
+      break
+    }
+    out.push({
+      x: c.x, y: c.y, s0, s1, turf, hall: { ...b }, seed: plan.seed * 31 + 1 + 8 * out.length,
+      ...net(s0, s1, c, join, null), nook: { x: nook.x, y: nook.y },
+    })
+    roots.push({ join, den: null })
+    return true
+  }
+
+  /** 在通道裡放一隻。more：第二、三隻，只用好的窩，而且清掉地盤以後這一關不能少東西（放不下就算了） */
+  const inFork = (more: boolean): boolean => {
+    const far = (s0: number, s1: number): boolean => out.every((l) => s0 > l.s1 + CHASE_OUT || s1 < l.s0 - CHASE_OUT)
+    const [f] = forks.filter((o) => free(o.s0, o.s1)).map((o) => ({ ...o, loss: loss(o.turf), far: far(o.s0, o.s1) }))
+      .filter((o) => !more || (o.good && o.loss === 0))
+      .sort((a, b) => a.loss - b.loss || Number(b.good) - Number(a.good) || Number(b.far) - Number(a.far) || a.q - b.q)
+    if (!f) return false
+    out.push({
+      x: f.nest.x, y: f.nest.y, s0: f.s0, s1: f.s1, turf: f.turf, hall: null, seed: plan.seed * 31 + 2 + out.length,
+      ...f.water, nook: along(f.sp, denIn(f.sp) + MID),
+    })
+    roots.push({ join: NaN, den: f.sp })
+    return true
+  }
+
+  // 第一隻先看大廳。清掉大廳會讓這一關少東西（例如整關的濁水都在那裡）、有的通道少得比較少的話，讓給通道
+  const [best] = halls
+  if (!(best && forks.every((f) => loss(f.turf) >= best.loss) && inHall(best))) inFork(false)
+  // 再看還放得下幾隻：通道的先挑（跟大廳的打法不一樣），沒有了才再用一個大廳
+  while (out.length > 0 && out.length < 3) {
+    if (!inFork(true) && !halls.some((h) => free(h.s0, h.s1) && loss(h.turf) === 0 && inHall(h))) break
+  }
+  if (out.length === 2 && rnd(2) >= TWO_P) {
+    out.pop()
+    roots.pop()
+  }
+  // 每一隻的地盤都定了，才知道牠可以追多遠
+  out.forEach((l, k) => Object.assign(l, net(chase(l.s0, -1, l), chase(l.s1, 1, l), l, roots[k].join, roots[k].den)))
+  return out.sort((a, b) => a.s0 - b.s0)
+}

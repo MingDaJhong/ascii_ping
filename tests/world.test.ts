@@ -3,7 +3,7 @@ import { planLevel } from '../src/core/level/plan'
 import { RANGE } from '../src/core/sonar'
 import { Camera } from '../src/core/camera'
 import { HITBOX, toWorld } from '../src/core/sub'
-import { CHUNK_M } from '../src/core/terrain'
+import { CHUNK_HM, CHUNK_M, Y0 } from '../src/core/terrain'
 import { PING_BUF, PING_CHARGE, TOP_LIFT, TOP_SPEED, TURN_HOLD, TURN_T, TURN_V, World } from '../src/core/world'
 
 const run = (w: World, s: number): void => {
@@ -299,10 +299,13 @@ describe('世界：地形', () => {
     })
     expect(w.sub.x).toBeGreaterThan(800)
     for (let k = Math.floor((w.sub.x - RANGE) / CHUNK_M); k <= Math.floor((w.sub.x + RANGE) / CHUNK_M); k++) {
-      expect(w.terrain.has(k), `第 ${k} 塊`).toBe(true)
+      for (let j = Math.floor((w.sub.y - RANGE - Y0) / CHUNK_HM); j <= Math.floor((w.sub.y + RANGE - Y0) / CHUNK_HM); j++) {
+        expect(w.terrain.has(k, j), `第 ${k} 欄第 ${j} 排`).toBe(true)
+      }
     }
-    expect(w.terrain.has(0)).toBe(false) // 起點早就丟掉了
-    expect(most).toBeLessThanOrEqual(26)
+    // 起點早就丟掉了
+    for (let j = -2; j < 8; j++) expect(w.terrain.has(0, j)).toBe(false)
+    expect(most).toBeLessThanOrEqual(26 * 7)
   })
 
   it('有背景執行緒在算地形的時候，開得快就往前多要幾塊（背景執行緒有更多時間算，開到的時候已經好了）', () => {
@@ -327,7 +330,7 @@ describe('世界：地形', () => {
     const before: number[] = []
     for (let y = -30; y <= 30; y += 3) before.push(w.terrain.sdf(10, y))
     run(w, 90)
-    expect(w.terrain.has(0)).toBe(false)
+    expect(w.terrain.loadedAt(10, 0)).toBe(false)
     const after: number[] = []
     for (let y = -30; y <= 30; y += 3) after.push(w.terrain.sdf(10, y))
     expect(after).toEqual(before)

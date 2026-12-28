@@ -18,7 +18,8 @@
  * 字有兩種：字型裡的字（照字面用字型畫），和自己畫的（點字、方塊：字型常常沒有，有的也對不齊格子）。
  * 每個字的形狀要在瀏覽器裡量（platform/hifi-atlas.ts 畫在字元圖集上量墨水），這裡只管挑字。
  */
-import { type Field, SN, SX, SY } from './field'
+import { type Field, SKIN, SN, SX, SY } from './field'
+import { hash2 } from './noise'
 
 export { SN, SX, SY }
 
@@ -106,6 +107,91 @@ addGlyph('·', { ch: '·' })
 for (const [c, proc] of EDGE_BARS) addGlyph(c, { ch: c, proc })
 for (let p = 1; p < 256; p++) addGlyph(brailleChar(p), { ch: brailleChar(p), proc: brailleProc(p) })
 for (let p = 1; p < 256; p++) addGlyph(`oct${p}`, { ch: p === 255 ? '█' : brailleChar(p), proc: octantProc(p) })
+
+// ── 海怪用的字 ─────────────────────────────────────────────────────
+/** 圓點（千眼）：一格上下兩個圓點，各 7 種大小（第 0 種是沒有；像網點印刷、LED 看板） */
+const HALF_R = [0, 0.13, 0.2, 0.27, 0.34, 0.41, 0.48]
+/** 圓點有幾種大小；上面第 a 種、下面第 b 種是第 DOTS0 + a * DOTS + b 個字（兩個都沒有的是空白，不在表上；GPU 版也用） */
+export const DOTS = HALF_R.length
+export const DOTS0 = GLYPHS.length - 1
+/** 圓點的面積跟亮度成正比；亮度乘 DOT_GAIN 再換成大小 */
+export const DOT_GAIN = 1.15
+export const DOT_ROUND = 0.35
+const dotSize = (v: number): number => Math.min(DOTS - 1, Math.trunc(Math.sqrt(Math.min(1, v * DOT_GAIN)) * (DOTS - 1) + DOT_ROUND))
+const halfKey = (a: number, b: number): string => `half${a}-${b}`
+for (let a = 0; a < HALF_R.length; a++) for (let b = 0; b < HALF_R.length; b++) {
+  if (a + b === 0) continue
+  const dots: [number, number, number][] = []
+  if (a > 0) dots.push([0.5, 0.25, HALF_R[a]])
+  if (b > 0) dots.push([0.5, 0.75, HALF_R[b]])
+  addGlyph(halfKey(a, b), { ch: a + b > 7 ? '8' : a + b > 3 ? ':' : '.', proc: { dots } })
+}
+
+/**
+ * 異文（造型預覽用，beast.ts）：自己畫的外星文字。一個字 = 一根主幹（直的、彎的、圓圈、鉤子…）+ 一兩個小東西（點、小圈、橫槓、叉子、尾巴），
+ * 筆畫跟 ASCII 差不多粗，擺在一起才像真的文字。座標是正方形的（寬 1、高 2），存的時候高除以 2
+ */
+function runeProc(n: number): Proc {
+  const polys: number[][] = []
+  const dots: [number, number, number][] = []
+  const line = (x0: number, y0: number, x1: number, y1: number, w = 0.14): void => {
+    const L = Math.hypot(x1 - x0, y1 - y0) || 1
+    const nx = (-(y1 - y0) / L) * (w / 2)
+    const ny = ((x1 - x0) / L) * (w / 2)
+    polys.push([x0 + nx, (y0 + ny) / 2, x1 + nx, (y1 + ny) / 2, x1 - nx, (y1 - ny) / 2, x0 - nx, (y0 - ny) / 2])
+  }
+  const arc = (cx: number, cy: number, rx: number, ry: number, a0: number, a1: number, w = 0.14): void => {
+    const m = Math.max(3, Math.ceil(Math.abs(a1 - a0) / 0.5))
+    for (let k = 0; k < m; k++) {
+      const a = a0 + ((a1 - a0) * k) / m
+      const c = a0 + ((a1 - a0) * (k + 1)) / m
+      line(cx + rx * Math.cos(a), cy + ry * Math.sin(a), cx + rx * Math.cos(c), cy + ry * Math.sin(c), w)
+    }
+  }
+  const dot = (x: number, y: number, r = 0.11): void => void dots.push([x, y / 2, r])
+  const P = Math.PI
+  if (n < 10) {
+    // 小的：暗的地方、邊緣
+    ;[() => dot(0.5, 1, 0.09), () => dot(0.3, 0.5, 0.1), () => dot(0.7, 1.5, 0.1), () => (dot(0.35, 0.8, 0.09), dot(0.65, 1.2, 0.09)),
+      () => arc(0.5, 1, 0.16, 0.16, 0, 2 * P, 0.1), () => arc(0.4, 0.6, 0.2, 0.25, -P / 2, P / 2, 0.11), () => line(0.35, 1.2, 0.65, 1.5, 0.12),
+      () => arc(0.5, 1.55, 0.24, 0.2, P, 2 * P, 0.11), () => line(0.5, 0.2, 0.5, 0.6, 0.12), () => (dot(0.5, 0.4, 0.09), dot(0.5, 1.6, 0.09))][n]()
+    return { polys, dots }
+  }
+  if (n >= 50) {
+    // 濃的：亮的地方
+    const k = n - 50
+    ;[() => (arc(0.5, 1, 0.3, 0.62, 0, 2 * P, 0.24), dot(0.5, 1, 0.13)), () => (line(0.28, 0.25, 0.28, 1.75, 0.24), arc(0.42, 0.75, 0.36, 0.42, -P / 2, P / 2, 0.22), dot(0.68, 1.6, 0.17)),
+      () => (arc(0.5, 0.62, 0.3, 0.36, 0, 2 * P, 0.22), line(0.5, 0.95, 0.5, 1.85, 0.24), line(0.18, 1.42, 0.82, 1.42, 0.2)),
+      () => (line(0.2, 0.3, 0.8, 1.7, 0.24), line(0.8, 0.3, 0.2, 1.7, 0.24), dot(0.5, 0.28, 0.13), dot(0.5, 1.72, 0.13)),
+      () => (arc(0.5, 1, 0.34, 0.74, P * 0.15, P * 1.85, 0.22), line(0.4, 1, 0.9, 1, 0.24), dot(0.5, 0.62, 0.12)),
+      () => (line(0.24, 0.2, 0.24, 1.8, 0.2), line(0.76, 0.2, 0.76, 1.8, 0.2), arc(0.5, 1, 0.2, 0.3, 0, 2 * P, 0.2))][k % 6]()
+    return { polys, dots }
+  }
+  const s = (n - 10) % 8
+  const o = Math.floor((n - 10) / 8)
+  // 主幹：每一種都帶著圈、叉、鉤，不要單獨一條弧（那樣看起來就是一般的括號）
+  ;[
+    () => (line(0.5, 0.62, 0.5, 1.8), arc(0.5, 0.42, 0.2, 0.22, 0, 2 * P, 0.12)),
+    () => (arc(0.62, 0.72, 0.34, 0.5, P * 0.45, P * 1.5), line(0.5, 1.2, 0.86, 1.8), dot(0.62, 0.72, 0.1)),
+    () => (line(0.5, 1, 0.14, 0.3), line(0.5, 1, 0.86, 0.3), line(0.5, 1, 0.5, 1.8)),
+    () => (arc(0.5, 0.56, 0.3, 0.3, 0, P), arc(0.5, 1.5, 0.3, 0.3, P, 2 * P), line(0.5, 0.86, 0.5, 1.2)),
+    () => (arc(0.5, 1, 0.33, 0.42, 0, 2 * P), dot(0.5, 1, 0.1)),
+    () => (line(0.22, 0.3, 0.22, 1.35), arc(0.5, 1.35, 0.28, 0.34, 0, P), line(0.78, 1.35, 0.78, 0.95)),
+    () => (line(0.16, 0.55, 0.84, 0.85), line(0.84, 0.85, 0.16, 1.2), line(0.16, 1.2, 0.84, 1.5)),
+    () => (line(0.5, 0.2, 0.5, 1.8), arc(0.5, 1, 0.34, 0.24, 0, 2 * P, 0.11)),
+  ][s]()
+  // 小東西
+  ;[
+    () => dot(0.8, 0.2, 0.1),
+    () => (dot(0.14, 1.72, 0.09), dot(0.86, 1.72, 0.09)),
+    () => line(0.12, 1.84, 0.88, 1.84, 0.12),
+    () => (line(0.14, 0.14, 0.44, 0.14, 0.11), line(0.56, 0.14, 0.86, 0.14, 0.11)),
+    () => (dot(0.12, 1, 0.08), dot(0.88, 1, 0.08), dot(0.5, 0.1, 0.08)),
+  ][o]()
+  return { polys, dots }
+}
+export const RUNES = 56
+for (let n = 0; n < RUNES; n++) addGlyph(`rune${n}`, { ch: String.fromCharCode(0x16a0 + n), proc: runeProc(n) })
 
 const idx = (key: string): number => {
   const k = GLYPH_INDEX.get(key)
@@ -366,6 +452,7 @@ export class HiStyle {
     shape.forEach((g, k) => {
       for (let s = 0; s < SN; s++) this.shapeD[k * SN + s] = covers[g * SN + s] / top
     })
+    this.altTables(covers)
     if (preset.pattern) {
       this.pat = new Uint16Array(256)
       for (let p = 1; p < 256; p++) this.pat[p] = idx(preset.pattern(p))
@@ -392,6 +479,85 @@ export class HiStyle {
         this.pat[p] = best < 0 ? 0 : this.shapeG[best]
       }
     }
+  }
+
+  // ── 海怪那幾格的另一種畫風（Field.alt；圓點以外的只有造型預覽在用） ──
+  /** 點字、方塊：圖樣 → 字 */
+  private readonly altPat: Uint16Array[] = []
+  /** 異文：照量到的墨水量由淡到濃排好的字 */
+  private readonly altRune = new Uint16Array(RUNES)
+
+  private altTables(covers: Covers): void {
+    for (const key of [brailleChar, (p: number) => `oct${p}`]) {
+      const t = new Uint16Array(256)
+      for (let p = 1; p < 256; p++) t[p] = idx(key(p))
+      this.altPat.push(t)
+    }
+    const ink = (g: number): number => {
+      let s = 0
+      for (let k = 0; k < SN; k++) s += covers[g * SN + k]
+      return s
+    }
+    const g = Array.from({ length: RUNES }, (_, k) => idx(`rune${k}`)).sort((a, b) => ink(a) - ink(b))
+    this.altRune.set(g)
+  }
+
+  /** 第 (i, j) 格用畫風 skin 畫：顏色照亮度的平方平均（亮的那幾個取樣點決定）。圓點的公式 glsl.ts 的 CELL_FRAG 也有一份 */
+  private paintAlt(f: Field, pal: Uint8Array, skin: number, i: number, j: number, q: number, set: (q: number, g: number, mt: number, r: number, gg: number, b: number, k: number) => void): void {
+    const { SW, sv, sm } = f
+    const base = j * SY * SW + i * SX
+    const mt = f.mat[q] & 0x7f
+    let r = 0
+    let g = 0
+    let b = 0
+    let ws = 0
+    let vm = 0
+    let top = 0
+    let bot = 0
+    for (let s = 0; s < SN; s++) {
+      const k = base + (s >> 1) * SW + (s & 1)
+      const v = Math.max(0, sv[k])
+      const w = v * v + 1e-6
+      const ms = sm[k] & 0x7f
+      r += w * pal[3 * ms]
+      g += w * pal[3 * ms + 1]
+      b += w * pal[3 * ms + 2]
+      ws += w
+      vm = Math.max(vm, v)
+      if (s < 4) top += v / 4
+      else bot += v / 4
+    }
+    r /= ws
+    g /= ws
+    b /= ws
+    if (skin === SKIN.HALFTONE) {
+      const c = dotSize(top) * DOTS + dotSize(bot)
+      set(q, c === 0 ? 0 : DOTS0 + c, mt, r, g, b, c === 0 ? 0 : 0.42 + 0.58 * Math.min(1, vm) ** 0.6)
+      return
+    }
+    if (skin === SKIN.RUNES) {
+      // 異文：照亮度挑差不多濃的字，每一格各自慢慢換字（像在唸什麼）
+      const v = 0.5 * (vm + (top + bot) / 2)
+      if (v < 0.035) return set(q, 0, mt, 0, 0, 0, 0)
+      const h = hash2(i, j, 911)
+      const slot = Math.floor(f.altT * (0.35 + 0.9 * h) + 17 * h)
+      const c = Math.min(1, v) ** 0.8 * (RUNES - 1) + (hash2(i + 977 * slot, j, 912) - 0.5) * 11
+      set(q, this.altRune[Math.max(0, Math.min(RUNES - 1, Math.round(c)))], mt, r, g, b, edgeTone(Math.min(1.1, v * 1.25)))
+      return
+    }
+    // 點字、方塊：每個取樣點一個點，亮哪幾個照抖色
+    let p = 0
+    let vs = 0
+    let on = 0
+    for (let s = 0; s < SN; s++) {
+      const v = sv[base + (s >> 1) * SW + (s & 1)]
+      const thr = (BAYER[((4 * j + (s >> 1)) & 3) * 4 + ((2 * i + (s & 1)) & 3)] + 0.5) / 16
+      if (Math.min(1, v * PATTERN_GAIN) <= thr) continue
+      p |= 1 << s
+      vs += v
+      on++
+    }
+    set(q, p === 0 ? 0 : this.altPat[skin === SKIN.BLOCKS ? 1 : 0][p], mt, r, g, b, p === 0 ? 0 : 0.45 + 0.55 * Math.min(1, vs / on) ** 0.6)
   }
 
   /** 亮度 v 的格子要畫的亮度字（GLYPHS 的第幾個） */
@@ -440,7 +606,7 @@ export class HiStyle {
    * 把 Field 換成字、上色。pal：每種東西的顏色（MAT 順序，RGB）
    */
   paint(f: Field, pal: Uint8Array, look: HiLook, out: HiFrame): void {
-    const { W, H, SW, sv, sm, val, mat, glyph, solid, edge } = f
+    const { W, H, SW, sv, sm, val, mat, glyph, solid, edge, alt } = f
     const { rampG, rampB, inkOf, t, v, m } = this
     const pattern = this.preset.kind === 'pattern'
     const duo = this.preset.kind === 'duo'
@@ -470,6 +636,11 @@ export class HiStyle {
     }
     for (let j = 0, q = 0; j < H; j++) {
       for (let i = 0; i < W; i++, q++) {
+        if (alt !== null && alt[q] !== 0) {
+          if (duo) obg[3 * q] = obg[3 * q + 1] = obg[3 * q + 2] = 0
+          this.paintAlt(f, pal, alt[q], i, j, q, set)
+          continue
+        }
         const base = j * SY * SW + i * SX
         const mt = mat[q] & 0x7f
         const pr = pal[3 * mt]

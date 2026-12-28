@@ -47,6 +47,18 @@ export const PAGE = `(() => {
       }
       return at
     },
+    /** 放到第一隻千眼的旁邊（離窩 far 公尺，照水路走過去的方向：中間沒有岩石） */
+    meet(far) {
+      const e = lv.eyes[0]
+      const { nodes, links, home } = e.lair
+      const a = nodes[home]
+      const b = nodes[links[home][0]]
+      const u = far / Math.hypot(b.x - a.x, b.y - a.y)
+      w.teleport(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u - 3.9, a.x > b.x ? 1 : -1)
+      return e
+    },
+    /** 停在原地一步一步走，直到 until()（最多 40 秒） */
+    stay(until) { for (let k = 0; k < 2400 && !until(); k++) w.step(1 / 60) },
     /** 走到打撈箱 l 的燈亮的那一下 */
     lamp(l) { while ((w.t + l.seed) % 1.8 > 0.12) w.step(1 / 60) },
     light(on) { w.sub.light = on },
@@ -182,15 +194,18 @@ export const PAGE = `(() => {
  */
 export const PICS = {
   crate: { q: 'train', size: 2240, go: (H) => { const l = H.lv.salvage.items[3]; H.to(l.x - 5, l.y - 3, 1); H.run(0.8); H.sweep(0.8); H.lamp(l); H.frame(l.x - 4, l.by + 7, 48) } },
-  vent: { q: 'level=1', size: 1440, go: (H) => { H.at(2235); H.run(3); H.sweep(1.3); H.frame(H.w.sub.x + 6, H.w.sub.y - 3, 90) } },
-  volcano: { q: 'level=1', go: (H) => { H.at(2511); H.until(20.8) } },
-  super: { q: 'level=1', lum: 1.3, go: (H) => { H.at(1036); H.until(4.8) } },
-  ice: { q: 'level=1', go: (H) => { H.at(216); H.run(2); H.sweep(1.1) } },
-  'murk-on': { q: 'level=9', go: (H) => { H.at(1390); H.run(2); H.sweep(1) } },
-  'murk-off': { q: 'level=9', go: (H) => { H.at(1390); H.light(false); H.run(2); H.sweep(1) } },
-  flow: { q: 'level=9', show: '.flow', mark: 4, size: 1600, lum: 2.3, go: (H) => { let b = 0; let at = 1300; for (let s = 1250; s < 1650; s += 6) { H.at(s); H.run(0.3); const v = Math.hypot(H.w.haz.ux, H.w.haz.uy); if (v > b) [b, at] = [v, s] } H.at(at); H.light(false); H.run(1.2); H.sweep(1); H.frame(H.w.sub.x, H.w.sub.y - 3, 80) } },
-  cliff: { q: 'level=9', show: '.sink', mark: 4, size: 1440, go: (H) => { const c = H.plan.cliffs[0]; H.to((c.x0 + c.x1) / 2, c.yt - 14, 1); H.run(1); H.sweep(1.2); H.frame(H.w.sub.x + 4, H.w.sub.y - 2, 90) } },
-  ore: { q: 'level=9', size: 1760, go: (H) => { H.at(2715); H.run(1); H.sweep(0.75); H.frame(H.w.sub.x - 8, H.w.sub.y - 2, 70) } },
+  vent: { q: 'level=6', size: 1440, go: (H) => { H.at(200); H.until(6.7); H.sweep(1.3); H.frame(H.w.sub.x + 6, H.w.sub.y - 3, 90) } },
+  volcano: { q: 'level=4', go: (H) => { H.at(3460); H.until(14.2) } },
+  super: { q: 'level=10', lum: 1.3, go: (H) => { H.at(1140); H.until(23) } },
+  ice: { q: 'level=1', go: (H) => { H.at(3056); H.run(2); H.sweep(1.1) } },
+  'murk-on': { q: 'level=2', go: (H) => { H.at(1870); H.run(2); H.sweep(1) } },
+  'murk-off': { q: 'level=2', go: (H) => { H.at(1870); H.light(false); H.run(2); H.sweep(1) } },
+  flow: { q: 'level=6', show: '.flow', mark: 4, size: 1600, lum: 2.3, go: (H) => { let b = 0; let at = 3560; for (let s = 3490; s < 3640; s += 6) { H.at(s); H.run(0.3); const v = Math.hypot(H.w.haz.ux, H.w.haz.uy); if (v > b) [b, at] = [v, s] } H.at(at); H.light(false); H.run(1.2); H.sweep(1); H.frame(H.w.sub.x, H.w.sub.y - 3, 80) } },
+  cliff: { q: 'level=2', show: '.sink', mark: 4, size: 1440, go: (H) => { H.at(3810); H.run(1); H.sweep(1.2); H.frame(H.w.sub.x + 4, H.w.sub.y - 2, 90) } },
+  ore: { q: 'level=38', size: 1760, lum: 1.9, go: (H) => { H.at(1996); H.run(1); H.sweep(0.75); H.frame(H.w.sub.x + 15 * H.w.sub.face, H.w.sub.y - 5, 62) } },
+  // 千眼：追過來、快要撞到的那一刻；咬過一口以後跟著船的小眼睛（state 6 是 eyes.ts 的 EYE.TAIL，身體長回來一成多）
+  eyes: { q: 'level=9', size: 1440, lum: 1.4, go: (H) => { const e = H.meet(45); H.ping(); H.run(6.5); H.ping(); H.stay(() => e.near < 16 && e.hunting); H.frame(H.w.sub.x + 0.58 * (e.x - H.w.sub.x), (H.w.sub.y + 3 + e.y) / 2, 100) } },
+  'eyes-tail': { q: 'level=8', size: 1600, lum: 1.6, go: (H) => { const e = H.meet(45); H.stay(() => { if (e.bites === 0 && H.w.t - H.w.lastPing > 5) H.ping(); return e.state === 6 && e.form > 0.16 }); H.frame((H.w.sub.x + e.x) / 2, (H.w.sub.y + 3 + e.y) / 2, 70) } },
   charge: { q: 'train', show: '.volt', mark: 2.6, size: 1760, go: (H) => { H.at(1015); H.w.debugFault('volt=0.5'); H.run(1); H.sweep(1); H.frame(H.w.sub.x - 4, H.w.sub.y, 72) } },
 }
 

@@ -10,7 +10,7 @@
  * - 回波多亮：正對著聲納的岩壁比斜的亮（法向量），越遠越暗；礦石（關卡的礦脈區）吸收聲波：
  *   回波只有一半（ORE_ECHO），而且消散得非常快（ORE_FADE：閃一下就沒了）
  */
-import { CHUNK, CHUNK_M, ROWS, SKIN, STRIDE, TEX, TMAT, Y0, type Terrain } from './terrain'
+import { CHUNK, CHUNK_M, FLAT, SKIN, STRIDE, TEX, CHUNK_H, TMAT, Y0, type Terrain } from './terrain'
 
 /**
  * 波前的速度（公尺／秒，畫面上看得到的速度）。潛水艇全速大約 13 m/s：波前太慢的話，
@@ -245,15 +245,18 @@ function sweep(terrain: Terrain, p: Ping, r0: number, r1: number, t: number): vo
   const { ox, oy } = p
   const r1s = r1 * r1
   const r0s = r0 * r0
-  const b0 = Math.max(0, Math.floor((oy - r1 - Y0) / TEX))
-  const b1 = Math.min(ROWS - 1, Math.ceil((oy + r1 - Y0) / TEX))
-  for (let b = b0; b <= b1; b++) {
-    const y = Y0 + (b + 0.5) * TEX
+  const h0 = Math.floor((oy - r1 - Y0) / TEX)
+  const h1 = Math.ceil((oy + r1 - Y0) / TEX)
+  for (let h = h0; h <= h1; h++) {
+    const y = Y0 + (h + 0.5) * TEX
     const dy = y - oy
     const dy2 = dy * dy
     if (dy2 >= r1s) continue
     const xo = Math.sqrt(r1s - dy2)
     const xi = dy2 < r0s ? Math.sqrt(r0s - dy2) : 0
+    // 這一列在第 j 排地形塊的第 b 列
+    const j = Math.floor(h / CHUNK_H)
+    const b = h - j * CHUNK_H
     // 左右兩段：[ox - xo, ox - xi]、[ox + xi, ox + xo]
     for (let side = -1; side <= 1; side += 2) {
       const xa = side < 0 ? ox - xo : ox + xi
@@ -266,7 +269,8 @@ function sweep(terrain: Terrain, p: Ping, r0: number, r1: number, t: number): vo
         const kk = Math.floor(g / CHUNK)
         if (kk !== k) {
           k = kk
-          ch = terrain.has(k) ? terrain.chunk(k) : null
+          ch = terrain.has(k, j) ? terrain.chunk(k, j) : null
+          if (ch && ch.flat !== FLAT.NO) ch = null // 整塊都是岩石深處、都是海水：沒有岩壁表面
         }
         if (!ch) continue
         const a = g - k * CHUNK

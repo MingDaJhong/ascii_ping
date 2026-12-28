@@ -128,7 +128,8 @@ describe('關卡：開得過去', () => {
 
   it('疊在一起的兩層通道（之字形、分岔、死路）中間有岩石：除了豎井、煙囪、房間，上下不會打通', () => {
     let total = 0
-    for (const seed of [1, 2, 3]) {
+    // 疊得多的三關（上下散得很開，有的關沒有疊在一起的平路）
+    for (const seed of [2, 9, 12]) {
       const w = level(seed)
       const p = w.level!.plan
       const segs = [...p.segs, ...p.spurs.flatMap((s) => s.segs)]
@@ -158,11 +159,11 @@ describe('關卡：開得過去', () => {
           }
         }
       }
-      // 每一關疊在一起的平路多少不一定（排法隨機）：三關加起來要真的檢查到夠多的地方
+      // 要真的檢查到夠多的地方
       expect(checked, `種子 ${seed}`).toBeGreaterThan(5)
       total += checked
     }
-    expect(total).toBeGreaterThan(50)
+    expect(total).toBeGreaterThan(100)
   }, 60_000)
 
   it('沒有看不見的牆：路線附近岩壁旁邊的距離不會一格跳很多', () => {

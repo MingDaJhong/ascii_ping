@@ -70,8 +70,13 @@ export const MAT = {
   ICE_SEA: 49, // 前景的冰牆：後層、洞緣（光從冰裡透出來的青藍色）
   BASALT: 50, // 火山彈冷掉的硬殼（很暗的灰褐色）
   MAGMA: 51, // 剛噴出來、最燙的岩漿（金黃色）：火山彈的裂縫
+  // 海怪（core/beast.ts，試作）
+  BEAST: 52, // 被探照燈照到的皮
+  BEAST_GLOW: 53, // 自己發的光（病懨懨的綠）、小眼睛
+  BEAST_EYE: 54, // 大眼睛、吸盤（黃）
+  BEAST_IRIS: 55, // 紅色的虹膜
 } as const
-export const MAT_COUNT = 52
+export const MAT_COUNT = 56
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */

@@ -646,6 +646,7 @@ html[data-input="touch"] .menu-btn {
 
   .volt,
   .heat,
+  .ear,
   .hull {
     font-size: 0.85em;
   }
@@ -998,6 +999,94 @@ html[data-input="touch"] .menu-btn {
   background: rgba(24, 2, 2, 0.55);
   text-shadow: 0 0 8px rgba(255, 106, 90, 0.9);
   animation: mark-blink 0.5s steps(2, jump-none) infinite;
+}
+
+/*
+ * 千眼的圖標（ui/ear-mark.ts）：船的右邊一隻眼睛加一條「你現在多吵」的量表，跟船溫同一個樣子、同一邊（船溫出現的時候排在它下面：.low）。
+ * 顏色跟牠身上的眼睛一樣（screen.ts 的 BEAST_GLOW、BEAST_EYE、BEAST_IRIS）：綠 睡著、黃 在找、紅 正在過來（眼睛快閃）。
+ * 粗的直線是牠聽得到的界線，量表超過它就變紅
+ */
+.ear {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font-family: Menlo, 'DejaVu Sans Mono', Consolas, 'Liberation Mono', monospace;
+  font-size: 1em;
+  white-space: pre;
+}
+
+.ear.off {
+  display: none;
+}
+
+.ear > b {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  padding: 0.05em 0.4ch 0.05em 0.3ch;
+  border-radius: 0.6em;
+  color: #8fdc74;
+  background: rgba(4, 14, 4, 0.5);
+  text-shadow: 0 0 6px rgba(126, 236, 92, 0.7);
+  font-weight: normal;
+  line-height: 1;
+}
+
+.ear > b.low {
+  translate: 0 1.75em;
+}
+
+.ear i {
+  font-style: normal;
+}
+
+/* 眼睛大一點：看顏色就知道牠現在怎樣 */
+.ear .eye {
+  font-size: 1.45em;
+  margin-right: 0.35ch;
+}
+
+/* 還沒吵到那裡的：暗的細線 */
+.ear .r {
+  opacity: 0.35;
+  text-shadow: none;
+}
+
+/* 牠聽得到的界線：一直是亮的 */
+.ear .m {
+  color: #f2f6e8;
+}
+
+.ear.wary > b {
+  color: #ecde60;
+  background: rgba(16, 13, 2, 0.5);
+  text-shadow: 0 0 6px rgba(236, 222, 96, 0.75);
+}
+
+.ear.hot > b {
+  color: #ff6a5a;
+  background: rgba(24, 2, 2, 0.55);
+  text-shadow: 0 0 8px rgba(255, 106, 90, 0.9);
+}
+
+.ear.hot .eye {
+  animation: mark-blink 0.4s steps(2, jump-none) infinite;
+}
+
+/* 咬了幾口（✕✕·）：三口船就壞掉 */
+.ear .bites {
+  color: #ff9a8a;
+  text-shadow: none;
+}
+
+/* 超過界線：牠聽到了 */
+.ear > b.loud i:not(.eye):not(.r):not(.m) {
+  color: #ff6a5a;
+  text-shadow: 0 0 8px rgba(255, 106, 90, 0.95);
 }
 
 /*
@@ -2300,6 +2389,7 @@ html[data-input="touch"] .perf {
 .mn-t-lava { color: #ff7628; }
 .mn-t-flow { color: #82b9ff; }
 .mn-t-charge { color: #8498ff; }
+.mn-t-eyes { color: #ecde60; }
 .mn-t-warm { color: var(--warm); }
 
 .manual kbd {

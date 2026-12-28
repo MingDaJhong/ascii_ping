@@ -70,6 +70,8 @@ export const WELD_MAX = 4
  */
 export const HOLE_PASS = [0, 3, 4, 5]
 export const CRACK_PASS = 1
+/** 被千眼咬滿三口、船壞掉（World.bitten）：補完一輪又裂開一輪，總共幾輪（使用者決定的：要修比較久，才像打輸了 Boss） */
+export const MAUL_ROUNDS = 2
 /**
  * 破洞全部焊好、斷電了要點火的時候：焊好的樣子（滿的進度條、全部焊上的軌道）先留幾秒才換成點火碼。
  * 不然最後一道一焊完提示馬上換掉，進度條還沒走到滿，看起來像沒焊完
@@ -210,6 +212,9 @@ export class Faults {
   passN = 0
   passDone = 0
   passAll = 0
+  /** 破洞：總共要補幾輪、現在是第幾輪（平常只有一輪；被千眼咬壞的補完一輪，別的地方又裂開：MAUL_ROUNDS） */
+  rounds = 1
+  round = 1
   /** 破洞：什麼時候焊完開始點火的（DONE_SHOW） */
   ignT = -Infinity
   /** 破洞：焊點數的袋子（2、3、4 各一個，打亂了一個一個拿，拿完再裝：每一輪三種都會出現，不會一直都是 2 個） */
@@ -299,6 +304,7 @@ export class Faults {
     this.strain = 0
     this.weldN = this.weldHit = 0
     this.passK = this.passN = this.passDone = this.passAll = 0
+    this.rounds = this.round = 1
     this.ignT = -Infinity
     this.bagK = this.weldBag.length
     this.surge = 0
@@ -333,7 +339,10 @@ export class Faults {
     this.seen[k]++
     if (k === FAULT.JAM) this.jam(sev)
     if (k === FAULT.POWER) this.powerLeft = POWER_T[sev]
-    if (k === FAULT.BREACH) this.newSpots(sev)
+    if (k === FAULT.BREACH) {
+      this.rounds = this.round = 1
+      this.newSpots(sev)
+    }
     if (k === FAULT.FREEZE || k === FAULT.POWER) this.newWindow()
     if (k === FAULT.BREACH) this.newWeld()
     if (k === FAULT.PROP) this.newSpin()
@@ -351,12 +360,17 @@ export class Faults {
   /**
    * 被大火山噴穿（World.wreck）：直接一個最大的破洞，不管隔多久、已經有幾種（剛補好一樣會破）。
    * 別的故障都不用修了：只剩修洞一件事，修好要點火，反正整艘重新開機。
-   * 本來就有破洞的話變成最大的，焊好的不會掉
+   * 本來就有破洞的話變成最大的，焊好的不會掉。rounds：要補幾輪（被千眼咬壞的比較久）
    */
-  wreck(t: number): void {
+  wreck(t: number, rounds = 1): void {
     for (let k = 0; k < this.sev.length; k++) if (k !== FAULT.BREACH && this.sev[k] > 0) this.fixed(k, t)
     this.rearm[FAULT.BREACH] = -Infinity
     this.start(FAULT.BREACH, 3, t)
+    // 後面幾輪的道數先算進來：進度條是全部幾輪一起的，不會補到滿了又退回去
+    if (rounds <= this.rounds) return
+    this.passAll += (rounds - this.rounds) * (HOLE_PASS[3] + (SPOTS - 1) * CRACK_PASS)
+    this.rounds = rounds
+    this.prog[FAULT.BREACH] = this.passDone / this.passAll
   }
 
   /** 船殼很燙（World.heat）：冰殼自己融開，不用震 */
@@ -476,6 +490,11 @@ export class Faults {
     this.weldN = 0
     this.bagK = this.weldBag.length
     this.igniting = this.ignBoot = false
+  }
+
+  /** 破洞：正在補全部的第幾處（0 開始；補好幾輪的話接著算下去：第二輪的洞是第 SPOTS 處），提示的文字用 */
+  get spotNo(): number {
+    return (this.round - 1) * SPOTS + Math.min(SPOTS - 1, this.spotK)
   }
 
   /** 破洞：這時候進水佔幾成（還沒補的那幾處加起來，正在補的那一處焊好幾道就少幾份；都補好了是 0） */
@@ -916,6 +935,18 @@ export class Faults {
       this.spotK++
       this.passK = 0
       this.passN = CRACK_PASS
+      if (this.spotK >= SPOTS && this.round < this.rounds) {
+        // 這一輪補完了，別的地方又裂開（被千眼咬壞的）：換三處新的，補過的道數照樣算
+        const done = this.passDone
+        const all = this.passAll
+        this.round++
+        this.newSpots(this.sev[k])
+        this.passDone = done
+        this.passAll = all
+        this.prog[k] = done / all
+        this.newWeld()
+        return
+      }
       this.prog[k] = this.spotK >= SPOTS ? 1 : this.passDone / this.passAll
       if (this.spotK >= SPOTS) {
         if (!this.dark) {

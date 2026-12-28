@@ -18,10 +18,11 @@
  * - 撞岩壁會累積損傷（dent，不會自己消退），滿了破洞進水（fault.ts 的 BREACH），水到兩成半斷電、沉到底
  */
 import { Camera } from './camera'
-import { breachSev, CRACK_HL, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, propSev, SPOT_LEAK, SPOTS, type FaultKey } from './fault'
+import { breachSev, CRACK_HL, FAULT, Faults, FLOOD_T, HOLE_R, impactFault, MAUL_ROUNDS, propSev, SPOT_LEAK, SPOTS, type FaultKey } from './fault'
 import { blow, BLOW_OFF, BLOW_ON, BLOW_T, DAMP_U, hullSpin, K_HS, NSTRIP, planeK, planes, TANK_ARM } from './hydro'
 import { hash1 } from './noise'
 import { hazardAt, newHaz, newVentNow, newVolcNow, ventNow, volcNow, type Haz } from './level/env'
+import { noiseOf } from './level/eyes'
 import { Level } from './level/level'
 import { PLATE_LEFT } from './level/loot'
 import type { LevelPlan } from './level/plan'
@@ -89,6 +90,10 @@ export const TURN_V = 2.5
 export const TURN_T = 1.3
 /** 船身加指揮塔、桅杆的上下中間（局部座標 v；龍骨 -4.6，桅杆頂 12.4） */
 const BODY_MID = 3.9
+/** 地形往上、往下先算多遠（公尺）：聲納的範圍（RANGE）再多一點 */
+const NEAR_Y = RANGE + 25
+/** 記著的地形塊超過幾塊才去丟掉遠的（附近一圈大約 13 × 6 塊） */
+const KEEP_CHUNKS = 130
 /**
  * 船身的俯仰照真的潛艇算（數字在 hydro.ts）：潛在水裡的船，浮力的中心（浮心 B）在重心 G 上面 BG = 0.4 公尺，
  * 整艘船像吊在 B 上的鐘擺，斜了 θ 的話被扳回來的力矩 = 重量 × BG × sin θ（造船學叫 pendulum stability）。
@@ -247,6 +252,13 @@ export const DENT_V = 3.5
 export const DENT_K = 0.0016
 export const PATCH_LEFT = 0.4
 const DENT_WORSE = 0.1
+/**
+ * 被千眼咬一口：船殼少三成、整艘被撞開多快（公尺／秒）；本來就快破了、剛好咬破的話洞多大照 BITE_V 算（breachSev，大部分輕微）。
+ * 咬滿三口（level/eyes.ts 的 BITES）船直接壞掉：跟被大火山噴穿一樣灌滿水、斷電，可是要補 MAUL_ROUNDS 輪
+ */
+export const BITE_DENT = 0.3
+const BITE_PUSH = 8
+const BITE_V = 7
 /**
  * 螺旋槳打到、磨到岩石（碰撞框船尾螺旋槳那幾個圓碰到岩壁的時候螺旋槳在轉）：磨損 propWear（0～1）滿了就壞（fault.ts 的 PROP）。
  * 一直磨：每秒 PROP_GRIND × 油門（全速大約 1 秒多就打壞）；油門 PROP_IDLE 以下（慢慢轉）不算。
@@ -407,12 +419,26 @@ export class World {
   private propN = 0
   dentT = -Infinity
   dentHit = 0
+  /**
+   * 千眼（level/eyes.ts）聽得到、看得到的：螺旋槳現在多吵（0～1）、這一步撞到岩壁多猛（公尺／秒；沒撞到 0）、
+   * 船動多快（公尺／秒）。都只算「自己開出來的速度」（own：當成在靜止的水裡）：放開方向鍵就是停著、就是安靜，
+   * 被海流帶著走、壓在岩壁上、被噴發柱推去撞到岩壁都不算，不然在有海流的地方怎麼躲都沒有用
+   */
+  noise = 0
+  knock = 0
+  slip = 0
+  private ownX = 0
+  private ownY = 0
   flood = 0
   blackout = false
   blackouts = 0
   /** 被大火山噴穿了（見 WRECK_JET；到補好、點著火為止）、噴穿過幾次 */
   wrecked = false
   wrecks = 0
+  /** 被千眼咬壞過幾次（咬滿三口） */
+  mauls = 0
+  /** 上一步破洞補到第幾輪（又裂開的那一下要震一下、水衝進來） */
+  private wasRound = 1
   /** 噴穿的洞補好了、水還沒抽完；鋼板擋下來的那一次噴發到什麼時候：這兩段時間火山打不壞船（hullSafe） */
   private drying = false
   private plateHold = -Infinity
@@ -521,7 +547,7 @@ export class World {
       this.sub = { x, y, vx: 4.5, vy: 0, pitch: 0, prop: 0, propSpeed: 7, throttle: CRUISE, light: true, face: 1, k: 1, kz: 0 }
     }
     this.camera.place(this.sub, this.viewW, this.viewH)
-    if (!lazy) this.terrain.prefetch(x - 180, x + 200, Infinity)
+    if (!lazy) this.terrain.prefetch(x - 180, x + 200, this.sub.y - NEAR_Y, this.sub.y + NEAR_Y, Infinity)
   }
 
   /**
@@ -529,9 +555,9 @@ export class World {
    * （一塊算到一半會記著，下一次接著算）。回傳算好幾成了（1 = 全好了，可以開始）
    */
   warm(budget: number): number {
-    const x = this.sub.x
-    this.terrain.prefetch(x - RANGE - 40, x + RANGE + 60, budget)
-    return this.terrain.readyFrac(x - RANGE - 40, x + RANGE + 60)
+    const { x, y } = this.sub
+    this.terrain.prefetch(x - RANGE - 40, x + RANGE + 60, y - NEAR_Y, y + NEAR_Y, budget)
+    return this.terrain.readyFrac(x - RANGE - 40, x + RANGE + 60, y - NEAR_Y, y + NEAR_Y)
   }
 
   /**
@@ -800,8 +826,10 @@ export class World {
     this.chgTouch = this.chgWas = this.wasShock = false
     this.voltGrace = 0
     this.sonarT = -Infinity
+    this.ownX = this.ownY = 0
+    this.noise = this.knock = this.slip = 0
     this.camera.place(this.sub, this.viewW, this.viewH)
-    this.terrain.prefetch(x - 180, x + 200, Infinity)
+    this.terrain.prefetch(x - 180, x + 200, y - NEAR_Y, y + NEAR_Y, Infinity)
   }
 
   /**
@@ -825,7 +853,7 @@ export class World {
   /**
    * 除錯（?fault=tangle、pnpm frame 的 FAULT=）：直接讓它故障（看樣子、比 GPU 和 CPU 用）。
    * names：tangle freeze jam power breach prop shock，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、flood=0.5 進水、heat 過熱停機、
-   * wreck 被大火山噴穿（進水 100%）、tilt=170 船身斜幾度；用逗號分開，例如 "jam,tangle"；sev 嚴重程度
+   * wreck 被大火山噴穿（進水 100%）、maul 被千眼咬滿三口（要補兩輪）、tilt=170 船身斜幾度；用逗號分開，例如 "jam,tangle"；sev 嚴重程度
    */
   debugFault(names: string, sev = 2): void {
     if (!this.level) return
@@ -860,6 +888,11 @@ export class World {
       // 被大火山噴穿；tilt=170 先把船轉到幾度（看它怎麼扳正）
       if (n === 'wreck') {
         this.wreck()
+        continue
+      }
+      // 被千眼咬滿三口（要補兩輪）
+      if (n === 'maul') {
+        this.wreck(MAUL_ROUNDS)
         continue
       }
       if (n === 'tilt') {
@@ -1071,6 +1104,8 @@ export class World {
       FLOOD_SINK * this.flood
     s.vx += ax * dt
     s.vy += ay * dt
+    this.ownX += (T - this.ownX * (DRAG1 + brakeX + DRAG2 * Math.abs(this.ownX) + H.drag)) * dt
+    this.ownY += (lift * LIFT * this.liftK - this.ownY * (VDRAG + brakeY + H.drag)) * dt
     s.x += s.vx * dt
     s.y += s.vy * dt
     this.collide(dt)
@@ -1092,6 +1127,9 @@ export class World {
       : (1.2 + 11 * s.throttle * s.face) * (1 - 0.7 * this.icing) * (this.stall > 0 ? 0.35 : 1) * (1 - 0.25 * F.sev[FAULT.TANGLE]) * stutter
     s.propSpeed += (spin - s.propSpeed) * Math.min(1, dt * 3)
     s.prop += s.propSpeed * dt
+    // 千眼聽得到、看得到的（見 noise 的說明）；停機、斷電的時候螺旋槳沒有聲音，頂在岩壁上開不動的話看不到在動
+    this.noise = this.powerless || F.has(FAULT.FREEZE) ? 0 : noiseOf(this.ownX)
+    this.slip = Math.min(Math.hypot(this.ownX, this.ownY), Math.hypot(s.vx, s.vy))
     // 眼睛適應黑暗：燈（舷窗以外的燈都算在探照燈）關掉以後慢慢看得到很淡的光，一開燈馬上看不到
     this.dark = this.lampOn ? Math.max(0, this.dark - dt / DARK_OUT) : Math.min(1, this.dark + dt / DARK_IN)
 
@@ -1118,7 +1156,7 @@ export class World {
       this.pingQ = false
       this.ping()
     }
-    this.fishN = fishNear(terrain, s.x - RANGE, s.x + RANGE, t, this.fish)
+    this.fishN = fishNear(terrain, s.x - RANGE, s.x + RANGE, s.y - RANGE, s.y + RANGE, t, this.fish)
     for (let k = 0; k < this.pings.length; k++) {
       const p = this.pings[k]
       if (t - p.t0 > LIFE) {
@@ -1137,7 +1175,7 @@ export class World {
           const r = Math.hypot(dx, dy)
           if (r >= r0 && r < r1 && p.shade(dx, dy, r) > 0.5) this.blips.add(fi.x, fi.y, p.t0 + r / SPEED, ringAmp(r) * 0.9 + 0.2)
         }
-        this.level?.salvage.pinged(p, r0, r1, this.blips)
+        this.level?.pinged(p, r0, r1, this.blips)
       }
       if (this.echoOn) updateEcho(terrain, p, t)
       else if (r1 > r0) p.lastR = r1
@@ -1150,7 +1188,7 @@ export class World {
     if (this.level) {
       this.level.update(this, dt)
       this.jolt = Math.max(0, this.jolt - dt * 1.5)
-      const a = this.level.shake(s.x, t) + 0.6 * this.jolt
+      const a = this.level.shake(s.x, s.y, t) + 0.6 * this.jolt
       this.shake.x = a * Math.sin(t * 37)
       this.shake.y = a * 0.7 * Math.sin(t * 29 + 1)
     }
@@ -1160,8 +1198,11 @@ export class World {
     const ahead = terrain.farm ? Math.min(120, Math.abs(s.vx) * 5) : 0
     const px0 = s.x - RANGE - 40 - (s.vx < 0 ? ahead : 0)
     const px1 = s.x + RANGE + 60 + (s.vx > 0 ? ahead : 0)
-    terrain.prefetch(px0, px1, 1.5)
-    if (terrain.size > 24) terrain.prune(px0 - 80, px1 + 80)
+    const rise = terrain.farm ? Math.min(60, Math.abs(s.vy) * 5) : 0
+    const py0 = s.y - NEAR_Y - (s.vy < 0 ? rise : 0)
+    const py1 = s.y + NEAR_Y + (s.vy > 0 ? rise : 0)
+    terrain.prefetch(px0, px1, py0, py1, 1.5)
+    if (terrain.size > KEEP_CHUNKS) terrain.prune(px0 - 80, px1 + 80, py0 - 40, py1 + 40)
   }
 
   /**
@@ -1294,7 +1335,10 @@ export class World {
     const seed = plan.seed
     // 被大火山噴穿（見 WRECK_JET）
     if (H.volc > 0) this.volcT = t
-    if (!this.wrecked && !this.hullSafe && (H.jet >= WRECK_JET || (Math.abs(this.tiltA) > Math.PI / 2 && t - this.volcT < WRECK_HOLD))) this.wreck()
+    if (!this.wrecked && !this.hullSafe && (H.jet >= WRECK_JET || (Math.abs(this.tiltA) > Math.PI / 2 && t - this.volcT < WRECK_HOLD))) {
+      this.wreck()
+      if (this.wrecked) this.wrecks++
+    }
     const safe = this.hullSafe
     // 火山撞擊：船殼受損（停機的時候也會）；沒停機的話還可能故障，越強越容易出事、越嚴重
     if (H.hit > HIT_MIN && t - this.hitT > HIT_EVERY) {
@@ -1352,6 +1396,12 @@ export class World {
     else if (bs === 0 && !this.blackout) this.flood = Math.max(0, this.flood - DRAIN * dt)
     if (F.surge > 0) this.burst(6, 3)
     F.surge = 0
+    // 被千眼咬壞的：補完一輪，別的地方又裂開
+    if (bs > 0 && F.round > this.wasRound) {
+      this.jolt = 1
+      this.burst(24, 3)
+    }
+    this.wasRound = F.round
     if (this.flood >= FLOOD_OFF && !this.blackout && bs > 0 && !F.igniting) {
       this.blackout = true
       this.blackouts++
@@ -1447,13 +1497,35 @@ export class World {
     this.dent = Math.min(1, this.dent + d)
   }
 
+  /**
+   * 被千眼咬一口（level/eyes.ts）；(nx, ny) 是從牠往船的方向：整艘被撞開、船殼受損（累積滿了照樣破洞，有鋼板一樣擋得下來）。
+   * 前兩口不直接弄出要修的故障：牠是要玩家躲的，不是要玩家一直停下來修。last：最後一口，整艘壞掉、要修很久（使用者決定的）
+   */
+  bitten(nx: number, ny: number, last: boolean): void {
+    const s = this.sub
+    s.vx += nx * BITE_PUSH
+    s.vy += ny * BITE_PUSH
+    this.jolt = 1.3
+    this.burst(18, 1)
+    if (!last) {
+      this.damage(BITE_DENT, BITE_V)
+      return
+    }
+    // 有鋼板的話擋下來，不算咬壞
+    this.wreck(MAUL_ROUNDS)
+    if (this.wrecked) this.mauls++
+  }
+
   /** 火山現在打不壞船嗎：噴穿的洞剛修好、水還沒抽完，或鋼板剛擋下來（見 WRECK_JET；撞岩壁照樣會壞） */
   private get hullSafe(): boolean {
     return this.drying || this.t < this.plateHold
   }
 
-  /** 被大火山噴穿（見 WRECK_JET）：有鋼板的話擋下來，不然直接一個最大的破洞、斷電，水 WRECK_FILL 秒灌滿 */
-  private wreck(): void {
+  /**
+   * 整艘壞掉（被大火山噴穿，見 WRECK_JET；被千眼咬滿三口）：有鋼板的話擋下來，不然直接一個最大的破洞、斷電，
+   * 水 WRECK_FILL 秒灌滿。rounds：破洞要補幾輪
+   */
+  private wreck(rounds = 1): void {
     const t = this.t
     this.jolt = 1.5
     // 已經進水斷電、正在修的話鋼板補不上了（焊好的不會掉，見 Faults.wreck）
@@ -1463,9 +1535,8 @@ export class World {
       this.burst(10, 3)
       return
     }
-    this.faults.wreck(t)
+    this.faults.wreck(t, rounds)
     this.wrecked = true
-    this.wrecks++
     this.dent = 1
     this.off = false
     if (!this.blackout) {
@@ -1612,6 +1683,7 @@ export class World {
       deep = Math.max(deep, pen)
     }
     this.touching = n > 0
+    this.knock = 0
     if (n === 0) {
       this.bump = Math.max(0, this.bump - dt * 2)
       return
@@ -1645,6 +1717,7 @@ export class World {
       }
     }
     if (hitV > 0) this.bump = Math.min(1, this.bump + Math.min(1, hitV * 0.5))
+    this.knock = Math.min(hitV, Math.hypot(this.ownX, this.ownY))
     if (this.level) this.dentBy(hitV)
   }
 
@@ -1756,13 +1829,16 @@ export class World {
     const plan = this.level!.plan
     const t = this.t
     const cx = this.cam.x
+    const cy = this.cam.y
+    // 上下也要挑：井很深，底下、頭上看不到的噴口不能把氣泡都用掉（最多 Bubbles.MAX 個）
+    const dyV = this.viewH + 40
     const sd = plan.seed + 4049
     let k = 0
     const vents = plan.vents
     for (let j = 0; j < vents.length; j++) {
       const v = vents[j]
       const acc = k++
-      if (Math.abs(v.x - cx) > this.viewW) continue
+      if (Math.abs(v.x - cx) > this.viewW || Math.abs(v.y - cy) > dyV) continue
       const s = ventNow(v, t, this.vn)
       // 冷泉流的是鹵水，不冒泡
       this.hazBubble[acc] += v.dir > 0 ? (s.a * 24 * (v.w / 1.6) + s.pre * 6) * dt : 0
@@ -1777,7 +1853,7 @@ export class World {
     for (let j = 0; j < volcs.length; j++) {
       const c = volcs[j]
       const acc = k++
-      if (Math.abs(c.x - cx) > this.viewW + 20 + 30 * c.s) continue
+      if (Math.abs(c.x - cx) > this.viewW + 20 + 30 * c.s || Math.abs(c.y - cy) > dyV + 20 * c.s) continue
       const s = volcNow(c, t, this.cn)
       this.hazBubble[acc] += (s.erupt * 40 * Math.sqrt(c.s) + s.warn * 5 + s.sh * 60) * dt
       while (this.hazBubble[acc] >= 1) {

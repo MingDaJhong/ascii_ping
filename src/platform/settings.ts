@@ -92,6 +92,10 @@ export interface Prefs {
   density: number
   sound: boolean
   mode: Mode
+  /** 遇過千眼了：怎麼躲只教第一次（ui/coach-text.ts 的 EYES_KEYS） */
+  met: boolean
+  /** 被千眼咬過了：小眼睛怎麼甩掉也只教第一次（ui/coach-text.ts 的 TAIL_KEYS） */
+  tailed: boolean
 }
 
 const PREFS_KEY = 'ascii-ping.prefs'

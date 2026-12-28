@@ -127,7 +127,11 @@ export class Bubbles {
 }
 
 // ── 魚群 ─────────────────────────────────────────────────────────
+/** 一格多寬、多高（公尺），一格最多一群：上下也分格，上下很多層的洞穴、一千公尺的井每一層都有魚 */
 const SCHOOL_SEG = 70
+const SCHOOL_H = 80
+/** 最多幾隻（GPU 版的貼圖留這麼多） */
+export const FISH_MAX = 256
 
 export interface Fish {
   x: number
@@ -136,22 +140,26 @@ export interface Fish {
   dir: number
 }
 
-/** x0～x1 附近每一群魚現在的位置（寫進 out，回傳幾隻） */
-export function fishNear(terrain: Terrain, x0: number, x1: number, t: number, out: Fish[]): number {
+/** (x0～x1, y0～y1) 附近每一群魚現在的位置（寫進 out，回傳幾隻） */
+export function fishNear(terrain: Terrain, x0: number, x1: number, y0: number, y1: number, t: number, out: Fish[]): number {
   let n = 0
-  for (let s = Math.floor(x0 / SCHOOL_SEG) - 1; s <= Math.floor(x1 / SCHOOL_SEG) + 1; s++) {
+  const s1 = Math.floor(x1 / SCHOOL_SEG) + 1
+  const j0 = Math.floor(y0 / SCHOOL_H)
+  const rows = Math.floor(y1 / SCHOOL_H) - j0 + 1
+  for (let s = Math.floor(x0 / SCHOOL_SEG) - 1, j = j0; s <= s1; j + 1 < j0 + rows ? j++ : ((j = j0), s++)) {
     // 直接呼叫 hash1（不在迴圈裡建小函式：每一步都建會一直配置記憶體）
-    const sd = terrain.seed + 313
+    const sd = terrain.seed + 313 + (terrain.layered ? 101 * j : 0)
     if (hash1(s * 8, sd) > 0.55) continue
     const bx = (s + 0.5) * SCHOOL_SEG
-    const by = terrain.centerY(bx) + (hash1(s * 8 + 1, sd) - 0.5) * terrain.halfH(bx) * 0.8
+    if (!terrain.lane(bx, j * SCHOOL_H, (j + 1) * SCHOOL_H)) continue
+    const by = terrain.laneY + (hash1(s * 8 + 1, sd) - 0.5) * terrain.laneH * 0.8
     const ph = hash1(s * 8 + 2, sd) * 6.28
     const sw = Math.sin(t * 0.05 + ph)
     const cx = bx + 16 * sw
     const cy = by + 2.5 * Math.sin(t * 0.13 + ph * 2)
     const dir = Math.cos(t * 0.05 + ph) >= 0 ? 1 : -1
     const count = 7 + Math.floor(hash1(s * 8 + 3, sd) * 10)
-    for (let k = 0; k < count; k++) {
+    for (let k = 0; k < count && n < FISH_MAX; k++) {
       const a = hash1(s * 64 + k, 71) * 6.28
       const rr = Math.sqrt(hash1(s * 64 + k, 72))
       const f = out[n] ?? (out[n] = { x: 0, y: 0, dir: 1 })

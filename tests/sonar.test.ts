@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BINS, binOf, cast, echoDecay, echoDecayFast, echoNotes, LIFE, Ping, RANGE, ringAmp, ringProfile, SHADOW, SPEED, updateEcho } from '../src/core/sonar'
-import { CHUNK, CHUNK_M, Terrain, TEX, Y0 } from '../src/core/terrain'
+import { CHUNK, CHUNK_H, CHUNK_HM, CHUNK_M, Terrain, TEX, Y0 } from '../src/core/terrain'
 import { World } from '../src/core/world'
 
 describe('聲納', () => {
@@ -108,16 +108,17 @@ describe('聲納', () => {
     const y = t.pathY(x)
     const p = new Ping(1, x, y, 0)
     cast(p, t)
-    for (let k = 0; k <= Math.floor(((x + 80) / CHUNK_M)); k++) t.chunk(k)
+    t.prefetch(0, x + 80, y - 80, y + 80, Infinity)
     for (let s = 0.1; s <= 3; s += 0.1) updateEcho(t, p, s)
     // 正上方的岩壁：被打到了
     const up = p.hit[binOf(0, 1)]
-    const ch = t.chunk(Math.floor(x / CHUNK_M))
-    const a = Math.floor((x - Math.floor(x / CHUNK_M) * CHUNK_M) / TEX)
+    const k = Math.floor(x / CHUNK_M)
+    const a = Math.floor((x - k * CHUNK_M) / TEX)
     let found = false
     for (let d = up - 0.5; d < up + 1.5; d += TEX) {
       const b = Math.floor((y + d - Y0) / TEX)
-      if (ch.echoA[b * CHUNK + a] > 0) found = true
+      const j = Math.floor(b / CHUNK_H)
+      if (t.chunk(k, j).echoA[(b - j * CHUNK_H) * CHUNK + a] > 0) found = true
     }
     expect(found).toBe(true)
   })
@@ -131,21 +132,24 @@ describe('聲納', () => {
       off.step(1 / 60)
     }
     const k0 = Math.floor(on.sub.x / CHUNK_M)
+    const j0 = Math.floor((on.sub.y - Y0) / CHUNK_HM)
+    const near: [number, number][] = []
+    for (let k = k0 - 1; k <= k0 + 1; k++) for (let j = j0 - 1; j <= j0 + 1; j++) near.push([k, j])
     expect(on.pingCount).toBeGreaterThan(1)
-    for (let k = k0 - 1; k <= k0 + 1; k++) expect(off.terrain.chunk(k).echoA.length).toBe(0)
+    for (const [k, j] of near) expect(off.terrain.chunk(k, j).echoA.length).toBe(0)
     off.setEcho(true)
-    /** 第 k 塊的第 i 點現在看起來多亮（暗到看不見的當成 0） */
-    const seen = (w: World, k: number, i: number): number => {
-      const ch = w.terrain.chunk(k)
+    /** 第 k 欄第 j 排那一塊的第 i 點現在看起來多亮（暗到看不見的當成 0） */
+    const seen = (w: World, k: number, j: number, i: number): number => {
+      const ch = w.terrain.chunk(k, j)
       const v = ch.echoA.length > 0 && ch.echoA[i] > 0 ? ch.echoA[i] * echoDecay(w.t - ch.echoT[i]) : 0
       return v < 0.02 ? 0 : v
     }
     let lit = 0
     let bad = 0
-    for (let k = k0 - 1; k <= k0 + 1; k++) {
-      for (let i = 0; i < on.terrain.chunk(k).echoA.length; i++) {
-        const a = seen(on, k, i)
-        const b = seen(off, k, i)
+    for (const [k, j] of near) {
+      for (let i = 0; i < on.terrain.chunk(k, j).echoA.length; i++) {
+        const a = seen(on, k, j, i)
+        const b = seen(off, k, j, i)
         if (a > 0 || b > 0) lit++
         if (Math.abs(a - b) > 0.05) bad++
       }

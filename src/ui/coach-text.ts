@@ -16,6 +16,30 @@ export const COACH_KEYS: Record<number, string> = {
   [TIP.GOAL]: '快到了：開進粉紅色的圈就過關',
 }
 
+/**
+ * 進關卡的時候，這一關有兩、三隻千眼才多這一行（通常一隻，不用講，遇到了再教）：
+ * 先知道的話聲納會省著用，躲過一隻也不會以為沒事了
+ */
+export const packLine = (n: number): string => `這一關有 ${n} 隻千眼，聲納省著用`
+
+/**
+ * 正式關卡第一次吵到千眼（core/level/eyes.ts）：教一次就好。自動聲納是預設開著的，不關掉的話每五秒叫牠一次，
+ * 可是沒有人會想到牠是被聲納吵醒的。自動聲納本來就關著（或照著關掉了）的時候換成 EYES_QUIET
+ */
+const EYES_WHY = '\n牠聽得到聲納，也聽得到螺旋槳'
+export const EYES_KEYS = `按 P 關掉自動聲納，慢慢開過去${EYES_WHY}`
+export const EYES_TOUCH = `點右下的「自動」關掉自動聲納，慢慢開過去${EYES_WHY}`
+export const EYES_QUIET = `先別發聲納，慢慢開過去${EYES_WHY}`
+/**
+ * 第一次被咬、剩一隻小眼睛跟著船（TAIL）：沒有人會想到要停下來（直覺是趕快跑，可是牠比船快），也只教一次。
+ * 自動聲納還開著的話先講怎麼關；跟丟了以後（ROAM、巡邏）換成 TAIL_WAIT，不然一看牠離開就馬上開走，又被發現
+ */
+const TAIL_WHY = '\n身體長回來以後會再撞，咬滿三口船就壞了'
+export const TAIL_KEYS = `停下來，按 P 關掉自動聲納，牠就找不到你${TAIL_WHY}`
+export const TAIL_TOUCH = `停下來，點右下的「自動」關掉自動聲納，牠就找不到你${TAIL_WHY}`
+export const TAIL_QUIET = `停下來、別發聲納，牠就找不到你${TAIL_WHY}`
+export const TAIL_WAIT = '牠跟丟了：先不要動\n等牠游遠、回去睡了再走'
+
 export const COACH_TOUCH: Record<number, string> = {
   [TIP.MOVE]: '左手拖搖桿開船，往上面粉紅色箭頭的方向走\n玩過了：左上 ≡ → 選關',
   [TIP.PING]: '點右下的 PING 發聲納：聲波碰到岩壁會亮起來\n發完要充電 3 秒',

@@ -18,7 +18,7 @@
  * 兩種通道中間的岩石照離哪一種近，交界彎彎曲曲（跟前景冰牆的範圍一樣）：不會結到隔壁火山的牆上
  */
 import { clamp, fbm2, hash1, smoothstep } from '../noise'
-import { DMAX, TMAT, Y0, Y1, type Shape } from '../terrain'
+import { DMAX, TMAT, type Shape } from '../terrain'
 import { allSegs, type Box, type Charge, CHG_EDGE, ED, EL, ER, EU, type LevelPlan, type Ore, ORE_EDGE, type Seg, STYLE, type Zone, yOn } from './plan'
 
 /** 地形特徵影響多遠（跟 terrain.ts 的 REACH 一樣：距離記到 DMAX 為止） */
@@ -170,8 +170,8 @@ export class CaveShape implements Shape {
   mat = 0
   /** 這一點到岩石至少多遠：在核心裡面的話是到核心邊緣的距離（核心一定是水） */
   clear = 0
-  lo = Y0
-  hi = Y1
+  lo = 0
+  hi = 0
   /** 每一段（路線 + 支線）的「看得到的洞穴」、「核心」 */
   private readonly vis: Sweep[] = []
   private readonly core: Sweep[] = []
@@ -509,16 +509,29 @@ export class CaveShape implements Shape {
   }
 
   /**
-   * 路線（或支線）在 x 的一段：好幾層都有的話照 x 所在的那 70 公尺（魚群一群一格）用雜湊挑一層，
-   * 魚才會出現在每一層，不是只在最先蓋的那一條（沒有就 null）
+   * 路線（或支線）在 x、高度 y0～y1 之間的一段：好幾段都有的話照 x 所在的那 70 公尺（魚群一群一格）用雜湊挑一段，
+   * 不是只在最先蓋的那一條（沒有就 null）
    */
-  private segAt(x: number): Seg | null {
+  private segAt(x: number, y0 = -Infinity, y1 = Infinity): Seg | null {
     let n = 0
-    for (const s of this.flat) if (x >= Math.min(s.ax, s.bx) && x <= Math.max(s.ax, s.bx)) n++
+    for (const s of this.flat) if (x >= Math.min(s.ax, s.bx) && x <= Math.max(s.ax, s.bx) && yOn(s, x) >= y0 && yOn(s, x) < y1) n++
     if (n === 0) return null
     let k = Math.floor(hash1(Math.floor(x / 70), this.plan.seed + 7) * n)
-    for (const s of this.flat) if (x >= Math.min(s.ax, s.bx) && x <= Math.max(s.ax, s.bx) && k-- === 0) return s
+    for (const s of this.flat) {
+      if (x >= Math.min(s.ax, s.bx) && x <= Math.max(s.ax, s.bx) && yOn(s, x) >= y0 && yOn(s, x) < y1 && k-- === 0) return s
+    }
     return null
+  }
+
+  readonly layered = true
+  laneY = 0
+  laneH = 0
+  lane(x: number, y0: number, y1: number): boolean {
+    const s = this.segAt(x, y0, y1)
+    if (!s) return false
+    this.laneY = yOn(s, x) + (EU - ED) / 2
+    this.laneH = (EU + ED) / 2 + s.padY
+    return true
   }
 
   centerY(x: number): number {
