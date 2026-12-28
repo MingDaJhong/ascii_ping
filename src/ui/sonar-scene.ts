@@ -40,6 +40,7 @@
  * &save 有這些參數的時候也存進度（?level=3&at=900&save 開進信標，再開 ?level=3 看它接不接得起來）、
  * ?level=3&eyes=1 直接放到第 1 隻千眼的地盤前面（有兩、三隻的話 eyes=2、3 是第二、三隻；core/level/eyes.ts），&bites=2 牠已經咬過兩口，
  * ?beast=1（1～4，&skin=1～5）海怪的造型預覽（試作，core/beast.ts；只有 CPU 版畫得出來），
+ * ?talk 跟異文用探照燈對話的試玩（試作，talk-scene.ts、core/talk.ts；還沒放進關卡，只有 CPU 版畫得出來），
  * ?fault=tangle,breach,ice=0.6（&sev=3）直接讓它故障（heat：過熱停機，看重新啟動以後的引擎餘熱；maul：被千眼咬壞，要補兩輪）。?lite=1 簡化的地形（手機預設開；?lite=0 關）
  */
 import { Classic } from '../core/classic'
@@ -89,6 +90,7 @@ import { HullMark } from './hull-mark'
 import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
+import type { TalkScene } from './talk-scene'
 import { TouchControls } from './touch-ui'
 import { WorldSound } from './world-sound'
 
@@ -136,7 +138,9 @@ const BEAT_R = 90
  * 除錯、截圖用的網址參數：有其中一個的話不看、也不改記住的設定（畫質、密度、聲音、模式），
  * 不然同一個網址在不同的人、不同的時候打開會不一樣，沒辦法比
  */
-const TEST_PARAMS = ['seed', 'x', 't', 'at', 'eyes', 'bites', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite', 'beast', 'skin']
+const TEST_PARAMS = ['seed', 'x', 't', 'at', 'eyes', 'bites', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite', 'beast', 'skin', 'talk']
+/** ?talk 從哪裡開始（公尺，種子 1）：前面是峽谷最寬的一段，船和異文四周都是空的 */
+const TALK_X = 738
 /** 閘門鎖好以後幾秒才出現結算的卡片 */
 const CARD_WAIT = 0.9
 /** 過關以後幾秒才可以按鍵跳過進港 */
@@ -417,6 +421,8 @@ export class SonarScene {
   private loadTip = h('div', { class: 'ltip empty' }, '加到主畫面就能全螢幕玩：步驟在左上的選單 ≡ 裡')
   private loadEl = h('div', { class: 'loading', 'aria-live': 'polite' },
     h('div', { class: 'lbox' }, this.loadTitle, this.loadBar, this.loadWhat, this.loadTip))
+  /** 跟異文對話的試玩（?talk，用到才下載） */
+  private talk: TalkScene | null = null
   private banner = h('div', { class: 'banner' })
   private perf = h('div', { class: 'perf' })
   private offFs: () => void
@@ -438,8 +444,8 @@ export class SonarScene {
     const hq = q.get('hi') as Quality | null
     if (hq && QUALITIES.includes(hq)) this.quality = hq
     this.gpuOn = q.get('gpu') !== '0'
-    // 海怪的造型預覽（preview()）：只有 CPU 版、精緻模式畫得出來
-    if (q.has('beast')) {
+    // 海怪的造型預覽（preview()）、跟異文對話：只有 CPU 版、精緻模式畫得出來
+    if (q.has('beast') || q.has('talk')) {
       this.gpuOn = false
       if (this.quality === 'orig') this.quality = 'ascii'
       // CPU 畫 2.5× 只有十幾格，看不出動起來的樣子
@@ -457,7 +463,7 @@ export class SonarScene {
       if (k >= 0) this.density = k
     }
     this.seed = Number(q.get('seed')) || 1
-    this.startX = Number(q.get('x')) || 0
+    this.startX = Number(q.get('x')) || (q.has('talk') ? TALK_X : 0)
     const lv = q.get('level')
     // ?level=7 玩地形 7（可以重玩同一個）；只有 ?level 的話隨機抽一個
     if (this.remember && kept) {
@@ -550,9 +556,13 @@ export class SonarScene {
       },
       // 觸控的 PING 只發聲納：要抓時機的故障在觸控板上用手勢修（載入中不發：聲納會一下子把沒算的地形全算完）
       ping: () => {
-        if (!this.loading) this.world.pingNow()
+        if (this.loading) return
+        if (this.talk?.on) this.talk.press()
+        else this.world.pingNow()
       },
-      light: () => this.toggleLight(),
+      light: () => {
+        if (!this.talk?.on) this.toggleLight()
+      },
       auto: () => this.toggleAuto(),
       idle: () => this.toggleMenu(false),
       onSub: (x, y) => this.onSub(x, y),
@@ -563,6 +573,15 @@ export class SonarScene {
       h('div', {}, '橫著拿'))
     // 平常用不到，網址寫了才下載
     if (q.has('beast')) void import('../core/beast').then((m) => hud.append(this.preview(m, Number(q.get('beast')) || 1, Number(q.get('skin')) || 0)))
+    if (q.has('talk')) {
+      void import('./talk-scene').then((m) => {
+        const T = (this.talk = new m.TalkScene(this.sound, () => this.toggleSound()))
+        this.renderer.show = T.show
+        hud.append(T.el, T.panel)
+        T.bindLamp(this.touch.lightBtn)
+        T.begin(this.world)
+      })
+    }
     if (q.has('sounds')) {
       void import('./sound-test').then((m) => this.root.append(m.soundTest(this.sound, () => this.toggleSound())))
     }
@@ -699,6 +718,7 @@ export class SonarScene {
     w.sub.light = old.sub.light
     this.world = w
     this.fromT = w.t
+    this.talk?.begin(w)
     this.markTicks()
     this.heard = w.pingCount
     this.notes.length = 0
@@ -1161,6 +1181,12 @@ export class SonarScene {
     else if (name === 'tab') this.toggleChart(true)
     // 選單開著（暫停）：開船、發聲納的鍵不算（擋掉捲動就好）
     else if (this.menuOpen && (name in STEER || name === 'space')) return true
+    // 跟異文對話：空白鍵不發聲納（說完了才用來再來一輪）、L 按住燈才亮（停著的時候不算）
+    else if (this.talk?.on && (name === 'space' || name === 'l')) {
+      if (!this.live()) return true
+      if (name === 'l') this.talk.lamp(true)
+      else this.talk.press()
+    }
     else if (name in STEER) {
       this.held.add(name)
       this.steer()
@@ -1198,6 +1224,7 @@ export class SonarScene {
     this.manual.keyUp(name)
     // 螺旋槳試轉：放開空白鍵的那一下（轉速在綠色那一段的話校正一次）
     if (name === 'space') this.world.release('space')
+    if (name === 'l') this.talk?.lamp(false)
     if (!this.held.delete(name)) return
     this.steer()
   }
@@ -1206,6 +1233,7 @@ export class SonarScene {
   releaseAll(): void {
     // 螺旋槳試轉到一半：不是玩家放開的，不算（不然切出去一下就失敗）
     this.world.faults.spinStop()
+    this.talk?.drop()
     this.held.clear()
     this.touch.releaseAll()
     this.steer()
@@ -1362,10 +1390,12 @@ export class SonarScene {
       while (dt > 1e-6) {
         const s = Math.min(dt, 1 / 30)
         this.bot?.drive(w)
+        this.talk?.drive(w)
         w.step(s)
+        this.talk?.step(w, s)
         dt -= s
       }
-    }
+    } else if (!this.live()) this.talk?.drop()
     this.last = now
     this.saveMark()
     // 觸控的搶修：冰的裂痕癒合、按住重新開機充電（照世界走了多久：暫停的時候不動）；搖桿旁邊的提示、震動
@@ -1567,6 +1597,7 @@ export class SonarScene {
     // 鍵盤：要按的鍵、規則（keys.ts）；觸控：要做的手勢、在哪裡做（gesture-prompt.ts）。另一種的 CSS 藏起來
     if (inputMode() === 'keyboard') this.keys.update(w, this.stage.box, false)
     else this.gest.update(w, this.stage.box, this.touch.repair)
+    this.talk?.update(w, this.stage.box)
   }
 
   /**

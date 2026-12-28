@@ -6,6 +6,23 @@ import { BED, type Sound } from '../platform/audio'
 import { bindTap } from '../platform/input'
 import { h } from './stage'
 
+let tuning = 0
+/** 對頻：len 秒裡從差很遠調到疊準，再響一下（越準顫得越慢；調越久越小聲） */
+const tuneIn = (len: number) => (s: Sound): void => {
+  const t0 = performance.now()
+  // 上一顆還在響就按：換成這一顆，不要兩個搶同一個音
+  window.clearInterval(tuning)
+  tuning = window.setInterval(() => {
+    const t = (performance.now() - t0) / 1000
+    if (t < len + 0.3) s.duet(118, 118 + 24 * Math.max(0, 1 - t / len) ** 1.6, 0.75, 0.75, t)
+    else {
+      s.duet(0)
+      s.good()
+      window.clearInterval(tuning)
+    }
+  }, 30)
+}
+
 const SOUNDS: readonly [string, readonly [string, (s: Sound) => void][]][] = [
   ['聲納', [
     ['ping', (s) => s.ping()],
@@ -72,6 +89,14 @@ const SOUNDS: readonly [string, readonly [string, (s: Sound) => void][]][] = [
     ['叫聲', (s) => s.cry(30)],
     ['脈動', (s) => s.beat(0.8)],
     ['咬到', (s) => s.bite()],
+  ]],
+  ['異文', [
+    ['嗡：短', (s) => s.hum(0.18)],
+    ['嗡：長', (s) => s.hum(0.54)],
+    ['對頻：一般人', tuneIn(2.4)],
+    ['對頻：調很久', tuneIn(8)],
+    ['念力抓住船', (s) => s.seize()],
+    ['聽懂了', (s) => s.heed()],
   ]],
 ]
 

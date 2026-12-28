@@ -591,6 +591,191 @@ html[data-input="touch"] .menu-btn {
 }
 
 /*
+ * 跟異文用燈對話的試玩（ui/talk-scene.ts）：跟鍵帽同一個位置、同一套樣子，一個字一格。
+ * 粉紅色只給異文的東西用（牠的波、牠的字、牠身體中間浮出來的大字都是這個顏色），綠色是你的
+ */
+.keys.talk {
+  --k-rune: #ff60d6;
+}
+
+.talk .tline {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.3em;
+}
+
+.talk .tcol {
+  /* 固定寬度：解出來的閃法有長有短，寬度跟著變的話整排會左右跳 */
+  width: 3.7em;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2em;
+  color: var(--k-dim);
+}
+
+.talk .tbox {
+  position: relative;
+}
+
+.talk .tframe {
+  display: block;
+  white-space: pre;
+  line-height: 1;
+  background: var(--k-bg);
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+
+.talk svg {
+  display: block;
+  fill: currentColor;
+}
+
+.talk .tbox > svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.85em;
+  height: 1.7em;
+  transform: translate(-50%, -50%);
+}
+
+.talk .wait {
+  opacity: 0.45;
+}
+
+.talk .heard .tbox > svg {
+  color: var(--k-rune);
+  opacity: 0.8;
+}
+
+.talk .done {
+  color: #6fdca8;
+}
+
+/* 怎麼閃：短的一小格、長的一長格。按著燈的時候從左邊填滿，填滿了就是夠長了 */
+.talk .tcode {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25em;
+  height: 0.8em;
+}
+
+.talk .pip {
+  position: relative;
+  width: 0.55em;
+  height: 0.55em;
+  border: 1px solid currentColor;
+  background: var(--k-bg);
+  color: var(--k-dim);
+}
+
+.talk .pip.long {
+  width: 1.65em;
+}
+
+.talk .pip > b {
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.talk .pip.next {
+  color: var(--k-hi);
+  box-shadow: 0 0 6px var(--k-glow);
+  animation: cap-bob 0.5s steps(2, jump-none) infinite alternate;
+}
+
+.talk .pip.live {
+  color: #fff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.7);
+}
+
+.talk .pip.ok {
+  color: #6fdca8;
+}
+
+.talk.good .done,
+.talk.good .pip.ok {
+  color: #7dffc0;
+}
+
+.talk.bad .done,
+.talk.bad .pip {
+  color: #ff6a5a;
+}
+
+/* 對頻（ui/tune-view.ts）：示波器一條，方向鍵在兩邊；底下的字從散開的點慢慢拼起來 */
+.talk .twrow {
+  display: flex;
+  align-items: center;
+  gap: 0.3em;
+}
+
+.talk .twave {
+  display: block;
+  width: 13em;
+  height: 3em;
+  border: 1px solid var(--k-dim);
+  background: var(--k-bg);
+}
+
+/* 疊準了：框跟著亮，先不要再按 */
+.talk .twave.hot {
+  border-color: #fff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.45);
+}
+
+/* 用不到的方向鍵留著位置：波一直在正中間 */
+.talk .cap.gone {
+  visibility: hidden;
+}
+
+/* 寬 2.4em 裡字佔 0.85em：跟拼好以後換上去的 SVG 一樣大（tune-view.ts 的 LETTER_K） */
+.talk .tnoise {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2.4em;
+  height: 2.1em;
+  transform: translate(-50%, -50%);
+}
+
+/* 試玩的面板：跳句子、開聲音，看花了多久、錯幾次 */
+.tpanel {
+  position: absolute;
+  left: 50%;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  max-width: 70%;
+  z-index: 5;
+}
+
+.tpanel > button {
+  pointer-events: auto;
+  padding: 0.35em 0.8em;
+  border: 1px solid var(--dim);
+  background: rgba(0, 0, 0, 0.75);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tpanel .tstat {
+  padding: 0.2em 0.5em;
+  background: rgba(0, 0, 0, 0.6);
+  color: var(--dim);
+}
+
+/*
  * 船上的警示圖標（ui/marks.ts）：/!\ 標在壞掉的地方（螺旋槳、舵、破洞、船殼、船頭的燈）。
  * 位置由程式寫 transform（那一點），裡面再往左上移一半：圖標的中心對著那一點
  */
@@ -1388,7 +1573,7 @@ html[data-input="touch"] .switches {
 html[data-input="keyboard"] .touch,
 html[data-input="keyboard"] .keys.gest,
 html[data-input="keyboard"] .weld,
-html[data-input="touch"] .keys:not(.gest) {
+html[data-input="touch"] .keys:not(.gest, .talk) {
   display: none;
 }
 

@@ -72,6 +72,14 @@ const MORSE = ['-.-. --.-', '--.- .-. ...-', '--.- - ....', '--.- ... .-..', '--
 const DIT = 0.075
 const MORSE_F = 540
 
+/**
+ * 跟異文對頻的音：比牠說話的「嗡」小聲一點（以前比牠還大聲，使用者說一直播很煩），
+ * 而且這一句調得越久越小聲：一般人兩秒多就疊準，大部分都聽得到；手感不好、要調比較久的人，四秒以後只剩背景的聲音，
+ * 不要一直被這個音追著
+ */
+const DUET_VOL = 0.06
+const duetFade = (sec: number): number => 1 - 0.85 * Math.min(1, Math.max(0, (sec - 1.5) / 2.5))
+
 export class Sound {
   private ctx: AudioContext | null = null
   private master: GainNode | null = null
@@ -104,6 +112,8 @@ export class Sound {
   /** 試聽（solo）：只讓第幾種底響、響到什麼時候（AudioContext 的時間） */
   private soloK = -1
   private soloV = 1
+  /** 對頻的兩個音（用到才做，停了就拆掉） */
+  private duo: { its: OscillatorNode[]; mine: OscillatorNode[]; a: GainNode; b: GainNode; g: GainNode } | null = null
   private soloEnd = 0
   /** 網頁切到背景了（sleep） */
   private asleep = false
@@ -511,6 +521,116 @@ export class Sound {
     for (const s of [o, wob]) {
       s.start(t0)
       s.stop(t0 + T + 0.05)
+    }
+  }
+
+  /**
+   * 異文說話的一聲「嗡」（跟牠身體亮起來同一段時間，len 秒）：像大變壓器，五十幾赫茲的兩個音差一點點、疊在一起打架，
+   * 再很快地抖。低沉、有壓迫感，不要亮亮的電子音（短的聽起來會像「嘟」）
+   */
+  hum(len: number): void {
+    const v = this.voice(0.42, 640, 0.6)
+    if (!v) return
+    const { ctx, out, t0 } = v
+    const end = t0 + len
+    const e = ctx.createGain()
+    e.gain.setValueAtTime(0.0001, t0)
+    e.gain.exponentialRampToValueAtTime(1, t0 + 0.03)
+    e.gain.setValueAtTime(1, end)
+    e.gain.exponentialRampToValueAtTime(0.0001, end + 0.14)
+    const am = ctx.createGain()
+    am.gain.value = 0.68
+    const lfo = ctx.createOscillator()
+    lfo.frequency.value = 24
+    const depth = ctx.createGain()
+    depth.gain.value = 0.32
+    lfo.connect(depth).connect(am.gain)
+    am.connect(e).connect(out)
+    lfo.start(t0)
+    lfo.stop(end + 0.2)
+    for (const [type, f, a] of [['sawtooth', 54, 0.5], ['sawtooth', 58, 0.42], ['square', 109, 0.13], ['triangle', 163, 0.16]] as const) {
+      const o = ctx.createOscillator()
+      o.type = type
+      // 每一聲的尾巴往下沉一點
+      o.frequency.setValueAtTime(f, t0)
+      o.frequency.setValueAtTime(f, end)
+      o.frequency.exponentialRampToValueAtTime(f * 0.86, end + 0.14)
+      const g = ctx.createGain()
+      g.gain.value = a
+      o.connect(g).connect(am)
+      o.start(t0)
+      o.stop(end + 0.2)
+    }
+  }
+
+  /**
+   * 跟異文對頻：牠的音、你的音一起一直響，調波的時候每一格叫一次（its、mine 赫茲；a、b 各自多大聲 0～1）。
+   * 兩個音差一點點的時候會一顫一顫，差幾赫茲就一秒顫幾下（拍音，真的物理）：越準顫得越慢，疊準了變成一個乾淨的音。
+   * sec：這一句調幾秒了（照 duetFade 越來越小聲）。its 是 0 = 停
+   */
+  duet(its: number, mine = 0, a = 1, b = 1, sec = 0): void {
+    const ctx = this.ctx
+    if (its <= 0 || !this.on || !ctx || !this.master) {
+      const D = this.duo
+      if (!D || !ctx) return
+      this.duo = null
+      D.g.gain.setTargetAtTime(0, ctx.currentTime, 0.09)
+      for (const o of [...D.its, ...D.mine]) o.stop(ctx.currentTime + 0.6)
+      return
+    }
+    const now = ctx.currentTime
+    if (!this.duo) {
+      const g = ctx.createGain()
+      g.gain.value = 0
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 560
+      lp.connect(g).connect(this.master)
+      const one = (f: number): { o: OscillatorNode[]; v: GainNode } => {
+        const v = ctx.createGain()
+        v.connect(lp)
+        // 鋸齒波：低沉、有變壓器的嗡嗡感；加一個兩倍頻的，小喇叭也聽得到在顫
+        const o = [1, 2].map((k) => {
+          const s = ctx.createOscillator()
+          s.type = k === 1 ? 'sawtooth' : 'triangle'
+          s.frequency.value = f * k
+          s.connect(v)
+          s.start(now)
+          return s
+        })
+        return { o, v }
+      }
+      const p = one(its)
+      const q = one(mine)
+      this.duo = { its: p.o, mine: q.o, a: p.v, b: q.v, g }
+    }
+    const D = this.duo
+    for (let k = 0; k < 2; k++) {
+      D.its[k].frequency.setTargetAtTime(its * (k + 1), now, 0.02)
+      D.mine[k].frequency.setTargetAtTime(mine * (k + 1), now, 0.02)
+    }
+    D.g.gain.setTargetAtTime(DUET_VOL * duetFade(sec), now, 0.12)
+    D.a.gain.setTargetAtTime(a, now, 0.03)
+    D.b.gain.setTargetAtTime(b, now, 0.03)
+  }
+
+  /** 被異文的念力抓住：整艘船突然變重，一股很低的壓力壓過來（不要吱嘎聲） */
+  seize(): void {
+    const v = this.voice(0.9, 420, 0.5)
+    if (!v || !this.brown) return
+    const { ctx, out, t0 } = v
+    this.note(ctx, out, 'sine', 92, 31, 0.7, t0, 1.7, 0.12)
+    this.note(ctx, out, 'sawtooth', 61, 40, 0.12, t0, 1.3, 0.3)
+    this.hush(ctx, out, this.brown, 90, 260, 0.8, 2.4, t0, 1.5, 0.5)
+  }
+
+  /** 異文聽懂了：一聲長的嗡，底下慢慢疊上高五度的音（滿意，不是警告） */
+  heed(): void {
+    const v = this.voice(0.4, 760, 0.55)
+    if (!v) return
+    const { ctx, out, t0 } = v
+    for (const [f, a, at] of [[54, 0.5, 0], [54.7, 0.42, 0], [81, 0.34, 0.22], [108.6, 0.22, 0.44], [162, 0.12, 0.62]]) {
+      this.note(ctx, out, 'sawtooth', f, f, a, t0 + at, 1.75 - at, 0.24)
     }
   }
 

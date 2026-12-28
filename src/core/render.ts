@@ -44,7 +44,6 @@ import { newSmokeCell, smokeCover, smokeDim, smokeFill, smokeFrame, smokeOver, s
 import { newRock, type Puff, PUFF_BIG, puffAt, puffsFor, rockAt, type RockHit, rockOf } from './level/rock'
 import { BODY_MID } from './level/plan'
 import { EyeSkin } from './level/eyeskin'
-import type { BeastShow } from './beast'
 import type { World } from './world'
 
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
@@ -333,8 +332,8 @@ function beamBox(aim: Aim, v: View, W: number, H: number, out: Float64Array): vo
 
 export class Renderer {
   field: Field = makeField(1, 1)
-  /** 海怪的造型預覽（?beast，只有 CPU 版畫得出來） */
-  show: BeastShow | null = null
+  /** 試作的怪物：造型預覽（?beast）、跟異文對話（?talk）。只有 CPU 版畫得出來 */
+  show: { draw(f: Field, x0: number, y0: number, mps: number, beam: Float32Array, w: World): void } | null = null
   /** 千眼（level/eyeskin.ts） */
   private readonly eyes = new EyeSkin()
   /** 探照燈每一格的光：照在海水裡的東西（海雪、魚、氣泡）、照在岩石上（照得進去一點）、水裡看得到的光柱 */
