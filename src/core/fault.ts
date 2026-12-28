@@ -44,9 +44,6 @@ export type FaultKey = 'left' | 'right' | 'up' | 'down' | 'space'
 /** 舵卡死的順序：0 ←、1 →、2 ↑、3 ↓ */
 export const SEQ_KEYS: readonly FaultKey[] = ['left', 'right', 'up', 'down']
 
-export const FAULT_NAME = ['螺旋槳纏住', '船殼冰封', '舵卡死', '系統當機', '船殼破洞', '螺旋槳損壞', '過載斷電']
-export const SEV_NAME = ['', '輕微', '嚴重', '危急']
-
 /** 纏住：↑ ↓ 按幾下才甩得掉 */
 export const NEED_TANGLE = [0, 8, 12, 16]
 /** 冰封：空白鍵抓準幾次 */
@@ -116,7 +113,7 @@ export const SPIN_OVER = 0.08
 /** 破洞的大小（半徑，公尺；畫面用） */
 export const HOLE_R = [0, 0.55, 0.8, 1.05]
 /**
- * 鍵盤一次修一種（focus）：照這個順序，前面的修好了才換下一種（提示一次只演一種，按鍵也只算這一種：看不到的那一種不會被按到）。
+ * 一次修一種（focus，鍵盤、觸控一樣）：照這個順序，前面的修好了才換下一種（提示一次只演一種，按鍵也只算這一種：看不到的那一種不會被按到）。
  * 破洞最先（一直在進水）；過載斷電整艘沒電，什麼都不能動；當機最後（會自己恢復）
  */
 export const KEY_ORDER: readonly number[] = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.PROP, FAULT.JAM, FAULT.TANGLE, FAULT.POWER]
@@ -399,7 +396,7 @@ export class Faults {
     this.powerLeft = 0
   }
 
-  /** 鍵盤現在修哪一種（KEY_ORDER 裡第一個有的；沒有是 -1）。一次只修一種：提示只演這一種、按鍵只算這一種 */
+  /** 現在修哪一種（鍵盤、觸控一樣；KEY_ORDER 裡第一個有的；沒有是 -1）。一次只修一種：提示只演這一種、按鍵和手勢只算這一種 */
   get focus(): number {
     for (const k of KEY_ORDER) if (this.sev[k] > 0) return k
     return -1

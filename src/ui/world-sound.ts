@@ -1,0 +1,252 @@
+/**
+ * 關卡裡的聲音什麼時候響（怎麼合成在 platform/audio.ts；ping、回波、千眼在 sonar-scene.ts）。
+ *
+ * 每一格看世界的狀態跟上一格哪裡不一樣：撞到了、噴了、壞了、修好了、撿到了……響一次；
+ * 火山、熱泉、進水、抽水機是一直響著的底，大小照離船多遠。聽得出來的事就不用一直盯著看：
+ * 火山快噴的時候地面先隆隆響，噴了才是一聲巨響；熱泉嘶嘶聲變大就是噴著，安靜了可以過。
+ *
+ * 自己的馬達照螺旋槳轉多快；基地的無線電偶爾響一下，越靠近據點越清楚。
+ * 聲音關著的時候狀態照樣往前記，打開的時候不會補響以前的；暫停（選單、海圖、說明）的時候底要停。
+ * 每一格都跑：不配置記憶體
+ */
+import { FAULT, NFAULT } from '../core/fault'
+import { newVentNow, newVolcNow, ventNow, volcNow } from '../core/level/env'
+import { BODY_MID } from '../core/level/plan'
+import type { World } from '../core/world'
+import { BED, NBED, type Sound } from '../platform/audio'
+
+/** 火山、熱泉多遠以內聽得到（公尺）；兩倍遠大約剩幾成（指數的距離） */
+const VOLC_FAR = 260
+const VOLC_K = 75
+const VENT_FAR = 90
+const VENT_K = 24
+/** 撞擊：損傷 HIT_FULL 以上算最重的一下；擦到岩壁不扣損傷的時候，撞進去的速度（m/s）多少才有聲音；兩下至少隔幾秒 */
+const HIT_FULL = 0.22
+const TOUCH_V = 0.9
+const HIT_GAP = 0.28
+/** 螺旋槳轉多快（弧度／秒，world.ts 的 propSpeed）算全速 */
+const PROP_FULL = 12
+/** 基地的無線電、遠遠的悶響平均隔幾秒一次 */
+const RADIO_EVERY = 45
+const FAR_EVERY = 41
+/** 進水的水壓：幾公尺深以上開始變大、到幾公尺最大（最小的時候也已經很猛：使用者要的） */
+const PRESS_D0 = 400
+const PRESS_D1 = 1700
+/** 船底被燙一直一點一點扣：聲音至少隔幾秒 */
+const GROAN_GAP = 1.1
+
+/** 過關以後不響的底 */
+const DANGER_BEDS = [BED.RUMBLE, BED.HISS, BED.LEAK, BED.PUMP] as const
+
+export class WorldSound {
+  private readonly sound: Sound
+  private readonly vn = newVentNow()
+  private readonly cn = newVolcNow()
+  /** 每一座火山上一格是不是正在噴 */
+  private erupting = new Uint8Array(0)
+  private readonly sev = new Uint8Array(NFAULT)
+  private hitT = 0
+  private groanT = 0
+  private dentT = 0
+  private bellyT = 0
+  private zapT = 0
+  private fbT = 0
+  private gotT = 0
+  private usedT = 0
+  private markT = 0
+  private repaired = 0
+  private flood = 0
+  private blackout = false
+  private off = false
+  private done = false
+  private gateDir = 0
+  /** 下一次無線電、悶響是什麼時候（世界時間） */
+  private radioAt = 0
+  private farAt = 0
+
+  constructor(sound: Sound) {
+    this.sound = sound
+  }
+
+  /** 換了世界（打開、重來）：照現在的狀態記起來，已經發生過的不響 */
+  reset(w: World): void {
+    const n = w.level?.plan.volcanoes.length ?? 0
+    if (this.erupting.length !== n) this.erupting = new Uint8Array(n)
+    this.erupting.fill(1)
+    this.hitT = this.groanT = this.dentT = this.bellyT = this.zapT = this.fbT = this.gotT = this.usedT = this.markT = w.t
+    this.note(w)
+    this.done = w.level?.done ?? false
+    this.gateDir = w.level?.gateDir ?? 0
+    this.radioAt = w.t + 9
+    this.farAt = w.t + 20
+    this.quiet()
+  }
+
+  /** 記下這一格的狀態（下一格比） */
+  private note(w: World): void {
+    this.sev.set(w.faults.sev)
+    this.repaired = w.faults.repaired
+    this.flood = w.flood
+    this.blackout = w.blackout
+    this.off = w.off
+  }
+
+  /** 一直響著的底全部收掉 */
+  private quiet(): void {
+    for (let k = 0; k < NBED; k++) this.sound.bed(k, 0)
+  }
+
+  /** 每一格；live：世界在走（沒暫停）；near：路線走了幾成（0～1，開放海域沒有據點：0）；depth：畫面上的深度（公尺） */
+  update(w: World, live: boolean, near: number, depth: number): void {
+    const lv = w.level
+    if (!live) {
+      this.quiet()
+      if (lv) this.note(w)
+      return
+    }
+    this.ship(w, near)
+    if (!lv) return
+    if (!lv.done) this.beds(w, depth)
+    else for (const k of DANGER_BEDS) this.sound.bed(k, 0)
+    this.sound.bed(BED.GATE, lv.gateDir !== 0 ? 1 : 0)
+    this.events(w)
+    this.note(w)
+  }
+
+  /** 自己的馬達；基地的無線電、遠遠的悶響（隔多久是隨機的：太規律就不可怕了，也不影響遊戲） */
+  private ship(w: World, near: number): void {
+    const S = this.sound
+    S.engine(w.blackout || w.off ? 0 : Math.abs(w.sub.propSpeed) / PROP_FULL)
+    if (w.t > this.radioAt) {
+      this.radioAt = w.t + RADIO_EVERY * (0.5 + Math.random())
+      // 沒電、進港以後不響
+      if (!w.blackout && !w.off && !w.level?.done) S.radio(near)
+    }
+    if (w.t > this.farAt) {
+      this.farAt = w.t + FAR_EVERY * (0.5 + Math.random())
+      S.distant()
+    }
+  }
+
+  private beds(w: World, depth: number): void {
+    const S = this.sound
+    const { plan } = w.level!
+    const { x } = w.sub
+    const y = w.sub.y + BODY_MID
+    // 火山：在噴的隆隆聲最大，快要噴的地震小一點，平常一直冒煙的只有很近才聽得到。只留最大聲的那一座（一群一起噴不會爆音）
+    let loud = 0
+    let far = VOLC_FAR
+    for (let i = 0; i < plan.volcanoes.length; i++) {
+      const c = plan.volcanoes[i]
+      const d = Math.hypot(c.x - x, c.y - y)
+      if (d > VOLC_FAR) {
+        this.erupting[i] = 1
+        continue
+      }
+      const n = volcNow(c, w.t, this.cn)
+      const on = n.erupt > 0.05
+      if (on && this.erupting[i] === 0) S.blast(d, c.s)
+      this.erupting[i] = on ? 1 : 0
+      const g = Math.min(1, 0.55 + 0.2 * c.s) * Math.min(1, Math.max(n.erupt, 0.5 * n.warn, 0.12 * n.fume)) * Math.exp(-d / VOLC_K)
+      if (g > loud) {
+        loud = g
+        far = d
+      }
+    }
+    // 被火山灰、水擋住的震動：畫面在晃就聽得到
+    S.bed(BED.RUMBLE, Math.max(loud, 0.35 * Math.min(1, w.shake.x * w.shake.x + w.shake.y * w.shake.y)), 110 + 420 * Math.exp(-far / 60))
+    let steam = 0
+    far = VENT_FAR
+    for (let i = 0; i < plan.vents.length; i++) {
+      const v = plan.vents[i]
+      const dx = Math.abs(v.x - x)
+      if (dx > VENT_FAR) continue
+      const d = Math.hypot(dx, v.y - y)
+      if (d > VENT_FAR) continue
+      const n = ventNow(v, w.t, this.vn)
+      const g = Math.min(1, Math.max(n.a, 0.22 * n.pre)) * (v.dir > 0 ? 1 : 0.4) * Math.exp(-d / VENT_K)
+      if (g > steam) {
+        steam = g
+        far = d
+      }
+    }
+    S.bed(BED.HISS, steam, 900 + 4600 * Math.exp(-far / 26))
+    // 進水：漏得越多越大聲；船越深水壓越大、噴得越急。補好了在抽水的時候換成抽水機
+    const leak = w.faults.has(FAULT.BREACH) ? w.faults.leak : 0
+    const press = Math.min(1, Math.max(0, (depth - PRESS_D0) / (PRESS_D1 - PRESS_D0)))
+    S.leak(leak > 0 ? 0.35 + 0.65 * leak * (w.faults.low ? 0.5 : 1) : 0, press, w.flood)
+    S.bed(BED.PUMP, leak === 0 && w.flood > 0 && w.flood < this.flood ? 1 : 0)
+  }
+
+  private events(w: World): void {
+    const S = this.sound
+    const F = w.faults
+    const lv = w.level!
+    // 撞擊：扣了損傷的照扣多少，沒扣的（輕輕擦到）小小一聲
+    if (w.dentT > this.dentT) {
+      this.dentT = w.dentT
+      if (w.t - this.hitT > HIT_GAP) {
+        this.hitT = w.t
+        S.thump(0.3 + (0.7 * w.dentHit) / HIT_FULL)
+      }
+    } else if (w.knock > TOUCH_V && w.t - this.hitT > HIT_GAP) {
+      this.hitT = w.t
+      S.thump(Math.min(0.28, 0.08 * w.knock))
+    }
+    if (w.bellyT > this.bellyT) {
+      this.bellyT = w.bellyT
+      if (w.t - this.groanT > GROAN_GAP) {
+        this.groanT = w.t
+        S.groan(w.bellyHit / HIT_FULL)
+      }
+    }
+    if (w.zapT > this.zapT) {
+      this.zapT = w.zapT
+      S.zap(false)
+    }
+    // 壞了：每一種不一樣的聲音（當機、斷電聽起來都是「沒電」，破洞是裂開，冰是喀啦聲）
+    const was = this.sev
+    if (F.has(FAULT.BREACH) && was[FAULT.BREACH] === 0) S.crack(F.low)
+    if (F.has(FAULT.SHOCK) && was[FAULT.SHOCK] === 0) S.zap(true)
+    if (F.has(FAULT.FREEZE) && was[FAULT.FREEZE] === 0) S.ice(false)
+    if (F.has(FAULT.JAM) && was[FAULT.JAM] === 0) S.clank(1)
+    if (F.has(FAULT.PROP) && was[FAULT.PROP] === 0) S.clank(3)
+    if (F.has(FAULT.TANGLE) && was[FAULT.TANGLE] === 0) S.clank(2)
+    if (F.has(FAULT.POWER) && was[FAULT.POWER] === 0) S.glitch()
+    if (w.blackout && !this.blackout) S.powerDown()
+    if (w.off && !this.off) S.overheat()
+    // 電回來了：點火、重新啟動、過載以後開機
+    const back = (this.blackout && !w.blackout) || (this.off && !w.off) || (was[FAULT.SHOCK] > 0 && !F.has(FAULT.SHOCK))
+    if (back) S.powerUp()
+    // 修對、修錯、整個修好（電回來的那一聲就是修好了，不用再響一次）
+    if (F.repaired > this.repaired) {
+      this.fbT = Math.max(this.fbT, F.fbT)
+      if (was[FAULT.FREEZE] > 0 && !F.has(FAULT.FREEZE)) S.ice(true)
+      if (!back) S.fixed()
+    } else if (F.fbT > this.fbT) {
+      this.fbT = F.fbT
+      if (F.fbOk) S.good()
+      else S.bad()
+    }
+    if (lv.salvage.gotT > this.gotT) {
+      this.gotT = lv.salvage.gotT
+      S.pick()
+    }
+    if (lv.salvage.usedT > this.usedT) {
+      this.usedT = lv.salvage.usedT
+      S.plate()
+    }
+    if (lv.markT > this.markT) {
+      this.markT = lv.markT
+      S.mark()
+    }
+    // 終點：基地應答、閘門開關、鎖上
+    if (lv.done && !this.done) S.mark()
+    this.done = lv.done
+    if (lv.gateDir !== this.gateDir) {
+      if (lv.gateDir !== 0) S.gate(lv.gateDir > 0)
+      else S.slam(lv.gate < 0.5, lv.berthed)
+      this.gateDir = lv.gateDir
+    }
+  }
+}

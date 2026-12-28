@@ -332,22 +332,6 @@ export class HiFrame {
   }
 }
 
-/** 把文字疊在第 j 列、第 i 格開始的地方（STRIKE! 大字）。空白蓋成黑底 */
-export function putHi(f: HiFrame, j: number, i: number, text: string, rgb: readonly [number, number, number], mat: number): void {
-  if (j < 0 || j >= f.H) return
-  for (let k = 0; k < text.length; k++, i++) {
-    if (i < 0 || i >= f.W) continue
-    const q = j * f.W + i
-    const g = glyphOfCode(text.charCodeAt(k))
-    f.glyph[q] = g > 0 ? g : 0
-    f.rgb[3 * q] = rgb[0]
-    f.rgb[3 * q + 1] = rgb[1]
-    f.rgb[3 * q + 2] = rgb[2]
-    f.mat[q] = mat
-    f.light[q] = g > 0 ? 1 : 0
-  }
-}
-
 /** 彩色（照東西上色）、灰階、單色（跟原本的三種一樣） */
 export type HiLook = 'color' | 'gray' | 'mono'
 

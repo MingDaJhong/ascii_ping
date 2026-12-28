@@ -38,7 +38,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # build 裡面有 tsc --noEmit：型別錯了就不會部署。
-      # 完整的測試（pnpm test）要跑四、五分鐘，不放在部署裡（提交前在本機跑，見 CLAUDE.md）
+      # 完整的測試（pnpm test）本機八核心全開也要兩分多鐘，不放在部署裡（提交前在本機跑，見 CLAUDE.md）
       - run: pnpm build
 
       - uses: actions/configure-pages@v6

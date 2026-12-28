@@ -14,7 +14,7 @@
  *           手指不放、照著畫：每往上下左右畫一格（TRACE_K）= bootPress 一步；畫錯方向這一組重來（這一筆作廢，放開再畫），
  *           畫到一半放開也重來（解鎖圖形要一筆畫完）。兩組都畫對才開機。斷電了搖桿沒用：左半邊（搖桿那裡）也可以畫
  * 都在「觸控板」上修：畫面上沒有搖桿、按鈕的地方，手指在哪裡都可以（右手拇指附近就好，
- * 一邊開船一邊修，不用伸到畫面中間點在船上；要做什麼畫在船上）。觸控板一次修一種（PAD_ORDER：最要緊的先），
+ * 一邊開船一邊修，不用伸到畫面中間點在船上；要做什麼畫在船上）。觸控板一次修一種（Faults.focus：最要緊的先，跟鍵盤同一個順序），
  * 兩種手勢才不會互相誤判（刷的第一下被當成滑錯方向）。
  *
  * 這裡不碰 DOM（座標、時間都是傳進來的數字）：手勢怎麼判斷可以在 Node 測。畫面在 touch-ui.ts、gesture-prompt.ts。
@@ -22,9 +22,6 @@
  */
 import { BOOT_N, FAULT, SEQ_KEYS } from '../core/fault'
 import type { World } from '../core/world'
-
-/** 觸控板一次修一種：破洞最先（一直在進水），再來冰封（動不了）、舵卡死（拖久了更嚴重）、纏住，當機最後（會自己恢復） */
-export const PAD_ORDER: readonly number[] = [FAULT.BREACH, FAULT.SHOCK, FAULT.FREEZE, FAULT.JAM, FAULT.PROP, FAULT.TANGLE, FAULT.POWER]
 
 /** 冰封：點一下裂多少（4 下裂開一塊）、停下來的話每秒癒合多少（一秒點 4 下大約 1.7 秒裂開一塊；一秒 2 下幾乎裂不開） */
 export const TAP_ADD = 0.25
@@ -134,15 +131,7 @@ export class TouchRepair {
   /** 照現在的故障決定觸控板修哪一種（每一格、每個手指的事件都先叫）；換一種的時候量表歸零，正在滑的手指從這裡重新算 */
   sync(w: World): number {
     const lv = w.level
-    let k = -1
-    if (lv && !lv.done) {
-      for (const f of PAD_ORDER) {
-        if (w.faults.sev[f] > 0) {
-          k = f
-          break
-        }
-      }
-    }
+    const k = lv && !lv.done ? w.faults.focus : -1
     if (k !== this.pad) {
       this.pad = k
       this.crack = this.turn = this.rub = this.charge = 0

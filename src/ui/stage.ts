@@ -29,10 +29,6 @@ export function setText(el: HTMLElement, text: string | null): void {
   el.classList.toggle('empty', !t)
 }
 
-export function setVisible(el: HTMLElement, on: boolean): void {
-  el.classList.toggle('off', !on)
-}
-
 export class Stage {
   readonly el: HTMLDivElement
   readonly screen: AsciiScreen

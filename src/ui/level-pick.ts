@@ -5,6 +5,7 @@
 import { LEVEL_1, TRAINING } from '../core/level/plan'
 import { bindTap } from '../platform/input'
 import { bestOf } from '../platform/records'
+import { loadSave } from '../platform/save'
 import type { Mode } from '../platform/settings'
 import { clock, starText } from './result-card'
 import { h, setText } from './stage'
@@ -21,6 +22,7 @@ interface Item {
   btn: HTMLElement
   name: HTMLElement
   best: HTMLElement
+  lead: HTMLElement
 }
 
 export class LevelPick {
@@ -32,22 +34,26 @@ export class LevelPick {
     for (const mode of ['train', 'level', 'free'] as const) {
       const name = h('span', { class: 'lp-name' })
       const best = h('span', { class: 'lp-best' })
-      const btn = h('button', { class: 'mbtn lp' }, h('span', { class: 'lp-top' }, name, best), h('span', { class: 'lp-lead' }, LEAD[mode]))
+      const lead = h('span', { class: 'lp-lead' })
+      const btn = h('button', { class: 'mbtn lp' }, h('span', { class: 'lp-top' }, name, best), lead)
       bindTap(btn, () => pick(mode))
       list.append(btn)
-      this.items.push({ mode, btn, name, best })
+      this.items.push({ mode, btn, name, best, lead })
     }
     const backBtn = h('button', { class: 'mbtn main' }, '返回')
     bindTap(backBtn, back)
     this.el = h('div', { class: 'mpick' }, h('div', { class: 'mtitle' }, '選關'), list, backBtn)
   }
 
-  /** now：現在玩的那一種；sure：按了一次、等著確定的那一種；again：那時候按鈕上寫什麼 */
-  sync(now: Mode, sure: Mode | null, again: string): void {
+  /** now：現在玩的那一種；sure：按了一次、等著確定的那一種；again、drop：那時候按鈕上寫什麼、會不見什麼 */
+  sync(now: Mode, sure: Mode | null, again: string, drop: string): void {
+    const kept = now === 'level' ? null : loadSave()
     for (const o of this.items) {
       const b = o.mode === 'free' ? null : bestOf(o.mode === 'train' ? TRAINING.id : LEVEL_1.id)
       setText(o.name, sure === o.mode ? again : MODE_NAME[o.mode])
-      setText(o.best, sure === o.mode ? '這一關的進度會不見' : b ? `${starText(b.stars)} ${clock(b.time)}` : null)
+      setText(o.best, sure === o.mode ? drop : b ? `${starText(b.stars)} ${clock(b.time)}` : null)
+      // 正式關卡玩到一半去玩別的：回來從記住的那座信標接著開
+      setText(o.lead, o.mode === 'level' && kept ? `從第 ${kept.p.k + 1} 座信標接著開（地形 #${kept.seed}）` : LEAD[o.mode])
       o.btn.classList.toggle('sure', sure === o.mode)
       o.btn.classList.toggle('now', now === o.mode)
     }

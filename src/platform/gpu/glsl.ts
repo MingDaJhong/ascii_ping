@@ -11,7 +11,7 @@
  *
  * 關卡的環境（core/level/env.ts）分散在這幾步：light 同時算每一格的霧（ENV_CELL 的 envCell，第二個輸出）；
  * zone 算每一格的黑煙、離前景冰牆的洞緣幾公尺（ZONE_FRAG；畫面附近都沒有就跳過）；
- * field 畫冰、熔岩、熱水柱、噴發柱、信標（ENV_FIELD）；sprite 畫熔岩碎塊；
+ * field 畫冰、熔岩、熱水柱、噴發柱、信標（ENV_FIELD）、終點的閘門（HOME_AT）；sprite 畫熔岩碎塊；
  * cell 把霧、黑煙、冰縫的光、碎屑、前景的冰牆、四周的暗疊到每個取樣點
  *
  * 常數都從 core/ 拿（下面的 consts()），改 core/ 的常數兩邊一起變；公式改了要兩邊一起改。
@@ -38,7 +38,7 @@ import {
 import { CHUNK, CHUNK_H, CHUNK_HM, CHUNK_M, DMAX, SKIN, STRIDE, TEX, VSTRIDE } from '../../core/terrain'
 import {
   BOMB_G, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE, DOUBLE, EMBERS, FLOE_A, FOG_F, JET_CORE, MURK, NCLIFF, NFLOE,
-  CRATE_H, CRATE_LAMP, CRATE_R, CRATE_W, NCRATE, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SHAFT_ON, SHAFT_V, SOOT, STREAK_F, WHITEOUT,
+  CRATE_H, CRATE_LAMP, CRATE_R, CRATE_W, MARK_R, MARK_T, NCRATE, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SHAFT_ON, SHAFT_V, SOOT, STREAK_F, WHITEOUT,
   GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
 } from '../../core/level/env'
 import { NBUB, NEYE } from '../../core/level/eyes'
@@ -49,6 +49,7 @@ import { ICE_THRU, ICICLE, SHEET_M, WALL, WALL_CAP } from '../../core/level/icew
 import { NSITE, PUFF_BIG, PUFF_HOT, PUFF_T, ROCK, ROCK_REACH, ROCK_SEED, SPINDLE_LUMP, TWIST } from '../../core/level/rock'
 import { CHIM_V, CLUMP_F, FLARE, FLOW_LEAN, FLOW_MAX, FLOW_Q, GLOW_R2, JET_CONE, LEAN_TOP, PHASE, SMOKE, SMOKE_SHAPE, SMOKE_THRU } from '../../core/level/smoke'
 import { GOAL_R } from '../../core/level/plan'
+import { GATE_IN, HOME } from '../../core/level/home'
 import { GLOW } from '../screen'
 
 /** 最多記幾個 ping（回波記憶留 ECHO_KEEP 秒；world.pastPings 最多 ECHO_PINGS 個，加上還在傳的） */
@@ -327,8 +328,9 @@ uniform vec4 u_crate[NCRATE];  // 打撈箱：x、y、seed
 uniform int u_nCliff;
 uniform vec4 u_cliff[NCLIFF];  // 海中斷崖：x0、x1（離畫面左邊幾公尺）、下緣 yb、上緣 yt
 uniform vec4 u_cliff2[NCLIFF]; // 相位 ph
-uniform vec4 u_beacon;        // 燈的 x、y、桿子插在哪裡、1 = 畫面附近有信標
-uniform vec2 u_goal;          // 目的地那一圈的中心
+uniform vec4 u_beacon;        // 信標的燈 x、y、桿子插在哪裡、1 = 畫面附近有信標
+uniform vec3 u_goal;          // 開進去就算到的那一圈的中心；幾秒以前記的（還沒記、終點是 -1）
+uniform vec4 u_home;          // 終點的閘門：門檻中間 x、y、船從哪邊來 × 放大幾倍（0 = 不在畫面裡）、門開多少（home.ts 的 g）
 uniform vec2 u_nbF;           // 霧的雜訊座標（(畫面左邊 - 海流帶走的距離) × FOG_F）的整數、小數部分
 uniform vec2 u_nbS;           // 光束的雜訊座標（畫面左邊 × SHAFT_F）
 uniform vec2 u_nbT;           // 泥沙紋路的雜訊座標（(畫面左邊 - 海流帶走的距離) × STREAK_F）
@@ -1060,7 +1062,8 @@ float beaconAt(float x, float y, out int m) {
     m = M_HULL;
   }
   float d = sqrt(dx * dx + dy * dy);
-  float bl = blink(t, 1.4, 0.3, 0.0);
+  float age = u_goal.z;
+  float bl = age < 0.0 ? blink(t, 1.4, 0.3, 0.0) : 0.3;
   if (d < 0.75) {
     v = 0.5 + 0.9 * bl;
     m = M_BEACON;
@@ -1072,10 +1075,11 @@ float beaconAt(float x, float y, out int m) {
       m = M_BEACON;
     }
   }
-  float ph = fract(t / 2.8);
-  float R = 2.0 + 26.0 * ph;
-  if (abs(d - R) < 0.45 + 0.6 * mps) {
-    float pv = 0.45 * (1.0 - ph);
+  if (age >= ${f(MARK_T)}) return v;
+  float ph = age < 0.0 ? fract(t / 2.8) : age / ${f(MARK_T)};
+  float R = 2.0 + (age < 0.0 ? 26.0 : ${f(MARK_R)}) * ph;
+  if (abs(d - R) < (age < 0.0 ? 0.45 : 1.0) + 0.6 * mps) {
+    float pv = (age < 0.0 ? 0.45 : 1.1) * (1.0 - ph);
     if (pv > v) {
       v = pv;
       m = M_BEACON;
@@ -1086,14 +1090,182 @@ float beaconAt(float x, float y, out int m) {
   float dg = sqrt(gx * gx + gy * gy);
   if (abs(dg - GOAL_R) < max(0.12, 0.6 * mps)) {
     float ang = atan(gy, gx);
-    if (fract(ang * (12.0 / TAU) + t * 0.05) < 0.55 && v < 0.26) {
-      v = 0.26;
+    float gv = age < 0.0 ? 0.26 : 1.0 - ph;
+    if ((age >= 0.0 || fract(ang * (12.0 / TAU) + t * 0.05) < 0.55) && v < gv) {
+      v = gv;
       m = M_BEACON;
     }
   }
   return v;
 }
 `
+
+/** 終點的船塢閘門（level/home.ts 的 homeAt、gateLeaf，公式要一樣）：回傳亮度、材質（0 = 什麼都沒有） */
+const HOME_AT = (() => {
+  const H = HOME
+  return `
+float gateSeam(float v) { return ${f(H.TOOTH)} * clamp(2.6 * (4.0 * abs(fract(v / ${f(H.PITCH)}) - 0.5) - 1.0), -1.0, 1.0); }
+float gateHole(float v) { return ${f(H.OW1)} + ${f(H.OW - H.OW1)} * clamp((v - ${f(H.KINK)}) / 2.0, 0.0, 1.0) - max(0.0, v - ${f(H.OH - H.OCUT)}); }
+bool gateLeaf(float u, float v, float g) {
+  return v >= 0.0 && v < ${f(H.OH)} && abs(u) < gateHole(v) && abs(u - gateSeam(v)) > ${f(H.SLIDE)} * mod(g, ${f(GATE_IN)});
+}
+float gateTube(float q) { return 0.2 + 0.42 * max(0.0, 1.0 - (q - 0.35) * (q - 0.35) * 1.6); }
+float homeAt(float u, float v, float t, float mps, float gate, out int m) {
+  m = 0;
+  if (abs(u) > ${f(H.RX)} || v < ${f(H.Y0)} || v > ${f(H.Y1)}) return 0.0;
+  float e = 0.55 * mps;
+  float a = abs(u);
+  float g = mod(gate, ${f(GATE_IN)});
+  bool moving = g > 0.0 && g < 1.0;
+  int sig = moving ? M_EMBER : g > 0.0 || gate >= ${f(GATE_IN)} ? M_NAV_G : M_NAV_R;
+  float sigV = moving ? 0.25 + 0.75 * blink(t, 0.7, 0.35, 0.0) : 0.8;
+  float hw = gateHole(v);
+  m = M_HULL;
+  if (v >= 0.0 && v < ${f(H.OH)} && a < hw) {
+    // 門洞裡面
+    if (min(hw - a, ${f(H.OH)} - v) < 0.35) return 0.07;
+    // 門栓
+    float bl = ${f(H.BOLT_L)} * (1.0 - min(1.0, 7.0 * g));
+    if (bl > 0.05 && a < bl) {
+      float k = floor((v - ${f(H.BOLT_V)}) / ${f(H.BOLT_D)} + 0.5);
+      float dv = abs(v - ${f(H.BOLT_V)} - ${f(H.BOLT_D)} * k);
+      if (k >= 0.0 && k < 3.0 && dv < ${f(H.BOLT_R + 0.2)}) {
+        if (dv > ${f(H.BOLT_R)} || a > bl - 0.2) return 0.06;
+        return a > bl - 0.75 ? 0.85 : 0.35 + 0.4 * (1.0 - dv / ${f(H.BOLT_R)});
+      }
+    }
+    float ds = abs(u - gateSeam(v)) - ${f(H.SLIDE)} * g;
+    if (ds > 0.0) {
+      // 門板
+      if (ds < max(0.2, 1.5 * e)) return g > 0.0 ? 0.85 : 0.05;
+      if (ds < ${f(H.HAZ)}) {
+        if (fract((v + ds) / 1.6) < 0.5) { m = M_LOOT; return 0.52; }
+        return 0.06;
+      }
+      if (ds < ${f(H.HAZ + 0.28)}) return 0.62;
+      float q = fract(v / ${f(H.RIB)}) * ${f(H.RIB)};
+      if (q < 0.4) return 0.6;
+      if (q < 0.75) return 0.07;
+      float c = ds - ${f(H.HAZ)};
+      if (abs(fract(c / 2.6) - 0.5) * 2.6 < max(0.09, 0.8 * e)) return 0.1;
+      if (q > 3.5 && q < 3.9 && abs(fract(c / 0.65) - 0.5) < 0.22) return 0.55;
+      return 0.26 + 0.05 * q;
+    }
+    // 船塢裡面
+    float L = min(1.0, 3.0 * g);
+    float pv = (v - ${f(H.VP)}) / (v > ${f(H.VP)} ? ${f(H.OH - H.VP)} : ${f(H.VP)});
+    float pu = a / ${f(H.OW)};
+    float r = max(pu, abs(pv));
+    if (r < 0.2) { m = M_PORT; return L * (abs(fract(v / 0.8) - 0.5) < 0.12 ? 0.45 : 0.9); }
+    float z = 1.0 / r;
+    if (pv > pu && pu < 0.16 * r) { m = M_LAMP; return L * (fract(1.5 * z) < 0.7 ? 1.0 : 0.3); }
+    if (fract(1.5 * z + 0.2) < 0.26) return L * (0.34 + 0.3 * (1.0 - r));
+    if (-pv > pu && abs(pu / r - 0.5) < 0.07) return L * 0.6;
+    m = pv > pu || -pv > pu ? M_HULL : M_PORT;
+    return L * (0.12 + 0.3 * (1.0 - r));
+  }
+  // 門框
+  float outw = v < 2.2 ? ${f(H.FOOT)} : max(${f(H.W)}, ${f(H.FOOT)} - 1.2 * (v - 2.2));
+  float D = min(outw - max(0.0, v - ${f(H.TOP - H.CUT)}) * 0.9 - a, ${f(H.TOP)} - v);
+  if (v >= 0.0 && D > 0.0) {
+    float di = max(a - hw, v - ${f(H.OH)});
+    if (di < 0.32) return 0.72;
+    if (di < 0.95) return 0.09;
+    if (di < 1.2) return 0.5;
+    if (di < 1.75 && v > 1.2) {
+      if (di > 1.32 && di < 1.68 && fract((v > ${f(H.OH)} ? u : v) / 1.5) < 0.62) { m = sig; return sigV; }
+      return 0.12;
+    }
+    if (D < max(0.26, 2.0 * e)) return 0.7;
+    // 管制室
+    if (v > ${f(H.WIN0 - 0.3)} && v < ${f(H.WIN1 + 0.3)} && a < ${f(H.WIN_W + 0.3)}) {
+      if (v < ${f(H.WIN0)} || v > ${f(H.WIN1)} || a > ${f(H.WIN_W)}) return 0.62;
+      float up = v > ${f(H.WIN1 - 1)} ? 1.0 : 0.0;
+      float dv = v - (up > 0.0 ? ${f(H.WIN1 - 1)} : ${f(H.WIN0)});
+      if (abs(fract(u / 1.1) - 0.5) * 1.1 > 0.55 - max(0.07, e) || (up == 0.0 && dv > 0.98)) return 0.14;
+      float p = u - 3.1 * sin((0.19 - 0.05 * up) * t + 2.0 * up);
+      m = M_HULL_RUST;
+      if (abs(p) < 0.16 && dv < 0.56) return 0.12;
+      if (p * p + (dv - 0.7) * (dv - 0.7) < 0.024) return 0.12;
+      m = M_PORT;
+      return up > 0.0 ? 0.92 : 0.8;
+    }
+    // 柱子上的百葉、圓燈、檢修的蓋子
+    float c = a - 12.7;
+    if (u < 0.0 && abs(c) < 1.2 && v > 9.4 && v < 13.4) return fract(v / 0.66) < 0.5 ? 0.55 : 0.05;
+    if (u > 0.0 && v > 9.0 && v < 13.6) {
+      float dv = v < 11.3 ? v - 10.1 : v - 12.5;
+      float q = sqrt(c * c + dv * dv);
+      if (q < 0.6) { m = sig; return sigV; }
+      if (q < 0.9) return 0.6;
+    }
+    if (abs(c) < 1.3 && v > 3.2 && v < 7.0) {
+      if (abs(c) > 1.3 - max(0.12, e) || v < 3.35 || v > 6.85) return 0.52;
+      return abs(c + 0.7) < 0.14 && v > 4.4 && v < 5.8 ? 0.75 : 0.2;
+    }
+    // 接縫、鏽
+    if (v < ${f(H.OH)} && abs(a - 11.0) < max(0.1, 0.8 * e)) return 0.08;
+    float j = v - (v > 14.6 ? (v > 18.6 ? 18.6 : 14.6) : v > 8.2 ? 8.2 : 2.6);
+    if (j >= 0.0 && j < 0.24) return 0.08;
+    if (j < 0.0 && j > -0.24) return 0.5;
+    float rust = sin(5.3 * u) + sin(2.1 * u + 1.0);
+    if (rust > 1.2 && fract((v + 1.1) / 5.2) > 0.75 - 0.25 * (rust - 1.2)) { m = M_HULL_RUST; return 0.26; }
+    return 0.3 + 0.006 * v + (D < 1.0 ? 0.12 : 0.0);
+  }
+  // 門檻、引導燈
+  if (v < 0.0 && v > -1.3 && a < ${f(H.FOOT + 0.6)}) {
+    if (v > -0.3) return 0.66;
+    float k = floor(a / 2.2);
+    if (v < -0.5 && v > -1.0 && abs(a - 2.2 * k - 1.1) < 0.4) { m = M_LAMP; return 0.25 + 0.75 * blink(t, 1.8, 0.2, 0.2 * k); }
+    return 0.22;
+  }
+  // 地基
+  if (v <= -1.3) {
+    float p = abs(a - 9.0);
+    if (p > 3.4 && p < 5.2) return p < 3.65 || p > 4.95 ? 0.42 : 0.24;
+    if (p <= 3.4 && abs(fract((v + p) / 6.0) - 0.5) * 6.0 < 0.3) { m = M_HULL_RUST; return 0.24; }
+    m = 0;
+    return 0.0;
+  }
+  // 門框頂上的欄杆
+  if (v >= ${f(H.TOP)} && v < ${f(H.TOP + 0.6)} && a < ${f(H.CYL0 - 0.2)}) {
+    if (v > ${f(H.TOP + 0.52)} - e || abs(fract(u / 0.6) - 0.5) * 0.6 < max(0.04, 0.6 * e)) return 0.4;
+  }
+  // 油壓桿
+  float cv = (v - ${f(H.CYL_V)}) / ${f(H.CYL_R)};
+  if (v > ${f(H.TOP)} && abs(cv) < 1.0) {
+    if (a > ${f(H.CYL0)} && a < ${f(H.CYL1)}) return min(a - ${f(H.CYL0)}, ${f(H.CYL1)} - a) < 0.5 || abs(a - 8.8) < 0.3 ? 0.7 : gateTube(cv);
+    float q = a - ${f(H.CYL0)} + ${f(H.ROD)} * (1.0 - 0.8 * g);
+    if (q > 0.0 && a < ${f(H.CYL0)} && abs(cv) < (q < 0.6 ? 0.8 : 0.4)) return q < 0.6 ? 0.5 : 0.8;
+  }
+  // 兩邊的管子、電纜
+  if (a > ${f(H.W - 0.2)}) {
+    float p = v > 10.0 ? (v - 15.6) / 0.6 : (v - 5.0) / 0.95;
+    if (abs(p) < 1.35) {
+      if (fract(a / 2.8) < 0.16) return 0.6;
+      if (abs(p) < 1.0) { m = v > 10.0 ? M_HULL_RUST : M_HULL; return gateTube(p); }
+    }
+    if (v > 2.0 && v < 18.6 && a < ${f(H.W + 1.1)}) {
+      if (abs(fract(v / 5.0) - 0.5) < 0.12) return 0.5;
+      if (abs(a - ${f(H.W + 0.55)}) < max(0.2, e)) return 0.32;
+    }
+  }
+  // 警示燈
+  float du = a - ${f(H.WARN_U)};
+  float dv = v - ${f(H.WARN_V)};
+  float q = sqrt(du * du + dv * dv);
+  m = M_EMBER;
+  if (q < 0.65) return moving ? 1.0 : 0.3;
+  if (moving && q < 8.0 && abs(du * sin(5.0 * t) - dv * cos(5.0 * t)) < 0.3 + 0.16 * q && 0.42 * (1.0 - q / 8.0) > 0.02) return 0.42 * (1.0 - q / 8.0);
+  // 光映在水裡
+  float gx = max(0.0, a - 13.0);
+  float gy = max(0.0, max(v - 22.0, -v));
+  float k = 1.0 - sqrt(gx * gx + gy * gy) / 7.0;
+  m = k > 0.0 ? M_BEAM : 0;
+  return k > 0.0 ? (0.05 + 0.08 * g) * k * k : 0.0;
+}
+`
+})()
 
 const HEAD = `#version 300 es
 precision highp float;
@@ -1255,8 +1427,9 @@ uniform float u_tabRes;
 uniform float u_subT;    // 世界的時間（燈閃爍）
 uniform float u_pingAge; // 最近一次 ping 過了多久
 uniform float u_sonar;   // 聲納能不能發（SubPose.sonar：1 可以、0 發不出去，聲納罩暗掉）
+uniform bool u_auto;     // 自動聲納開著沒有（SubPose.auto：指揮塔上的聲納燈自動綠、手動紅）
 uniform bool u_lightOn;
-uniform bool u_power;    // 有沒有電（過熱停機的時候沒有：艙裡的燈、航行燈、閃光燈全暗，天線頂的紅燈快閃求救）
+uniform bool u_power;    // 有沒有電（過熱停機的時候沒有：艙裡的燈、聲納燈、閃光燈全暗，天線頂的紅燈快閃求救）
 uniform float u_prop;    // 螺旋槳轉到哪裡（已經除掉整圈）
 uniform float u_propSpeed;
 uniform float u_portBurst; // 接觸不良的那個舷窗現在暗掉了沒（CPU 算好：1 = 暗掉）
@@ -1755,7 +1928,7 @@ void paintSail(float mps, float lineW, out float val, out int m) {
   float nd = length(vec2(u - ${f(NAV_U)}, v - ${f(NAV_V)}));
   if (nd < 0.27) {
     val = u_power ? 1.1 : 0.2;
-    m = HW >= 0.0 ? M_NAV_G : M_NAV_R;
+    m = u_auto ? M_NAV_G : M_NAV_R;
     return;
   }
   float wv0 = ${f(SAIL_TOP - 1.5)};
@@ -2091,7 +2264,7 @@ float cliffEcho(float x, float y, float mps) {
 }
 `
 
-export const FIELD_FRAG = HEAD + consts() + NOISE + PINGS + TERRAIN + SUB + ENV_U + ENV_FIELD + CLIFF + `
+export const FIELD_FRAG = HEAD + consts() + NOISE + PINGS + TERRAIN + SUB + ENV_U + ENV_FIELD + HOME_AT + CLIFF + `
 uniform float u_mps;
 uniform float u_y0;
 uniform sampler2D u_light; // 每一格的探照燈
@@ -2360,7 +2533,7 @@ void main() {
       v = before + fv;
       if (fv > 0.05 && fv > before * 0.6) m = u > -0.8 - u_wf ? M_RING : M_WAKE;
     }
-    // 關卡：熱水柱、噴發柱（加上去）、信標（比較亮才蓋過去）
+    // 關卡：熱水柱、噴發柱（加上去）、終點的閘門、信標（比較亮才蓋過去）
     if (u_envOn) {
       int jm;
       float jv = jetAt(x, y, jm);
@@ -2370,6 +2543,13 @@ void main() {
         if (jv > 0.05 && jv > before * 0.6) m = jm;
       }
       int bm;
+      if (u_home.z != 0.0) {
+        float hv = homeAt((x - u_home.x) / u_home.z, (y - u_home.y) / abs(u_home.z), u_et, mps / abs(u_home.z), u_home.w, bm);
+        if (hv > v) {
+          v = hv;
+          m = bm;
+        }
+      }
       float bv = beaconAt(x, y, bm);
       if (bv > v) {
         v = bv;
@@ -2402,7 +2582,9 @@ void main() {
   if (abs(sX) < 22.0 && sV > -6.0 && sV < 14.0) {
     float val;
     int mm;
-    if (subShade(sX, sV, mps, val, mm)) {
+    // 船進了船塢，關上的門板蓋住船
+    bool shut = u_envOn && u_home.z != 0.0 && u_home.w >= ${f(GATE_IN)} && gateLeaf((x - u_home.x) / u_home.z, (y - u_home.y) / abs(u_home.z), u_home.w);
+    if (!shut && subShade(sX, sV, mps, val, mm)) {
       for (int k = 0; k < NP; k++) {
         if (k >= u_np) break;
         vec4 P = u_ping[k];

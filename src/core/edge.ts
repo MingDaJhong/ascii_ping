@@ -1,7 +1,7 @@
 /**
  * 輪廓的字：描邊的格子裡，東西蓋住哪裡 → 輪廓線在這一格的哪裡、往哪裡走 → 挑一個筆畫剛好在那裡的字。
  *
- * 舊的做法（'old'）只看格子裡 2 × 4 個取樣點，蓋住的那幾個的重心往哪個方向，從 ( ) / \ _ - 挑一個，
+ * 以前的做法只看格子裡 2 × 4 個取樣點，蓋住的那幾個的重心往哪個方向，從 ( ) / \ _ - 挑一個，
  * 字永遠畫在格子正中間：輪廓只精確到一格，斜一點的線會變成一格有、一格沒有。
  *
  * 這裡不多打光線：用這一格的 2 × 4 個取樣點（raycast.ts 描邊時本來就打了，拿來算亮度），加上隔壁格子靠過來的一圈
@@ -29,17 +29,14 @@ const NX = EDGE_WX.length
 const NY = EDGE_WY.length
 export const EDGE_ALL = (1 << (NX * NY)) - 1
 
-export type EdgeStyle = 'old' | 'ascii' | 'ext'
-export const EDGE_STYLES: readonly EdgeStyle[] = ['old', 'ascii', 'ext']
-export const EDGE_NAME: Record<EdgeStyle, string> = { old: '舊', ascii: 'ASCII', ext: '擴充' }
-export const DEFAULT_EDGE: EdgeStyle = 'ascii'
+export type EdgeStyle = 'ascii' | 'ext'
 
 interface Style {
   H: string // 橫的線（由上到下）
   V: string // 直的線
   D: string // 斜的線：往右上、往右下
 }
-const STYLES: Record<Exclude<EdgeStyle, 'old'>, Style> = {
+const STYLES: Record<EdgeStyle, Style> = {
   ascii: { H: "'-._", V: '|', D: '/\\' },
   ext: { H: '¯-._', V: '|', D: '/\\' },
 }
@@ -64,7 +61,7 @@ const TIE = 1e-3
 const cache = new Map<string, Map<number, number>>()
 
 /** 窗格裡蓋住的取樣點（mask 的第 b * 4 + a 位）→ 這一格的輪廓要畫哪個字（字碼）；不畫回傳 0 */
-export function edgeChar(mask: number, style: Exclude<EdgeStyle, 'old'>): number {
+export function edgeChar(mask: number, style: EdgeStyle): number {
   let memo = cache.get(style)
   if (!memo) cache.set(style, (memo = new Map()))
   const hit = memo.get(mask)

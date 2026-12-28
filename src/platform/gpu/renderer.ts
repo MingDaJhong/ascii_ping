@@ -825,7 +825,7 @@ export class GpuRenderer {
     pf.v4('u_subCrack', pose.crack ?? NO_CRACK).f2('u_subWear', pose.wear ?? 0, pose.belly ?? 0)
     this.bind(pf, 'u_tab', 'tab')
     pf.i2('u_tabN', tab.nu, tab.nv).f('u_tabRes', tab.res)
-    pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).f('u_sonar', pose.sonar ?? 1).i('u_lightOn', pose.light ? 1 : 0).i('u_power', pose.power ? 1 : 0)
+    pf.f('u_subT', t).f('u_pingAge', Math.min(1e6, pose.pingAge)).f('u_sonar', pose.sonar ?? 1).i('u_auto', pose.auto ?? true ? 1 : 0).i('u_lightOn', pose.light ? 1 : 0).i('u_power', pose.power ? 1 : 0)
     pf.f('u_prop', ((pose.prop % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)).f('u_propSpeed', pose.propSpeed)
     pf.f('u_portBurst', vnoise2(t * 0.6, 3.3, 99) > 0.62 ? 1 : 0)
     this.bind(pf, 'u_relief', 'relief')
@@ -1088,7 +1088,8 @@ export class GpuRenderer {
     p.f2('u_eye', E.ex - x0, E.ey)
     p.f('u_glare', E.glare)
     p.f4('u_beacon', E.bx - x0, E.by, E.bFloor, E.beacon ? 1 : 0)
-    p.f2('u_goal', E.gx - x0, E.gy)
+    p.f3('u_goal', E.gx - x0, E.gy, E.bAge)
+    p.f4('u_home', E.hx - x0, E.hy, E.home ? E.hd : 0, E.hg)
     // 霧、光束的雜訊座標：大的數字先在 CPU 拆成整數、小數（float 才夠準）
     const nf = (x0 - E.drift) * FOG_F
     const ns = x0 * SHAFT_F

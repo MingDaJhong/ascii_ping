@@ -1,7 +1,7 @@
 /**
  * 潛水艇聲納的畫面：整個畫面都給 ASCII 畫面，上面疊三小塊儀表：
- *   左上  選單鈕（≡）、船況（深度；關卡多船殼。船溫、電壓標在船的兩邊：heat-mark.ts、volt-mark.ts）
- *   中間  信標（關卡）：方向、照路線還有多遠，底下一條細細的進度
+ *   左上  選單鈕（≡）、船況（深度、馬達；關卡多船殼、船底、打撈，有事才出現。船溫、電壓標在船的兩邊：heat-mark.ts、volt-mark.ts）
+ *   中間  終點的據點（關卡）：方向、照路線還有多遠，底下一條細細的進度（刻度是沿路的信標，記過的亮起來）
  *   右上  小地圖（小聲納螢幕 scope.ts）：點了（鍵盤 Tab）打開全螢幕的海圖（chart-view.ts）
  * 以前下面有一整排控制列、上面三大塊儀表（航速、駕駛、聲納的模式、第幾個 ping、波前到多遠…），太雜：眼睛一直被字拉走，
  * 畫面也被吃掉一截。不常用的（重來、換地形、選關、聲音）收進選單（打開的時候暫停，畫面中間），調好一次就很少再動的
@@ -10,14 +10,15 @@
  * 三種模式（選單的「選關」，level-pick.ts）：
  *   自由探索  一直往右的峽谷，放著不管會自動駕駛
  *   新手關    （第一次打開就是這個，之後開上次玩的那一種）短的關卡，固定一個地形，邊開邊教（core/level/coach.ts）
- *   關卡      core/level/：照種子產生的洞穴，從起點開到信標（目的地）。路上有熱泉、火山、冰層、混濁的水；
- *             儀表多一塊「目的地」（還有多遠、方向、時間），附近有危險的時候畫面上出現警告。R 重來、N 換一個地形。
+ *   關卡      core/level/：照種子產生的洞穴，從起點開到海底據點。沿路的信標開進去就記住進度（platform/save.ts），
+ *             重新整理、手機把網頁收掉以後從那裡接著開；切到別的分頁會先暫停。路上有熱泉、火山、冰層、混濁的水；
+ *             上面中間多一行據點（方向、還有多遠、進度）。危險不寫警告：看畫面、船旁邊的圖標。R 重來、N 換一個地形。
  *             出故障（core/fault.ts）的時候船上壞掉的地方閃 /!\（marks.ts）、船的正上方出現按鍵提示（keys.ts），
  *             方向鍵、空白鍵剛按下去的那一下拿去修（World.press）
  *
- *   鍵盤  空白鍵 發聲納（ping）、方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
+ *   鍵盤  空白鍵 發聲納（ping）、WASD 或方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
  *         M 聲音 開／關（預設關，platform/audio.ts）、Tab 海圖、Esc 選單、H 說明（manual.ts：地形、修船，電腦和手機各一份）、
- *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、D 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT）；
+ *         Q 畫質（原本／精緻模式的幾種字，core/hifi.ts）、B 密度（格子多密）、C G V 畫面設定（顏色、光暈、CRT）；
  *         這五個選單的「進階設定」裡也都有按鈕（手機沒有鍵盤，靠它換；CRT 手機沒有）
  *   觸控  左手搖桿、右手 PING／燈／自動（touch-ui.ts），左上的 ≡ 選單、右上的小地圖
  *
@@ -35,7 +36,8 @@
  * 網址參數（除錯、截圖用；有這些參數就不看記住的畫質、密度、聲音、模式，沒寫 ?level 就是自由探索，見 TEST_PARAMS）：?hi=ascii 畫質（orig ascii duo ext braille octant；duo 是雙色字）、?dens=2 密度、?cols=100 最多幾欄、
  * ?seed=3 地形、?x=500 從哪裡出發、?t=12 先跑幾秒、?pause 暫停、?noping 不自動發聲納、?dark 關探照燈、?debug 顯示每格花多久、
  * ?gpu=0 精緻模式也用 CPU 算（比對、找問題用）。?debug 的時候按 K 把這一格 GPU、CPU 挑的字比一次（結果在畫面左下、console）。
- * ?help 一打開就是說明。關卡：?train 新手關、?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
+ * ?help 一打開就是說明、?sounds 一排按鈕試聽每一種聲音。關卡：?train 新手關、?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
+ * &save 有這些參數的時候也存進度（?level=3&at=900&save 開進信標，再開 ?level=3 看它接不接得起來）、
  * ?level=3&eyes=1 直接放到第 1 隻千眼的地盤前面（有兩、三隻的話 eyes=2、3 是第二、三隻；core/level/eyes.ts），&bites=2 牠已經咬過兩口，
  * ?beast=1（1～4，&skin=1～5）海怪的造型預覽（試作，core/beast.ts；只有 CPU 版畫得出來），
  * ?fault=tangle,breach,ice=0.6（&sev=3）直接讓它故障（heat：過熱停機，看重新啟動以後的引擎餘熱；maul：被千眼咬壞，要補兩輪）。?lite=1 簡化的地形（手機預設開；?lite=0 關）
@@ -54,12 +56,15 @@ import { TIP } from '../core/level/coach'
 import { BITES, EYE } from '../core/level/eyes'
 import { Chart } from '../core/chart'
 import { MID_U, MID_V } from '../core/camera'
+import { HOME_MID } from '../core/level/home'
 import { toWorld } from '../core/sub'
 import { Sound } from '../platform/audio'
 import { getGpu, prepareGpu } from '../platform/gpu/renderer'
 import { glyphCovers } from '../platform/hifi-atlas'
 import { canFullscreen, isFullscreen, isHandheld, isStandalone, onFullscreen, toggleFullscreen } from '../platform/immersive'
 import { bindTap, inputMode, onInputMode } from '../platform/input'
+import { resume, snapshot } from '../core/level/progress'
+import { dropSave, loadSave, putSave } from '../platform/save'
 import { keepLevel, reloadFresh, takeLevel, updateReady } from '../platform/update'
 import { bestOf, saveResult } from '../platform/records'
 import { crtAllowed, cycleLook, display, LOOK_NAME, LOOKS, MODES, type Mode, onDisplay, prefs, savePrefs, toggleCrt, toggleGlow, type Prefs } from '../platform/settings'
@@ -72,6 +77,7 @@ import { browserOf, HomeGuide } from './home-guide'
 import { COACH_KEYS, COACH_TOUCH, EYES_KEYS, EYES_QUIET, EYES_TOUCH, packLine, TAIL_KEYS, TAIL_QUIET, TAIL_TOUCH, TAIL_WAIT } from './coach-text'
 import { LevelPick, MODE_NAME } from './level-pick'
 import { LootMark } from './loot-mark'
+import { SwitchMark } from './switch-mark'
 import { Manual } from './manual'
 import { ResultCard } from './result-card'
 import { FlowMark } from './flow-mark'
@@ -84,6 +90,7 @@ import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
 import { TouchControls } from './touch-ui'
+import { WorldSound } from './world-sound'
 
 /** 材質的名字（除錯用） */
 const MAT_NAME: string[] = []
@@ -92,7 +99,7 @@ const GLYPHS = CHARS + "()/\\_|'`,<>o.·" + EDGE_GLYPHS
 /** 密度：格子的欄數、列數乘幾倍（字跟著變小） */
 const DENSITIES = [1, 1.5, 2, 2.5]
 /** 開場說明（手機、還沒加到主畫面）：要去哪裡，再加一行加到主畫面 */
-const INTRO_HOME = '開到粉紅色的信標\n加到主畫面就能全螢幕：步驟在選單 ≡ 裡'
+const INTRO_HOME = '開到海底據點\n加到主畫面就能全螢幕：步驟在選單 ≡ 裡'
 type Quality = 'orig' | HiKey
 const QUALITIES: Quality[] = ['orig', ...PRESETS.map((p) => p.key)]
 /** 選單的畫質按鈕上寫的名字 */
@@ -105,11 +112,13 @@ const depth0 = (w: World): number => DEPTH0 + LAYER_H * Math.max(0, (w.level?.de
  * 船上的圖標、搶修提示（跟著船動的）照樣每一格更新
  */
 const HUD_MS = 80
+/** WASD 也可以開船：左手開船，右手空出來按 P、L（使用者要的）。跟方向鍵一樣，修船、捲說明、移海圖都通 */
+const WASD: Readonly<Record<string, string>> = { w: 'up', a: 'left', s: 'down', d: 'right' }
 const STEER: Record<string, [number, number]> = { left: [-1, 0], right: [1, 0], up: [0, 1], down: [0, -1] }
-/** 信標在哪個方向（右邊開始逆時針，每 45° 一個） */
+/** 據點在哪個方向（右邊開始逆時針，每 45° 一個） */
 const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
 /** 鍵盤的按鍵說明（選單裡；一開始的幾秒只提示「Esc 看按鍵」） */
-const KEY_HELP = '空白鍵 聲納　方向鍵 駕駛　P 自動聲納　L 探照燈　M 聲音　Tab 海圖　H 說明　Esc 選單'
+const KEY_HELP = '空白鍵 聲納　WASD／方向鍵 駕駛　P 自動聲納　L 探照燈　M 聲音　Tab 海圖　H 說明　Esc 選單'
 const HINT = 'Esc 看按鍵'
 /** 開場說明寫幾秒（世界時間）、開了幾公尺就收起來 */
 const INTRO_T = 5
@@ -128,6 +137,10 @@ const BEAT_R = 90
  * 不然同一個網址在不同的人、不同的時候打開會不一樣，沒辦法比
  */
 const TEST_PARAMS = ['seed', 'x', 't', 'at', 'eyes', 'bites', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite', 'beast', 'skin']
+/** 閘門鎖好以後幾秒才出現結算的卡片 */
+const CARD_WAIT = 0.9
+/** 過關以後幾秒才可以按鍵跳過進港 */
+const SKIP_WAIT = 1.2
 /** 會丟掉這一關進度的事：重來、換地形、換模式、重新整理 */
 type Drop = 'restart' | 'new' | 'reload' | Mode
 /**
@@ -137,6 +150,9 @@ type Drop = 'restart' | 'new' | 'reload' | Mode
 const CONFIRM_T = 60
 const CONFIRM_MS = 3000
 const AGAIN = '再按一次確定'
+/** 會丟掉什麼：整關重來的、只回到上一座信標的（重新整理、換去別的模式：存過的還在） */
+const LOSE_ALL = '這一關的進度會不見'
+const LOSE_PART = '會回到上一座信標'
 /** 關卡開超過幾秒就算玩到一半：有新版本先不換（platform/update.ts） */
 const BUSY_T = 5
 /** 一開始的提示顯示幾秒 */
@@ -223,15 +239,24 @@ export class SonarScene {
   private playing = true
   /** 要不要看、要不要改記住的設定（網址有 TEST_PARAMS 的話不要） */
   private remember = true
+  /** 要不要存這一關的進度（?save：除錯的網址也存） */
+  private saving = true
+  /** 這一局存到第幾座信標了、是不是從信標接著開的 */
+  private savedMark = -1
+  private resumed = false
   /** 按了一次、等著再按一次確定的事（sure()）；等到什麼時候（performance.now()） */
   private armed: Drop | null = null
   private armedUntil = 0
   /** 成績的卡片出現過的那一局 */
   private carded: World | null = null
+  /** 按了鍵、點了畫面：不等閘門關好，結算的卡片馬上出現 */
+  private skipDock = false
   /** 開始玩的時候世界時間是幾秒（?t= 先跑的那一段不算玩過） */
   private fromT = 0
   private held = new Set<string>()
   private sound = new Sound()
+  /** 關卡裡的聲音什麼時候響：火山、撞擊、壞了、修好了…（world-sound.ts） */
+  private noises = new WorldSound(this.sound)
   /** 聲音處理到第幾個 ping 了（新的 ping 響一聲、排好它的回波） */
   private heard = 0
   /** 等著響的回波（at = 世界時間） */
@@ -265,10 +290,14 @@ export class SonarScene {
   /** 馬達（推進器現在出多少力，倒車在左、往前在右；不是航速：有海流的時候船速跟馬達不一樣，海流看船下面的圖標） */
   private motor = h('span', { class: 'v' })
   private hint = h('div', { class: 'hint' })
-  // 上面中間的信標（關卡）：方向、還有多遠，底下一條進度
+  // 上面中間的據點（關卡）：方向、還有多遠，底下一條進度（一座信標一個刻度）
   private goalArrow = h('span', { class: 'arrow' })
   private goalLeft = h('span', { class: 'gv' })
   private goalFill = h('i', {})
+  private goalBar = h('div', { class: 'gbar' }, this.goalFill)
+  /** 進度條上的刻度（沿路的信標在幾成的地方）、亮到第幾個 */
+  private ticks: HTMLElement[] = []
+  private ticksOn = -1
   /** 進度條現在畫到幾 %（沒變就不動 DOM） */
   private goalPct = -1
   private goalEl: HTMLElement
@@ -295,7 +324,7 @@ export class SonarScene {
    * 手機沒有鍵盤，只能靠這顆換；沒有 WebGL 的只有原本的畫質，沒有這顆
    */
   private qualBtn = h('button', { class: 'mbtn' })
-  /** 密度（格子多密；鍵盤 D）：按了選單不關，後面的畫面馬上換，看得到差多少 */
+  /** 密度（格子多密；鍵盤 B）：按了選單不關，後面的畫面馬上換，看得到差多少 */
   private densBtn = h('button', { class: 'mbtn' })
   /**
    * 顏色（鍵盤 C：彩色、灰階、單色輪流）、光暈（鍵盤 G）：一樣按了選單不關，後面的畫面馬上看得到。
@@ -330,6 +359,7 @@ export class SonarScene {
   /** 過關的成績 */
   private card = new ResultCard({ next: () => this.goNext(), again: () => this.restart(), pick: () => this.openPick() })
   private lootMark = new LootMark()
+  private switches = new SwitchMark(() => this.toggleAuto(), () => this.toggleLight())
   /** 打撈（關卡：發現過、撿過才出現）：撿了幾箱、船上有幾片鋼板 */
   private loot = h('span', { class: 'v' })
   private lootRow!: HTMLElement
@@ -348,7 +378,7 @@ export class SonarScene {
   /** 選單打開的時候暫停 */
   private menuOpen = false
   /** 選單開著的時候，畫面上那一格是照什麼畫的（still()）；shownOf 是哪個世界，null = 一定要重畫 */
-  private readonly shown = new Float64Array(12)
+  private readonly shown = new Float64Array(13)
   private shownOf: World | null = null
   /** 潛水艇在世界的哪裡（onSub() 用，先配好） */
   private subAt = { x: 0, y: 0 }
@@ -400,6 +430,7 @@ export class SonarScene {
     if (this.debug) (globalThis as unknown as { __sonar?: SonarScene }).__sonar = this
     if (q.has('cols')) this.maxCols = Math.max(40, Number(q.get('cols')) || 220)
     this.remember = !TEST_PARAMS.some((k) => q.has(k))
+    this.saving = this.remember || q.has('save')
     // 重新載入之前要開的地形（keepLevel）：不管用不用都先拿掉，不要留到下一次
     const kept = takeLevel()
     const pq = prefs.quality as Quality | undefined
@@ -438,6 +469,8 @@ export class SonarScene {
     } else if (q.has('train')) this.mode = 'train'
     // 什麼都沒寫：上次玩的那一種；第一次打開是新手關（正式關卡第一次故障、第一座火山都沒人教，很容易玩不下去）
     else if (this.remember) this.mode = prefs.mode && MODES.includes(prefs.mode) ? prefs.mode : 'train'
+    // 上次正式關卡玩到一半：開那一個地形（newWorld() 從記住的信標接著開）
+    if (this.remember && !(kept && kept.seed >= 1) && !(Number(lv) >= 1)) this.lastLevel = loadSave()?.seed ?? this.lastLevel
     this.botOn = q.has('bot')
     this.lite = q.has('lite') ? q.get('lite') !== '0' : isHandheld()
     this.world = this.newWorld()
@@ -483,20 +516,20 @@ export class SonarScene {
     this.tailed = this.remember && prefs.tailed === true
     this.newEars()
 
-    // 上面一排：左上選單鈕 + 船況、中間信標、右上小地圖。疊在觸控層上面（按鈕要按得到），按鈕以外的地方手指穿過去（搖桿、手勢照常）
+    // 上面一排：左上選單鈕 + 船況、中間據點、右上小地圖。疊在觸控層上面（按鈕要按得到），按鈕以外的地方手指穿過去（搖桿、手勢照常）
     const row = (label: string, v: HTMLElement): HTMLElement => h('div', { class: 'gauge' }, h('span', { class: 'k' }, label), v)
     const motorRow = row('馬達', this.motor)
     motorRow.classList.add('motor')
     this.goalEl = h('div', { class: 'beacon' },
-      h('div', { class: 'gl' }, this.goalArrow, h('span', { class: 'gk' }, '信標'), this.goalLeft),
-      h('div', { class: 'gbar' }, this.goalFill))
+      h('div', { class: 'gl' }, this.goalArrow, h('span', { class: 'gk' }, '據點'), this.goalLeft), this.goalBar)
+    this.markTicks()
     this.mapBtn = h('div', { class: 'minimap', role: 'button', 'aria-label': '打開海圖', title: '海圖（Tab）' }, this.scope.el, this.mapCap)
     const top = h('div', { class: 'topbar' },
       h('div', { class: 'tl' }, this.menuBtn,
         h('div', { class: 'vitals' }, row('深度', this.depth), motorRow, (this.helmRow = row('駕駛', this.helm)),
-          (this.hullRow = row('船殼', this.hull)), (this.bellyRow = row('船底', this.belly)), (this.lootRow = row('打撈', this.loot)))),
+          (this.hullRow = row('船殼', this.hull)), (this.bellyRow = row('船底', this.belly)), (this.lootRow = row('打撈', this.loot))), this.switches.el),
       this.goalEl, this.mapBtn)
-    // 搶修的提示放不下船上面的時候往下移，不要疊在信標那一行上（手機橫拿很矮，電擊的卡片很高）
+    // 搶修的提示放不下船上面的時候往下移，不要疊在據點那一行上（手機橫拿很矮，電擊的卡片很高）
     this.keys.avoid = this.gest.avoid = this.goalEl
     const hud = h('div', { class: 'hud' },
       this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.ear.el, this.hullMark.el, this.lootMark.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
@@ -530,6 +563,9 @@ export class SonarScene {
       h('div', {}, '橫著拿'))
     // 平常用不到，網址寫了才下載
     if (q.has('beast')) void import('../core/beast').then((m) => hud.append(this.preview(m, Number(q.get('beast')) || 1, Number(q.get('skin')) || 0)))
+    if (q.has('sounds')) {
+      void import('./sound-test').then((m) => this.root.append(m.soundTest(this.sound, () => this.toggleSound())))
+    }
     this.root = h('div', { class: 'scene' },
       h('div', { class: 'view' }, this.stage.el, hud, this.touch.el, top, this.card.el, this.loadEl, this.menuEl, this.chartView.el, this.manual.el), rotate)
 
@@ -579,6 +615,8 @@ export class SonarScene {
     })
     // 精緻模式只能用 WebGL 畫
     if (!getWebGL()) this.quality = 'orig'
+    document.addEventListener('visibilitychange', this.onHide)
+    this.root.addEventListener('pointerdown', () => this.skip())
     this.offInput = onInputMode((m) => {
       this.syncButtons()
       // 換成鍵盤：搖桿、觸控板的手指全部放開
@@ -602,6 +640,8 @@ export class SonarScene {
    */
   private newWorld(): World {
     this.prog = 0
+    this.savedMark = -1
+    this.resumed = false
     // 地形交給背景執行緒算（terrain-farm.ts；開不了的話照舊在這裡每一格慢慢算）
     if (this.levelSeed === null) {
       this.bot = null
@@ -613,11 +653,41 @@ export class SonarScene {
     const w = new World(this.levelSeed, 0, plan, true, this.lite)
     farmTerrain(w.terrain, this.levelSeed, plan)
     this.bot = this.botOn ? new RouteBot(w.level!) : null
+    const sv = this.mode === 'level' && this.remember ? loadSave() : null
+    if (sv && sv.seed === this.levelSeed && resume(w, sv.p)) {
+      this.resumed = true
+      this.savedMark = sv.p.k
+      this.prog = plan.marks[sv.p.k].s
+      if (this.bot) this.bot.s = this.prog
+    }
     return w
   }
 
-  /** 重來：同一個模式、同一個地形從頭開始（自動聲納、探照燈照現在的設定） */
-  private restart(): void {
+  /** 開進信標了：存起來（一座一次）；過關了就不用留 */
+  private saveMark(): void {
+    const w = this.world
+    const lv = w.level
+    if (!lv || !this.saving || this.mode !== 'level' || lv.mark <= this.savedMark) return
+    this.savedMark = lv.mark
+    const p = snapshot(w)
+    if (p) putSave({ seed: lv.plan.seed, p })
+  }
+
+  /** 進度條上一座信標一個刻度（換了世界的時候重做） */
+  private markTicks(): void {
+    const lv = this.world.level
+    for (const el of this.ticks) el.remove()
+    this.ticks = lv ? lv.plan.marks.map((m) => h('b', { style: `left:${((100 * m.s) / lv.length).toFixed(1)}%` })) : []
+    this.goalBar.append(...this.ticks)
+    this.ticksOn = -1
+  }
+
+  /**
+   * 重來：同一個模式、同一個地形從頭開始（自動聲納、探照燈照現在的設定）。
+   * keep：換去別的模式再回來，記住的進度留著（newWorld() 從信標接著開）
+   */
+  private restart(keep = false): void {
+    if (!keep && this.mode === 'level' && this.remember) dropSave()
     // 有新版本在等：反正要從頭開始了，這時候換（重新載入以後開 levelSeed 這個地形）
     if (updateReady()) {
       this.reload()
@@ -628,13 +698,15 @@ export class SonarScene {
     w.autoPing = old.autoPing
     w.sub.light = old.sub.light
     this.world = w
-    this.fromT = 0
+    this.fromT = w.t
+    this.markTicks()
     this.heard = w.pingCount
     this.notes.length = 0
     this.newEars()
     this.scope.reset()
     this.chart.reset()
     this.card.hide()
+    this.skipDock = false
     this.toggleChart(false)
     this.goalPct = -1
     this.steer()
@@ -702,7 +774,7 @@ export class SonarScene {
     if (L.stage < 4) p += W[L.stage] * L.frac
     setText(this.loadBar, LOAD_BAR[Math.round(Math.min(1, p) * LOAD_N)])
     setText(this.loadWhat, LOAD_WHAT[Math.min(3, L.stage)])
-    setText(this.loadTitle, this.modeText())
+    setText(this.loadTitle, this.modeText() + (this.resumed ? `　從第 ${this.savedMark + 1} 座信標接著開` : ''))
   }
 
   /** 重新載入（選單的重新整理、換成新版本）：蓋住畫面等它，回來開同一個地形 */
@@ -724,17 +796,23 @@ export class SonarScene {
 
   /**
    * 要丟掉這一關的進度了（重來、換地形、換模式、重新整理）：開超過 CONFIRM_T 秒的話第一次按只問一聲（回傳 false），
-   * CONFIRM_MS 內再按同一個才真的做。自由探索、已經抵達、剛開始不用問
+   * CONFIRM_MS 內再按同一個才真的做。自由探索、已經抵達、剛開始（而且沒有記住的進度）不用問
    */
   private sure(what: Drop): boolean {
     const w = this.world
-    if (!w.level || w.level.done || w.t - this.fromT < CONFIRM_T) return true
+    if (!w.level || w.level.done || (w.t - this.fromT < CONFIRM_T && this.savedMark < 0)) return true
     const now = performance.now()
     const again = this.armed === what && now < this.armedUntil
     this.armed = again ? null : what
     this.armedUntil = now + CONFIRM_MS
     this.syncButtons()
     return again
+  }
+
+  /** 再按一次的話會不見什麼：重來、換地形、按現在玩的這一種 = 從頭開始；別的回得來，從上一座信標接著開 */
+  private loseText(): string {
+    const all = this.armed === 'restart' || this.armed === 'new' || this.armed === this.mode
+    return all || this.savedMark < 0 ? LOSE_ALL : LOSE_PART
   }
 
   /** 記住玩家選的（除錯、截圖的網址不記） */
@@ -752,9 +830,16 @@ export class SonarScene {
   private choose(m: Mode): void {
     if (!this.sure(m)) return
     this.toggleMenu(false)
+    const back = m !== this.mode
     this.mode = m
     this.keep({ mode: m })
-    this.restart()
+    if (back) this.toSaved()
+    this.restart(back)
+  }
+
+  /** 從別的模式回到正式關卡：開記住進度的那個地形（選關那一頁寫的就是它） */
+  private toSaved(): void {
+    if (this.mode === 'level' && this.remember) this.lastLevel = loadSave()?.seed ?? this.lastLevel
   }
 
   /** 過關以後的下一關：新手關接正式關卡，正式關卡換一個地形 */
@@ -762,7 +847,8 @@ export class SonarScene {
     if (this.mode === 'train') {
       this.mode = 'level'
       this.keep({ mode: 'level' })
-      this.restart()
+      this.toSaved()
+      this.restart(true)
     } else this.nextLevel()
   }
 
@@ -819,6 +905,8 @@ export class SonarScene {
     const w = this.world
     this.touch.lightBtn.classList.toggle('on', w.sub.light)
     this.touch.autoBtn.classList.toggle('on', w.autoPing)
+    // 暫停的時候儀表不更新，按了 P、L 也要馬上看得到
+    this.switches.update(w)
     const lv = this.levelSeed !== null
     const kb = inputMode() === 'keyboard'
     setText(this.soundBtn, this.sound.on ? '聲音：開' : '聲音：關')
@@ -838,13 +926,13 @@ export class SonarScene {
     setText(this.advBtn, updateReady() ? '進階設定（新版本）' : '進階設定')
     setText(this.fullBtn, isFullscreen() ? '離開全螢幕' : '全螢幕')
     const going = this.armed !== null && (MODES as readonly string[]).includes(this.armed) ? (this.armed as Mode) : null
-    this.pick.sync(this.mode, going, AGAIN)
+    this.pick.sync(this.mode, going, AGAIN, this.loseText())
     this.card.label(this.mode === 'train', kb)
     // 新手關的地形是固定的，沒有得換
     this.newBtn.classList.toggle('empty', this.mode !== 'level')
     this.goalEl.classList.toggle('empty', !lv)
     this.menuSub.classList.toggle('sure', this.armed !== null)
-    setText(this.menuSub, this.armed !== null ? '這一關的進度會不見' : this.modeText())
+    setText(this.menuSub, this.armed !== null ? this.loseText() : this.modeText())
     setText(this.menuKeys, kb ? KEY_HELP + (this.mode === 'level' ? '　R 重來　N 換地形' : '　R 重來') : null)
     if (!lv) setText(this.banner, null)
   }
@@ -899,6 +987,7 @@ export class SonarScene {
     if (this.tailing) this.tailed = true
     this.tailing = false
     this.ear.reset()
+    this.noises.reset(this.world)
   }
 
   /**
@@ -925,8 +1014,8 @@ export class SonarScene {
         this.sound.bite()
       }
     }
-    // 被咬壞的補完一輪又裂開（Faults.round）：跟被咬到一樣很重的一下
-    if (w.faults.round > this.cracks) this.sound.bite()
+    // 被咬壞的補完一輪又裂開（Faults.round）：船殼裂開的聲音（千眼已經不在了，不是又被咬）
+    if (w.faults.round > this.cracks) this.sound.crack(false)
     this.cracks = w.faults.round
     if (w.t < this.beatT) return
     const e = lv.nearEyes()
@@ -1046,7 +1135,15 @@ export class SonarScene {
     return this.classic
   }
 
-  key(name: string): boolean {
+  /** 進港的時候按了鍵、點了畫面：直接看結算（方向鍵、剛開進圈的那一下不算：手還在開船） */
+  private skip(): void {
+    const lv = this.world.level
+    if (lv?.done && this.world.t > lv.doneAt + SKIP_WAIT && this.carded !== this.world && this.live()) this.skipDock = true
+  }
+
+  key(k: string): boolean {
+    const name = WASD[k] ?? k
+    if (!(name in STEER)) this.skip()
     // 說明開著：方向鍵、空白鍵拿去捲動；H、Esc 關掉
     if (this.manual.isOpen) {
       if (name === 'h' || name === 'esc') this.toggleManual(false)
@@ -1077,7 +1174,7 @@ export class SonarScene {
     else if (name === 'l') this.toggleLight()
     else if (name === 'm') this.toggleSound()
     else if (name === 'q') this.cycleQuality()
-    else if (name === 'd') this.cycleDensity()
+    else if (name === 'b') this.cycleDensity()
     else if (name === 'c') cycleLook()
     else if (name === 'g') toggleGlow()
     else if (name === 'v' && getWebGL()) toggleCrt()
@@ -1096,7 +1193,8 @@ export class SonarScene {
     return true
   }
 
-  keyUp(name: string): void {
+  keyUp(k: string): void {
+    const name = WASD[k] ?? k
     this.manual.keyUp(name)
     // 螺旋槳試轉：放開空白鍵的那一下（轉速在綠色那一段的話校正一次）
     if (name === 'space') this.world.release('space')
@@ -1111,6 +1209,19 @@ export class SonarScene {
     this.held.clear()
     this.touch.releaseAll()
     this.steer()
+  }
+
+  /**
+   * 網頁切到背景、切回來（換分頁、手機切到別的 App、鎖螢幕）：背景的時候瀏覽器不畫了，聲音也要停；
+   * 關卡玩到一半的話打開選單（暫停）：以前切回來船馬上繼續開，人還沒看清楚就撞上去了。
+   * 自由探索不會壞、放著本來就會自己開，不用暫停
+   */
+  private onHide = (): void => {
+    const away = document.visibilityState === 'hidden'
+    this.sound.sleep(away)
+    if (!away || !this.live() || !this.world.level || this.world.level.done || this.botOn) return
+    this.releaseAll()
+    this.toggleMenu(true)
   }
 
   /**
@@ -1209,11 +1320,11 @@ export class SonarScene {
     const w = this.world
     const lv = w.level
     if (!lv) return { title: '海圖', foot: '' }
-    const b = lv.plan.beacon
-    const line = Math.hypot(b.x - w.sub.x, b.y - (w.sub.y + BODY_MID))
+    const b = lv.plan.home
+    const line = Math.hypot(b.x - w.sub.x, b.y + HOME_MID * b.s - (w.sub.y + BODY_MID))
     return {
       title: '海圖',
-      foot: lv.done ? '已經抵達信標' : `打撈 ${lv.salvage.taken}／${lv.salvage.items.length}　信標還有 ${Math.max(0, lv.length - this.prog).toFixed(0)} m（直線 ${line.toFixed(0)} m）`,
+      foot: lv.done ? '已經抵達據點' : `打撈 ${lv.salvage.taken}／${lv.salvage.items.length}　據點還有 ${Math.max(0, lv.length - this.prog).toFixed(0)} m（直線 ${line.toFixed(0)} m）`,
     }
   }
 
@@ -1256,11 +1367,13 @@ export class SonarScene {
       }
     }
     this.last = now
+    this.saveMark()
     // 觸控的搶修：冰的裂痕癒合、按住重新開機充電（照世界走了多久：暫停的時候不動）；搖桿旁邊的提示、震動
     this.touch.repair.step(w, w.t - wt)
     this.touch.update(w)
     this.listen()
     this.listenEyes()
+    this.noises.update(w, this.live(), w.level ? this.prog / w.level.length : 0, depth0(w) - w.sub.y)
     // 海圖：記下波前這一格掃過的岩壁、走過的路
     this.chart.update(w)
     // 海圖開著：整個蓋住遊戲畫面（世界停著），只畫海圖會閃的東西
@@ -1325,7 +1438,7 @@ export class SonarScene {
 
   /**
    * 選單開著的時候：會影響畫面的東西跟上一次畫的時候都一樣（不用重畫）？順便記下這一次的。
-   * 選單裡、鍵盤改得到的（畫質、密度、顏色、光暈、CRT、燈）、視窗大小、字型載好、背景執行緒剛算好的地形、WebGL 的 context
+   * 選單裡、鍵盤改得到的（畫質、密度、顏色、光暈、CRT、燈、自動聲納）、視窗大小、字型載好、背景執行緒剛算好的地形、WebGL 的 context
    * 掉了又還回來，都要重畫。CRT 的閃爍在選單後面停住（世界也停著，看不太出來）
    */
   private still(cols: number, rows: number): boolean {
@@ -1347,6 +1460,8 @@ export class SonarScene {
     same = this.keepShown(9, screen.paletteVersion) && same
     same = this.keepShown(10, gl ? (gl.isLost ? -1 : gl.generation) : 0) && same
     same = this.keepShown(11, screen.dpr) && same
+    // 船身上的聲納燈
+    same = this.keepShown(12, w.autoPing ? 1 : 0) && same
     return same
   }
 
@@ -1469,7 +1584,7 @@ export class SonarScene {
   }
 
   /**
-   * 儀表的文字（深度、速度、關卡、警告、除錯的毫秒數）：每 HUD_MS 毫秒更新一次就好。
+   * 儀表的文字（深度、馬達、船殼、船底、打撈、據點、除錯的毫秒數）：每 HUD_MS 毫秒更新一次就好。
    * 每一格都改的話每一格都要重新排版（手機上每格多花一兩毫秒），還一直組新的字串（配置記憶體，累積到一定量就要停下來回收）
    */
   private hudText(cols: number, rows: number): void {
@@ -1497,6 +1612,7 @@ export class SonarScene {
     if (seen) setText(this.loot, `${S.taken}／${S.items.length}` + (S.plates > 0 ? `　鋼板 ${S.plates}` : ''))
     // 當機、斷電、電壓太高：小地圖整個暗掉，海圖也叫不出來（World.mapDown；電壓退到 VOLT_NOMAP 以下先恢復，比 ping 早）
     this.mapBtn.classList.toggle('dead', w.mapDown)
+    this.switches.update(w)
     // 自由探索、鍵盤：一開始的幾秒左下角提示按鍵（關卡的開場說明裡有）
     setText(this.hint, inputMode() === 'keyboard' && !w.level && w.t < HINT_T ? HINT : null)
     this.levelHud()
@@ -1523,27 +1639,32 @@ export class SonarScene {
     return `地形（${lite}）背景 ${f.workers} 條：${f.built} 塊 平均 ${f.avgMs.toFixed(0)} ms 最慢 ${f.maxMs.toFixed(0)} ms 在算 ${f.busy}`
   }
 
-  /** 關卡的儀表：還有多遠、信標在哪個方向、開始和抵達的說明 */
+  /** 關卡的儀表：還有多遠、據點在哪個方向、開始和抵達的說明 */
   private levelHud(): void {
     const w = this.world
     const lv = w.level
     if (!lv) return
     const s = w.sub
     this.prog = lv.reached(s.x, s.y, this.prog)
-    const b = lv.plan.beacon
-    const a = Math.atan2(b.y - (s.y + BODY_MID), b.x - s.x)
-    setText(this.goalArrow, ARROWS[(((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8)])
+    const b = lv.plan.home
+    const a = Math.atan2(b.y + HOME_MID * b.s - (s.y + BODY_MID), b.x - s.x)
+    // 到了就不用箭頭（進港的時候船在門前面，箭頭會一直轉）
+    setText(this.goalArrow, lv.done ? '' : ARROWS[(((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8)])
     setText(this.goalLeft, lv.done ? '到了' : `${Math.max(0, lv.length - this.prog).toFixed(0)} m`)
     const pct = lv.done ? 100 : Math.min(100, Math.round((100 * this.prog) / lv.length))
     if (pct !== this.goalPct) {
       this.goalPct = pct
       this.goalFill.style.width = `${pct}%`
     }
+    if (this.ticksOn !== lv.mark) {
+      this.ticksOn = lv.mark
+      this.ticks.forEach((el, k) => el.classList.toggle('on', k <= lv.mark))
+    }
     const kb = inputMode() === 'keyboard'
     let tip: string | null
     // 選單沒開的時候按 R、N（選單開著的話寫在按鈕上）
     if (this.armed !== null && !this.menuOpen) {
-      setText(this.banner, `再按一次 ${this.armed === 'new' ? 'N 換地形' : 'R 重來'}　這一關的進度會不見`)
+      setText(this.banner, `再按一次 ${this.armed === 'new' ? 'N 換地形' : 'R 重來'}　${LOSE_ALL}`)
     } else if (lv.done) {
       setText(this.banner, null)
       this.showCard()
@@ -1556,22 +1677,26 @@ export class SonarScene {
       // 開場只講要去哪裡，一行、開一下就收起來：按鍵在選單裡（鍵盤 Esc），危險、故障遇到的時候船上的圖標、按鍵提示（手勢）會教。
       // 這一關有兩、三隻千眼：多一行先講。手機還不是從主畫面打開的：多一行，加到主畫面就能全螢幕
       // （步驟在選單裡，只寫在選單的話沒人會去找）。兩個都有的話只講千眼：加到主畫面，載入的時候寫過了
-      const go = kb ? '開到粉紅色的信標　Esc 看按鍵' : '開到粉紅色的信標'
-      setText(this.banner, lv.eyes.length > 1 ? `${go}\n${packLine(lv.eyes.length)}` : !kb && this.addHome ? INTRO_HOME : go)
+      const go = kb ? '開到海底據點　Esc 看按鍵' : '開到海底據點'
+      setText(this.banner, lv.eyes.length > 1 ? `${go}\n${packLine(lv.eyes.length)}` : !kb && this.addHome ? INTRO_HOME : `${go}\n路過的粉紅色信標會記住進度`)
     } else setText(this.banner, null)
   }
 
   /** 抵達了：記下成績、出現卡片（這一局只做一次） */
   private showCard(): void {
     const w = this.world
-    const r = w.level?.result
+    const lv = w.level
+    const r = lv?.result
     if (!r || this.carded === w) return
+    // 先看船開進船塢、門關上鎖好（world.ts 的 berth），再出現
+    if (!this.skipDock && !(w.t > lv.lockT + CARD_WAIT)) return
     this.carded = w
     const best = bestOf(r.id)
     // 自動駕駛、除錯的網址（從半路開始…）不算紀錄
     const fresh = this.remember && !this.botOn ? saveResult(r) : { time: false, stars: false }
     // 新手關畢業了：下次打開直接是正式關卡
     if (this.mode === 'train') this.keep({ mode: 'level' })
+    if (this.mode === 'level' && this.remember) dropSave()
     this.card.show(r, best, fresh, w.blackouts)
     this.syncButtons()
   }
@@ -1581,6 +1706,7 @@ export class SonarScene {
     this.scope.destroy()
     this.chartView.destroy()
     this.sound.disable()
+    document.removeEventListener('visibilitychange', this.onHide)
     this.offFs()
     this.offDisplay()
     this.offInput()

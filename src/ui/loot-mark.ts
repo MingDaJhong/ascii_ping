@@ -1,5 +1,5 @@
 /**
- * 打撈的提示（船的正下方一小行）：靠近打撈箱的時候寫撿了幾成（開太快寫「慢一點」：不然停在旁邊滑過去，
+ * 撿到、記下東西的提示（船的正下方一小行）：開進信標寫一下進度記住了；打撈——靠近打撈箱的時候寫撿了幾成（開太快寫「慢一點」：不然停在旁邊滑過去，
  * 不知道為什麼撿不起來），撿到了寫撿到什麼，鋼板用掉的時候也寫一下（不然船殼的損傷突然變少，看不懂）。
  *
  * 跟海流、掉深的圖標（flow-mark.ts、sink-mark.ts）一樣是疊在畫面上的 DOM，CSS 排在它們下面一行；值變了才碰 DOM
@@ -39,7 +39,10 @@ export class LootMark {
     let cls = 'lootm'
     if (lv && !lv.done && box.w > 0) {
       const S = lv.salvage
-      if (w.t - S.usedT < SHOW_T) {
+      if (w.t - lv.markT < SHOW_T) {
+        s = '進度記住了'
+        cls = 'lootm got mark'
+      } else if (w.t - S.usedT < SHOW_T) {
         s = '鋼板補上船殼'
         cls = 'lootm got'
       } else if (S.near >= 0) {

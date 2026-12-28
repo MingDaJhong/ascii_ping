@@ -13,7 +13,7 @@
  *      疊在所有東西上面（聲納看到的東西霧擋不太住）
  *   8. 每一格：平均亮度、材質、要不要細分挑字（field.ts 的 resolve）
  *
- * 關卡另外在 2 畫冰（岩石的種類是冰）、火山口的熔岩和被照紅的岩壁，3 之後畫熱水柱、火山的噴發柱、信標、海中斷崖的邊界（聲納掃到的回波），
+ * 關卡另外在 2 畫冰（岩石的種類是冰）、火山口的熔岩和被照紅的岩壁，3 之後畫熱水柱、火山的噴發柱、終點的據點、信標、海中斷崖的邊界（聲納掃到的回波），
  * 4 畫熔岩碎塊
  *
  * 畫面看到多大：寬 × 高大約 VIEW_AREA 平方公尺（照畫面比例分），所以直的手機、寬的螢幕看到的潛水艇差不多大。
@@ -25,6 +25,7 @@
  */
 import { ASPECT, MAT } from './grid'
 import { CHG_EDGE, GOAL_R } from './level/plan'
+import { GATE_IN, gateLeaf, HOME, homeAt } from './level/home'
 import { type Field, makeField, OBJ, resolve, SX, SY } from './field'
 import { clamp, hashInt, smoothstep, VNoise, vnoise2 } from './noise'
 import { eachSnow, SNOW_LAYERS } from './ocean'
@@ -33,7 +34,7 @@ import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
 import { CHUNK, CHUNK_M, STRIDE, TEX, CHUNK_H, TMAT, Y0 } from './terrain'
 import {
   ACOUSTIC, beaconAt, crateAt, CRATE_H, CRATE_LAMP, CRATE_R, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE,
-  cliffDash, cliffXL, cliffXR, cliffYB, cliffYT, DOUBLE, EMBERS, emberAt, envCell, envCols, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, JET_CORE, jetAt, lavaAt, NVENT, NVOLC, plumeHalfW, plumeSway,
+  cliffDash, cliffXL, cliffXR, cliffYB, cliffYT, DOUBLE, EMBERS, emberAt, envCell, envCols, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, JET_CORE, jetAt, lavaAt, MARK_R, MARK_T, NVENT, NVOLC, plumeHalfW, plumeSway,
   ventHalfW, ventSway, type Ember, type EnvCell, type FloeHit, type Lava, type Spot,
 } from './level/env'
 import { eachFrost, FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from './level/ice'
@@ -81,7 +82,7 @@ export const ROCK_LIT = 2.3
 /** 水裡看得到的光柱多亮（乘在 haze 上）：淡淡的就好（光照亮的東西才是重點；太亮的話光束的紋路會像一排排的地形） */
 export const HAZE = 0.14
 
-/** 一列最多幾段要看的 x 區間（熱水柱、噴發柱各一段；信標那一列：光柱 1 + 燈 2 + 訊號圈 2 + 目的地圈 2） */
+/** 一列最多幾段要看的 x 區間（熱水柱、噴發柱各一段；信標那一列：桿子 1 + 燈 2 + 訊號圈 2 + 到了的圈 2） */
 const MAX_SPANS = Math.max(NVENT + NVOLC, 8)
 /** 波前剖面表最多幾格 */
 const PROF_MAX = 4096
@@ -178,7 +179,7 @@ export interface View {
 export function envOf(w: World, v: View, W: number, H: number, out: EnvFrame): EnvFrame {
   const p = w.pose()
   const E = frameEnv(w.level?.plan ?? null, w.t, w.cam.x, w.cam.y, v.x0, v.x0 + W * SX * v.mps, v.y0 - H * SY * v.mps, v.y0, v.mps,
-    p.x - 1.6, p.y + BODY_MID, out, w.drift, w.level?.salvage.items ?? null)
+    p.x - 1.6, p.y + BODY_MID, out, w.drift, w.level?.salvage.items ?? null, w.level?.mark, w.level?.markT, w.level?.gateNow)
   // 濁水開燈的反光（env.ts 的 GLARE_V）：探照燈的燈頭亮著就算（轉身轉到一半、光錐畫不出來的時候泥沙一樣被照亮）
   E.glare = w.lampOn ? 1 : 0
   E.dark = w.dark
@@ -1101,7 +1102,9 @@ export class Renderer {
     const pose = w.pose()
     const mps = this.mps
     this.sprite.prepare(pose, mps)
-    const { box } = this
+    const { box, env: E } = this
+    // 船進了船塢，關上的門板蓋住船（底下已經畫好了，不要蓋掉）
+    const shut = E.home && E.hg >= GATE_IN
     subBounds(pose, box)
     const bx0 = box[0]
     const by0 = box[1]
@@ -1122,6 +1125,7 @@ export class Renderer {
       for (let i = i0; i <= i1; i++) {
         const x = this.x0 + (i + 0.5) * mps
         const dx = x - pose.x
+        if (shut && gateLeaf((x - E.hx) / E.hd, (y - E.hy) / Math.abs(E.hd), E.hg)) continue
         // 畫面座標（去掉俯仰角）：朝左、轉身由 shade 照偏航角算
         if (!this.sprite.shade(dx * c + dy * s, -dx * s + dy * c, pose, mps)) continue
         let val = HIT.v
@@ -1219,9 +1223,10 @@ export class Renderer {
     sm[k] = MAT.SHAFT
   }
 
-  /** 熱水柱、火山的噴發柱、信標（海水上；在潛水艇後面） */
+  /** 熱水柱、火山的噴發柱、終點的據點、信標（海水上；在潛水艇後面） */
   private hazards(): void {
     this.jets()
+    if (this.env.home) this.home()
     if (this.env.beacon) this.beacon()
     if (this.env.nCrate > 0) this.crates()
   }
@@ -1375,8 +1380,32 @@ export class Renderer {
     }
   }
 
+  /** 終點的閘門（level/home.ts）：只看它的框裡的海水取樣點 */
+  private home(): void {
+    const { field: f, env: E, spot } = this
+    const { SW, sv, sm, so } = f
+    const mps = this.mps
+    const x0 = this.x0
+    const s = Math.abs(E.hd)
+    const i0 = Math.max(0, Math.floor((E.hx - s * HOME.RX - x0) / mps))
+    const i1 = Math.min(SW - 1, Math.ceil((E.hx + s * HOME.RX - x0) / mps))
+    const j0 = Math.max(0, Math.floor((this.y0 - E.hy - s * HOME.Y1) / mps))
+    const j1 = Math.min(f.H * SY - 1, Math.ceil((this.y0 - E.hy - s * HOME.Y0) / mps))
+    for (let j = j0; j <= j1; j++) {
+      const v = (this.y0 - (j + 0.5) * mps - E.hy) / s
+      for (let i = i0, k = j * SW + i0; i <= i1; i++, k++) {
+        if (so[k] !== OBJ.WATER) continue
+        homeAt((x0 + (i + 0.5) * mps - E.hx) / E.hd, v, E.t, mps / s, E.hg, spot)
+        if (spot.v > sv[k]) {
+          sv[k] = spot.v
+          sm[k] = spot.mat
+        }
+      }
+    }
+  }
+
   /**
-   * 信標：桿子、燈、往外的訊號圈、目的地那一圈。都是細細的線，所以每一列只看線經過的那幾段
+   * 信標：桿子、燈、往外的訊號圈、開進去就算到的那一圈。都是細細的線，所以每一列只看線經過的那幾段
    * （整個框都看的話，2.5× 的時候要看五十幾萬個取樣點）。寬度多留一個取樣點
    */
   private beacon(): void {
@@ -1385,9 +1414,12 @@ export class Renderer {
     const SH = f.H * SY
     const mps = this.mps
     const x0 = this.x0
-    const ph = (((E.t / 2.8) % 1) + 1) % 1
-    const R = 2 + 26 * ph
-    const wR = 0.45 + 0.6 * mps + mps
+    // 記過的（beaconAt）：往外衝的那一圈比較寬、比較遠；之後只剩桿子、燈
+    const age = E.bAge
+    const on = age < MARK_T
+    const ph = age < 0 ? (((E.t / 2.8) % 1) + 1) % 1 : age / MARK_T
+    const R = on ? 2 + (age < 0 ? 26 : MARK_R) * ph : 0
+    const wR = (age < 0 ? 0.45 : 1) + 0.6 * mps + mps
     const wG = Math.max(0.12, 0.6 * mps) + mps
     const wP = Math.max(0.2, 0.55 * mps) + mps
     const yLo = Math.min(E.bFloor - 1, E.by - R - wR, E.gy - GOAL_R - wG)
@@ -1399,8 +1431,10 @@ export class Renderer {
       let n = 0
       if (y > E.bFloor - 1 - mps && y < E.by) n = this.span(n, E.bx - wP, E.bx + wP)
       n = this.ringSpan(n, E.bx, E.by, 0, 3.2 + mps, y) // 燈、光暈
-      n = this.ringSpan(n, E.bx, E.by, R, wR, y)
-      n = this.ringSpan(n, E.gx, E.gy, GOAL_R, wG, y)
+      if (on) {
+        n = this.ringSpan(n, E.bx, E.by, R, wR, y)
+        n = this.ringSpan(n, E.gx, E.gy, GOAL_R, wG, y)
+      }
       n = this.mergeSpans(n)
       for (let p = 0; p < n; p++) {
         const i0 = Math.max(0, Math.floor((this.spans[2 * p] - x0) / mps))

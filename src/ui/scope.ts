@@ -9,12 +9,14 @@
  *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）；
  *   礦石（Ping.ore）的回波消散得快很多（ORE_FADE 倍），波前掃過那一下才看得到
  * - 魚群的回波、中間一個小小的潛水艇、發現的打撈箱（黃色）
- * - 關卡：目的地的信標（粉紅色，一閃一閃）；在 RANGE 外面的話畫在外圈上、指出方向
+ * - 關卡：終點的據點（粉紅色的閘門，一閃一閃；在 RANGE 外面的話畫在外圈上、指出方向）、附近還沒記的信標（小十字）
  *
  * 點字一個字只有一種顏色：所以疊好幾層一樣大的 <pre>（外框、潛水艇、波前、回波、魚），每層一種顏色。
  * 點不是正方形（字型決定字的寬高、行高）：第一次顯示的時候量字的大小，橫的、直的半徑分開算，看起來才是圓的。
  * 用 ResizeObserver 量（不在每一格裡讀版面，不會逼瀏覽器重排）；藏起來的時候（手機直拿）不畫
  */
+import { HOME_MID } from '../core/level/home'
+import { BODY_MID } from '../core/level/plan'
 import { hash2 } from '../core/noise'
 import { BINS, ORE_FADE, RANGE, SPEED, type Ping } from '../core/sonar'
 import { DOME_U, toWorld } from '../core/sub'
@@ -28,6 +30,8 @@ const CX = DW / 2
 const CY = DH / 2
 /** 回波在螢幕上最多留多久（秒，從波前掃到那裡算起）：跟主畫面一樣褪得快（sonar.ts 的 echoDecay），要再發 ping 才看得到 */
 const KEEP = 4.5
+/** 據點的圖示：一扇閘門（切角的門框、中間的接縫；點字的點 x、y，y 往下是正的；海圖也用） */
+export const GATE = [-1, -3, 0, -3, 1, -3, -2, -2, 2, -2, -3, -1, 3, -1, -3, 0, 3, 0, -3, 1, 3, 1, -3, 2, 3, 2, -3, 3, 3, 3, 0, -1, 0, 0, 1, 1, 0, 2, 0, 3]
 /** 每個 ping 畫幾個方向（BINS 太多了，螢幕只有幾十個點寬） */
 const DIRS = 256
 const STEP = BINS / DIRS
@@ -226,23 +230,29 @@ export class Scope {
         plot(lo, CX + dx * kx + 1, CY - dy * ky)
       }
     }
-    // 關卡的信標：近的畫一個十字，遠的畫在外圈上（指方向）
+    // 關卡的據點：近的畫一扇閘門，遠的畫在外圈上（指方向）；信標只畫附近的
     const g = this.goal.dots
     g.fill(0)
     const lv = w.level
     if (lv && t % 1.4 < 0.9) {
-      const b = lv.plan.beacon
+      const marks = lv.plan.marks
+      for (let k = lv.mark + 1; k < marks.length; k++) {
+        const mx = marks[k].x - at.x
+        const my = marks[k].y + BODY_MID - at.y
+        if (Math.hypot(mx, my) > RANGE * 0.92) continue
+        for (let u = -1; u <= 1; u++) {
+          plot(g, CX + mx * kx + u, CY - my * ky)
+          plot(g, CX + mx * kx, CY - my * ky + u)
+        }
+      }
+      const b = lv.plan.home
       const dx = b.x - at.x
-      const dy = b.y - at.y
+      const dy = b.y + HOME_MID * b.s - at.y
       const r = Math.hypot(dx, dy)
       if (r < RANGE * 0.92) {
         const x = CX + dx * kx
         const y = CY - dy * ky
-        plot(g, x, y)
-        plot(g, x - 1, y)
-        plot(g, x + 1, y)
-        plot(g, x, y - 1)
-        plot(g, x, y + 1)
+        for (let u = 0; u < GATE.length; u += 2) plot(g, x + GATE[u], y + GATE[u + 1])
       } else {
         const c = dx / r
         const s = dy / r

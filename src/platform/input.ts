@@ -7,23 +7,32 @@
 
 export type InputMode = 'keyboard' | 'touch'
 
-/** 鍵盤事件 → 按鍵名稱；不是遊戲會用到的鍵（或按著 Ctrl、⌘、Alt 的快捷鍵）回傳 null。 */
+/** 不是字母、數字的鍵：實體的鍵（KeyboardEvent.code）→ 按鍵名稱 */
+const CODES: Readonly<Record<string, string>> = {
+  ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+  Space: 'space', Enter: 'enter', NumpadEnter: 'enter', Escape: 'esc', Backspace: 'backspace', Tab: 'tab',
+  Minus: '-', NumpadSubtract: '-', Equal: '=', NumpadAdd: '+',
+}
+
+/**
+ * 鍵盤事件 → 按鍵名稱；不是遊戲會用到的鍵（或按著 Ctrl、⌘、Alt 的快捷鍵）回傳 null。
+ *
+ * 中文輸入法開著也要能玩：這時候打出來的字（key）是注音「ㄣ」、全形字，或只有 "Process"，看字的話每個鍵都沒反應。
+ * 網頁沒辦法幫使用者切換輸入法，所以打出來的不是英文、符號的時候，改看按的是鍵盤上的哪一顆（code），效果跟切成英文一樣。
+ * 是英文的話照字：別的鍵盤排列（法文、Dvorak）的 P 不在同一個位置
+ */
 export function keyName(e: KeyboardEvent): string | null {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return null
-  switch (e.key) {
-    case 'ArrowLeft': return 'left'
-    case 'ArrowRight': return 'right'
-    case 'ArrowUp': return 'up'
-    case 'ArrowDown': return 'down'
-    case ' ':
-    case 'Spacebar': return 'space'
-    case 'Enter': return 'enter'
-    case 'Escape':
-    case 'Esc': return 'esc'
-    case 'Backspace': return 'backspace'
-    case 'Tab': return 'tab'
-  }
-  return e.key.length === 1 ? e.key.toLowerCase() : null
+  if (e.ctrlKey || e.metaKey || e.altKey) return null
+  const named = CODES[e.key]
+  if (named !== undefined) return named
+  if (e.key === ' ' || e.key === 'Spacebar') return 'space'
+  if (e.key === 'Esc') return 'esc'
+  if (e.key.length === 1 && e.key > ' ' && e.key <= '~') return e.key.toLowerCase()
+  const byCode = CODES[e.code]
+  if (byCode !== undefined) return byCode
+  if (/^Key[A-Z]$/.test(e.code)) return e.code[3].toLowerCase()
+  if (/^(Digit|Numpad)\d$/.test(e.code)) return e.code[e.code.length - 1]
+  return null
 }
 
 /**
@@ -115,86 +124,5 @@ export function bindTap(btn: HTMLElement, fire: () => void): void {
   btn.addEventListener('click', (e) => {
     e.preventDefault()
     fire()
-  })
-}
-
-const TAP_SLOP = 10 // 手指移動不到這麼多像素就放開，算「點一下」；超過才開始算拖曳（這段也是死區，不會移動）
-const TAP_TIME = 500 // 按住超過這麼久（毫秒）才放開，不算點一下（可能是想拖又反悔，不要當成確定）
-
-// 拖得快的時候一步要的像素變少（像滑鼠的加速）：慢慢拖可以一格一格對準，快速一甩可以走很遠。
-// 技術球的方向有 ±5°、100 步，不加速的話手機上要拖 1000 像素
-const ACCEL_FROM = 0.4 // 手指移動比這個快（像素／毫秒）才開始加速；慢慢對準時大約 0.1～0.3
-const ACCEL_K = 2 // 再快 1 像素／毫秒，一步要的像素就少這麼多倍
-const ACCEL_MAX = 4 // 最多快幾倍
-
-/** 手指移動的速度（像素／毫秒）→ 拖的距離要乘幾倍 */
-export function dragGain(speed: number): number {
-  return Math.min(ACCEL_MAX, 1 + ACCEL_K * Math.max(0, speed - ACCEL_FROM))
-}
-
-/**
- * 左右拖曳：每拖動 step() 個像素就觸發一次 left / right（拖得快的話一步的像素比較少，見 dragGain()）。用在站位、方向。
- *
- * 點一下（沒拖、很快就放開）會呼叫 tap()：
- *   active() 是 true（能拖的時候）  放開時才知道是不是點一下，所以在放開時呼叫
- *   active() 是 false              手指一碰到就呼叫（出手要抓時機，不能等放開）
- */
-export function bindDrag(el: HTMLElement, opts: {
-  active: () => boolean // 現在能不能拖
-  step: () => number // 拖多少像素算一步
-  fire: (key: 'left' | 'right', when: number) => void
-  tap?: (when: number, e: PointerEvent) => void // 點一下
-}): void {
-  let id: number | null = null
-  let dragging = false
-  let acc = 0
-  let lastX = 0
-  let lastT = 0
-  let speed = 0 // 手指最近的速度（像素／毫秒，平滑過的）
-  let x0 = 0
-  let y0 = 0
-  let t0 = 0
-  el.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    if (opts.active()) {
-      id = e.pointerId
-      dragging = false
-      acc = 0
-      x0 = lastX = e.clientX
-      y0 = e.clientY
-      t0 = lastT = e.timeStamp
-      speed = 0
-      el.setPointerCapture(e.pointerId)
-    } else {
-      opts.tap?.(eventTime(e), e)
-    }
-  })
-  el.addEventListener('pointermove', (e) => {
-    if (e.pointerId !== id) return
-    if (!dragging) {
-      if (Math.hypot(e.clientX - x0, e.clientY - y0) < TAP_SLOP) return
-      dragging = true
-      lastX = x0 + Math.max(-TAP_SLOP, Math.min(TAP_SLOP, e.clientX - x0)) // 只扣掉死區那一小段，超過的照算
-    }
-    const dx = e.clientX - lastX
-    speed = 0.6 * speed + (0.4 * Math.abs(dx)) / Math.max(4, e.timeStamp - lastT)
-    acc += dx * dragGain(speed)
-    lastX = e.clientX
-    lastT = e.timeStamp
-    const step = Math.max(4, opts.step())
-    while (Math.abs(acc) >= step) {
-      const key = acc > 0 ? 'right' : 'left'
-      acc -= acc > 0 ? step : -step
-      opts.fire(key, eventTime(e))
-    }
-  })
-  el.addEventListener('pointerup', (e) => {
-    if (e.pointerId !== id) return
-    id = null
-    if (!dragging && e.timeStamp - t0 < TAP_TIME) opts.tap?.(eventTime(e), e)
-  })
-  el.addEventListener('pointercancel', (e) => {
-    if (e.pointerId === id) id = null
   })
 }

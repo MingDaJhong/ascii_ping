@@ -1,20 +1,22 @@
 /**
  * 全螢幕的海圖：點右上的小地圖（鍵盤 Tab）打開，打開的時候遊戲暫停。資料在 core/chart.ts。
  *
- * 畫的東西：聲納掃過的岩壁（綠點）、走過的路（藍點）、發現的打撈箱（黃，撿走就不見）、潛水艇（白，閃）、信標（粉紅，一圈一圈往外，跟遊戲裡的信標一樣）、起點。
- * 字只留最少：標題、信標還有多遠、怎麼縮放和關掉（圖例拿掉了：綠的是岩壁、白的是船，看就知道）。
- * 最要緊的是「信標在哪裡」：一打開就把看過的地方、潛水艇、信標整個放進畫面；移開了的話信標的標籤貼在邊上、箭頭指著它。
+ * 畫的東西：聲納掃過的岩壁（綠點）、走過的路（藍點）、發現的打撈箱（黃，撿走就不見）、潛水艇（白，閃）、終點的據點（粉紅的閘門，一圈一圈往外）、記過進度的信標（粉紅的小圈）、起點。
+ * 字只留最少：標題、據點還有多遠、怎麼縮放和關掉（圖例拿掉了：綠的是岩壁、白的是船，看就知道）。
+ * 最要緊的是「據點在哪裡」：一打開就把看過的地方、潛水艇、據點整個放進畫面；移開了的話據點的標籤貼在邊上、箭頭指著它。
  *
  * 跟小聲納螢幕一樣用點字畫（每個字 2 × 4 個點，整個遊戲都是字），好幾層一樣大的 <pre> 疊在一起、每層一種顏色。
  * 大小照畫面：量一個點字多寬多高，鋪滿就好。
  * 一根手指（滑鼠）拖曳移動、兩根手指（滾輪、+ -）縮放、方向鍵移動；點一下（沒拖）、✕、Tab、Esc 關掉。
  * 靜的層（岩壁、走過的路、起點）只有移動、縮放、大小變了才重畫（開著的時候世界停著，不會有新的資料）；
- * 會閃的層（潛水艇、信標）每一格看要不要換，跟上次一樣就不動 DOM
+ * 會閃的層（潛水艇、據點）每一格看要不要換，跟上次一樣就不動 DOM
  */
 import { Chart, chunkX, chunkY, N, SPAN, CELL, TRAIL, WALL } from '../core/chart'
+import { HOME_MID } from '../core/level/home'
 import { BODY_MID } from '../core/level/plan'
 import type { World } from '../core/world'
 import { bindTap } from '../platform/input'
+import { GATE } from './scope'
 import { h, setText } from './stage'
 
 // 點字的點：第 py 列（0～3）、第 px 欄（0～1）是第幾個位元（跟 scope.ts 一樣）
@@ -35,7 +37,7 @@ const TAP_PX = 8
 const TAP_MS = 450
 /** 標籤離邊多近就貼著邊 */
 const EDGE = 28
-/** 信標的方向（右邊開始逆時針，每 45° 一個） */
+/** 據點的方向（右邊開始逆時針，每 45° 一個） */
 const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
 
 const dec = new TextDecoder('utf-16le')
@@ -94,7 +96,7 @@ class Layer {
   }
 }
 
-/** 海圖底下那一行：信標還有多遠、進度、時間（畫面那邊算好的） */
+/** 海圖底下那一行：據點還有多遠、進度、時間（畫面那邊算好的） */
 export interface ChartInfo {
   title: string
   foot: string
@@ -105,7 +107,7 @@ export class ChartView {
   isOpen = false
   private readonly map = h('div', { class: 'cmap' })
   private readonly probe = h('pre', { class: 'probe', 'aria-hidden': 'true' }, '⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿')
-  // class 都加 c-：小聲納螢幕、上面的信標也有 .goal、.sub，不要互相套到
+  // class 都加 c-：小聲納螢幕也有 .goal、.sub，不要互相套到
   private readonly walls = new Layer('c-walls')
   private readonly trail = new Layer('c-trail')
   private readonly startL = new Layer('c-start')
@@ -166,7 +168,7 @@ export class ChartView {
     this.bindPointers()
   }
 
-  /** 打開：量大小，把看過的地方、潛水艇、信標、起點整個放進畫面；標題、底下那一行開著的時候不會變（世界停著） */
+  /** 打開：量大小，把看過的地方、潛水艇、據點、起點整個放進畫面；標題、底下那一行開著的時候不會變（世界停著） */
   open(w: World, touch: boolean, info: ChartInfo): void {
     this.isOpen = true
     this.el.classList.remove('empty')
@@ -230,7 +232,7 @@ export class ChartView {
     this.dirty = true
   }
 
-  /** 看過的地方 + 潛水艇 + 信標 + 起點，整個放進畫面 */
+  /** 看過的地方 + 潛水艇 + 據點 + 起點，整個放進畫面 */
   private fit(w: World): void {
     const c = this.chart
     let x0 = c.x0
@@ -246,7 +248,7 @@ export class ChartView {
     add(w.sub.x, w.sub.y + BODY_MID)
     const plan = w.level?.plan
     if (plan) {
-      add(plan.beacon.x, plan.beacon.y)
+      add(plan.home.x, plan.home.y + HOME_MID * plan.home.s)
       add(plan.start.x, plan.start.y + BODY_MID)
     }
     const bw = Math.max(MIN_W, x1 - x0 + 2 * PAD)
@@ -330,7 +332,7 @@ export class ChartView {
     this.startTag.classList.toggle('empty', !plan)
   }
 
-  /** 會閃的層：潛水艇（閃）、信標（中間一閃一閃、一圈一圈往外）；標籤跟著 */
+  /** 會閃的層：潛水艇（閃）、據點（閘門一閃一閃、一圈一圈往外）、記過進度的信標（小圈，不閃）；標籤跟著 */
   private blink(w: World, now: number): void {
     const s = w.sub
     const sl = this.subL
@@ -354,15 +356,14 @@ export class ChartView {
     const plan = w.level?.plan
     this.goalTag.classList.toggle('empty', !plan)
     if (plan) {
-      const gx = this.px(plan.beacon.x)
-      const gy = this.py(plan.beacon.y)
+      const gx = this.px(plan.home.x)
+      const gy = this.py(plan.home.y + HOME_MID * plan.home.s)
       if (now % 1.4 < 0.95) {
-        for (let u = -4; u <= 4; u++) {
-          gl.plot((gx + u) / dw, gy / dh)
-          gl.plot(gx / dw, (gy + u) / dh)
-        }
+        for (let u = 0; u < GATE.length; u += 2) gl.plot(gx / dw + GATE[u], gy / dh + GATE[u + 1])
       }
-      // 一圈一圈往外（跟遊戲裡的信標一樣）
+      const mark = w.level!.mark
+      for (let k = 0; k <= mark; k++) this.ring(gl, this.px(plan.marks[k].x), this.py(plan.marks[k].y + BODY_MID), 4)
+      // 一圈一圈往外（跟遊戲裡的訊號一樣）
       const ph = (now % 1.6) / 1.6
       this.ring(gl, gx, gy, 6 + ph * 26)
       const out = this.place(this.goalTag, gx, gy, true)
@@ -371,7 +372,7 @@ export class ChartView {
         const a = Math.atan2(-(gy - this.H / 2), gx - this.W / 2)
         arrow = ARROWS[(((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8)] + ' '
       }
-      setText(this.goalTag, `${arrow}信標`)
+      setText(this.goalTag, `${arrow}據點`)
     }
     gl.flush()
   }

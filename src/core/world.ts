@@ -9,7 +9,7 @@
  * - 自動聲納：每 autoEvery 秒發一次 ping；手動發的話，自動的計時從那時候重新算
  *
  * 關卡（new World(seed, 0, plan)，core/level/）：地形換成照藍圖挖的洞穴，潛水艇停在起點、沒有自動駕駛（放開就停），
- * 開到信標前面那一圈就過關（level.doneAt）。環境（level/env.ts 的 hazardAt）每一步：
+ * 開到終點的據點前面那一圈就過關（level.doneAt）。環境（level/env.ts 的 hazardAt）每一步：
  * - 熱泉、噴發柱往上推（冷泉只往下帶一點點、不推斜：鹵水是慢慢沉的，不是噴的），亂流左右甩；噴發的衝擊波一下把潛水艇推開，引擎熄火一兩秒（推力剩三成）、燈一閃一閃
  * - 海流、濁流：水在流，阻力照「相對水」的速度算，放開就被帶著走，要一直開才停得住
  * - 火山灰、濁流裡多出來的阻力（推不動、開不快）
@@ -24,6 +24,7 @@ import { blow, BLOW_OFF, BLOW_ON, BLOW_T, DAMP_U, hullSpin, K_HS, NSTRIP, planeK
 import { hash1 } from './noise'
 import { hazardAt, newHaz, newVentNow, newVolcNow, ventNow, volcNow, type Haz } from './level/env'
 import { noiseOf } from './level/eyes'
+import { HOME } from './level/home'
 import { Level } from './level/level'
 import { PLATE_LEFT } from './level/loot'
 import type { LevelPlan } from './level/plan'
@@ -89,6 +90,11 @@ const SIGHT = 15
 export const TURN_HOLD = 0.9
 export const TURN_V = 2.5
 export const TURN_T = 1.3
+/** 過關以後自動進港（berth）：滑多快（m/s）、多快跟上、離門多近（公尺）開始轉、轉多快（弧度／秒） */
+const BERTH_V = 11
+const BERTH_K = 1.8
+const BERTH_TURN = 14
+const BERTH_W = 1.5
 /** 船身加指揮塔、桅杆的上下中間（局部座標 v；龍骨 -4.6，桅杆頂 12.4） */
 const BODY_MID = 3.9
 /** 地形往上、往下先算多遠（公尺）：聲納的範圍（RANGE）再多一點 */
@@ -168,7 +174,7 @@ for (let a = 0; a < 16; a++) {
 export const STALL_K = 0.3
 /**
  * 船殼溫度：每秒熱 Haz.burn（level/env.ts）、散熱 COOL × 溫度（越熱散得越快）。到 1 過熱停機：推力、升降、
- * 所有的燈（探照燈、艙裡的燈、航行燈）全關，潛水艇被水帶著走。至少停 SHUT_T 秒，而且要冷卻到 RESTART 以下才重新啟動
+ * 所有的燈（探照燈、艙裡的燈、聲納燈）全關，潛水艇被水帶著走。至少停 SHUT_T 秒，而且要冷卻到 RESTART 以下才重新啟動
  * （還在噴發柱裡的話一直停著，噴完才冷得下來）。熱泉最多熱到 0.4（env.ts 的 VENT_BURN），只有火山會讓船過熱停機
  */
 export const COOL = 0.35
@@ -803,11 +809,12 @@ export class World {
     p.wear = this.level ? this.dent : 0
     p.belly = this.level ? this.belly : 0
     p.sonar = this.sonarReady
+    p.auto = this.autoPing
     return p
   }
 
-  /** 把潛水艇搬到 (x, y)、停住，鏡頭直接跳過去（除錯、pnpm frame 用） */
-  teleport(x: number, y: number, face = this.sub.face): void {
+  /** 把潛水艇搬到 (x, y)、停住，鏡頭直接跳過去（從信標接著開、除錯、pnpm frame 用）；lazy：附近的地形先不算（warm() 分段算） */
+  teleport(x: number, y: number, face = this.sub.face, lazy = false): void {
     const s = this.sub
     s.x = x
     s.y = y
@@ -853,7 +860,7 @@ export class World {
     this.ownX = this.ownY = 0
     this.noise = this.knock = this.slip = 0
     this.camera.place(this.sub, this.viewW, this.viewH)
-    this.terrain.prefetch(x - 180, x + 200, y - NEAR_Y, y + NEAR_Y, Infinity)
+    if (!lazy) this.terrain.prefetch(x - 180, x + 200, y - NEAR_Y, y + NEAR_Y, Infinity)
   }
 
   /**
@@ -956,7 +963,7 @@ export class World {
 
   /** 發一個 ping（太密的話不發、系統當機、進水斷電的時候發不出去，回傳 false） */
   ping(): boolean {
-    if (this.faults.has(FAULT.POWER) || this.powerless || this.jammed) return false
+    if (this.level?.done || this.faults.has(FAULT.POWER) || this.powerless || this.jammed) return false
     const wait = this.pingWait
     if (wait > 0) {
       if (wait <= PING_BUF) this.pingQ = true
@@ -1094,61 +1101,65 @@ export class World {
     // 關卡沒有自動駕駛（manualUntil 一直是 Infinity）：放開就停在原地，不會被自由探索的自動駕駛接手開走
     if ((input.x !== 0 || input.y !== 0) && !this.level) this.manualUntil = t + World.MANUAL_HOLD
 
-    let throttle: number
-    let lift: number
-    let brakeX = 0
-    let brakeY = 0
-    if (this.autopilot) [throttle, lift] = this.drive(dt)
-    else {
-      throttle = input.x
-      lift = input.y
-      if (throttle === 0) brakeX = BRAKE_X
-      if (lift === 0) brakeY = BRAKE_Y
-    }
-    // 故障：舵卡死的時候升降卡在一個地方（不聽方向鍵）；
-    // 冰封全部凍住
     const F = this.faults
-    if (F.has(FAULT.JAM)) {
-      lift = F.jamY
-      brakeY = 0
+    // 過關了：自動進港（不再受海流、碰撞、故障影響）
+    if (this.level?.done) this.berth(dt)
+    else {
+      let throttle: number
+      let lift: number
+      let brakeX = 0
+      let brakeY = 0
+      if (this.autopilot) [throttle, lift] = this.drive(dt)
+      else {
+        throttle = input.x
+        lift = input.y
+        if (throttle === 0) brakeX = BRAKE_X
+        if (lift === 0) brakeY = BRAKE_Y
+      }
+      // 故障：舵卡死的時候升降卡在一個地方（不聽方向鍵）；
+      // 冰封全部凍住
+      if (F.has(FAULT.JAM)) {
+        lift = F.jamY
+        brakeY = 0
+      }
+      // 過熱停機、進水斷電：推進器、壓艙水都沒電（也不會反推煞車），只能被水帶著走
+      if (this.powerless || F.has(FAULT.FREEZE)) {
+        throttle = 0
+        lift = 0
+        brakeX = brakeY = 0
+      }
+      s.throttle += (throttle - s.throttle) * Math.min(1, dt * THROTTLE_RATE)
+      this.steer(dt)
+      const H = this.haz
+      if (this.level) this.environment(dt)
+      // 海中斷崖（輕的水）裡放開 ↑：壓艙水的反推（BRAKE_Y）是「停在原地」的那一點點，抵不過整艘變重，
+      // 不然放開只是慢慢飄下去（1～2 m/s），感覺不到掉深；要撐住得自己按住 ↑（env.ts 的 CLIFF_ACC）
+      brakeY *= 1 - H.cliff
+      // 阻力照相對水的速度算（有海流的話放開就被帶著走）
+      const rvx = s.vx - H.ux
+      const rvy = s.vy - H.uy
+      // 推力照平的推（船身被噴斜是一下子的，照斜的推的話每次經過熱泉都被自己的推力帶上帶下）
+      const T = s.throttle * THRUST * this.thrustK
+      const ax = T - rvx * (DRAG1 + brakeX + DRAG2 * Math.abs(rvx) + H.drag) + H.ax
+      const ay = lift * LIFT * this.liftK - rvy * (VDRAG + brakeY + H.drag) + H.ay - H.sink + (F.has(FAULT.FREEZE) ? FREEZE_RISE : 0) -
+        FLOOD_SINK * this.flood
+      s.vx += ax * dt
+      s.vy += ay * dt
+      this.ownX += (T - this.ownX * (DRAG1 + brakeX + DRAG2 * Math.abs(this.ownX) + H.drag)) * dt
+      this.ownY += (lift * LIFT * this.liftK - this.ownY * (VDRAG + brakeY + H.drag)) * dt
+      s.x += s.vx * dt
+      s.y += s.vy * dt
+      this.collide(dt)
+      this.unwedge(dt)
+      this.tiltStep(dt)
+      // 自己用壓艙水往上的時候船頭抬起來（朝左的話船頭在左邊：逆時針的俯仰角是負的；轉身轉到一半是平的）。
+      // 只算「自己要升降多快」跟「真的在升降多快」同方向、比較小的那個：被噴發柱、海流推上推下的時候船身是平的（整艘一起被推，
+      // 沒有力矩），按著 ↑ 頂在洞頂上動不了的時候也是平的（碰撞照這個角度，不能把船頭頂進岩石）。
+      const own = lift * TOP_LIFT * this.liftK
+      const climb = s.vy * own > 0 ? (Math.abs(s.vy) < Math.abs(own) ? s.vy : own) : 0
+      const pitch = s.k * Math.max(-0.14, Math.min(0.14, climb * 0.06))
+      s.pitch += (pitch - s.pitch) * Math.min(1, dt * 1.2)
     }
-    // 過熱停機、進水斷電：推進器、壓艙水都沒電（也不會反推煞車），只能被水帶著走
-    if (this.powerless || F.has(FAULT.FREEZE)) {
-      throttle = 0
-      lift = 0
-      brakeX = brakeY = 0
-    }
-    s.throttle += (throttle - s.throttle) * Math.min(1, dt * THROTTLE_RATE)
-    this.steer(dt)
-    const H = this.haz
-    if (this.level) this.environment(dt)
-    // 海中斷崖（輕的水）裡放開 ↑：壓艙水的反推（BRAKE_Y）是「停在原地」的那一點點，抵不過整艘變重，
-    // 不然放開只是慢慢飄下去（1～2 m/s），感覺不到掉深；要撐住得自己按住 ↑（env.ts 的 CLIFF_ACC）
-    brakeY *= 1 - H.cliff
-    // 阻力照相對水的速度算（有海流的話放開就被帶著走）
-    const rvx = s.vx - H.ux
-    const rvy = s.vy - H.uy
-    // 推力照平的推（船身被噴斜是一下子的，照斜的推的話每次經過熱泉都被自己的推力帶上帶下）
-    const T = s.throttle * THRUST * this.thrustK
-    const ax = T - rvx * (DRAG1 + brakeX + DRAG2 * Math.abs(rvx) + H.drag) + H.ax
-    const ay = lift * LIFT * this.liftK - rvy * (VDRAG + brakeY + H.drag) + H.ay - H.sink + (F.has(FAULT.FREEZE) ? FREEZE_RISE : 0) -
-      FLOOD_SINK * this.flood
-    s.vx += ax * dt
-    s.vy += ay * dt
-    this.ownX += (T - this.ownX * (DRAG1 + brakeX + DRAG2 * Math.abs(this.ownX) + H.drag)) * dt
-    this.ownY += (lift * LIFT * this.liftK - this.ownY * (VDRAG + brakeY + H.drag)) * dt
-    s.x += s.vx * dt
-    s.y += s.vy * dt
-    this.collide(dt)
-    this.unwedge(dt)
-    this.tiltStep(dt)
-    // 自己用壓艙水往上的時候船頭抬起來（朝左的話船頭在左邊：逆時針的俯仰角是負的；轉身轉到一半是平的）。
-    // 只算「自己要升降多快」跟「真的在升降多快」同方向、比較小的那個：被噴發柱、海流推上推下的時候船身是平的（整艘一起被推，
-    // 沒有力矩），按著 ↑ 頂在洞頂上動不了的時候也是平的（碰撞照這個角度，不能把船頭頂進岩石）。
-    const own = lift * TOP_LIFT * this.liftK
-    const climb = s.vy * own > 0 ? (Math.abs(s.vy) < Math.abs(own) ? s.vy : own) : 0
-    const pitch = s.k * Math.max(-0.14, Math.min(0.14, climb * 0.06))
-    s.pitch += (pitch - s.pitch) * Math.min(1, dt * 1.2)
     // 結冰、熄火的時候螺旋槳轉得慢（看得出來）；油門是往右的，朝左的時候往右 = 倒轉
     // 螺旋槳損壞：葉片打彎了，轉起來一頓一頓（雜湊決定每 0.12 秒卡不卡），油門越大整艘抖得越厲害
     const ps = F.sev[FAULT.PROP]
@@ -1183,7 +1194,9 @@ export class World {
     this.bubbles.step(dt, terrain)
 
     // 聲納
-    if ((this.autoPing && t >= this.nextPing) || (this.pingQ && this.pingWait <= 0)) {
+    // 過關了就不發了（使用者要的：船進了船塢還一直 ping 很怪）
+    if (this.level?.done) this.pingQ = false
+    else if ((this.autoPing && t >= this.nextPing) || (this.pingQ && this.pingWait <= 0)) {
       this.pingQ = false
       this.ping()
     }
@@ -1267,6 +1280,46 @@ export class World {
     } else {
       s.k = s.face
       s.kz = 0
+    }
+  }
+
+  /**
+   * 過關以後自動進港：滑到終點的閘門前面（home.ts），轉成船尾對著鏡頭（船頭朝門裡面），停好了門就關上（Level.stepGate）。
+   * 不算碰撞、海流：房間是空的，停進去的時候也不能被推歪。螺旋槳、氣泡照油門走
+   */
+  private berth(dt: number): void {
+    const s = this.sub
+    const { home } = this.level!.plan
+    const dx = home.x - s.x
+    const dy = home.y + HOME.BERTH * home.s - s.y
+    const d = Math.hypot(dx, dy)
+    // 遠的時候照固定的速度，近了照比例慢下來
+    const v = d > 1e-3 ? Math.min(BERTH_V, 0.9 * d) / d : 0
+    const q = Math.min(1, dt * BERTH_K)
+    s.vx += (dx * v - s.vx) * q
+    s.vy += (dy * v - s.vy) * q
+    s.x += s.vx * dt
+    s.y += s.vy * dt
+    s.throttle += (Math.max(-0.5, Math.min(0.5, s.vx / BERTH_V)) - s.throttle) * q
+    s.pitch -= s.pitch * q
+    this.tiltJ -= this.tiltJ * q
+    this.tiltA -= this.tiltA * q
+    this.tiltRaw = this.tiltA
+    this.tiltW = 0
+    this.knock = 0
+    this.touching = false
+    this.ownX = s.vx
+    this.ownY = s.vy
+    // 門開夠了、快到了才轉（橫著的時候比門洞長，要在門外面轉）：從現在的角度走近的那一邊轉到 -90 度
+    if (Math.abs(dx) < BERTH_TURN && this.level!.gate > 0.6) {
+      const a = Math.atan2(s.kz, s.k)
+      let left = -Math.PI / 2 - a
+      if (left < -Math.PI) left += 2 * Math.PI
+      const step = Math.sign(left) * Math.min(Math.abs(left), (BERTH_W * dt) * Math.min(1, 0.15 + Math.abs(left)))
+      s.k = Math.cos(a + step)
+      s.kz = Math.sin(a + step)
+      this.turnP = 1
+      if (Math.abs(left) < 0.02 && d < 0.5) this.level!.berthed = true
     }
   }
 

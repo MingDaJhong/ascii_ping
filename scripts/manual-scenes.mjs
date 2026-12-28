@@ -194,6 +194,9 @@ export const PAGE = `(() => {
  */
 export const PICS = {
   crate: { q: 'train', size: 2240, go: (H) => { const l = H.lv.salvage.items[3]; H.to(l.x - 5, l.y - 3, 1); H.run(0.8); H.sweep(0.8); H.lamp(l); H.frame(l.x - 4, l.by + 7, 48) } },
+  mark: { q: 'level=9', size: 1440, go: (H) => { const m = H.plan.marks[0]; H.to(m.x - 24, m.y, 1); H.run(1); H.sweep(1); H.frame(m.x - 8, m.y + 1, 56) } },
+  // 據點：門開著、船在門外面（不要真的過關：會自動開進去）
+  home: { q: 'level=9', size: 1440, go: (H) => { const { goal, home } = H.plan; H.lv.update = () => {}; H.lv.gate = 0.55; H.to(goal.x + 4 * home.dir, goal.y - 2, home.dir); H.run(1); H.sweep(1.2); H.frame(home.x - 12 * home.dir, home.y + 23, 100) } },
   vent: { q: 'level=6', size: 1440, go: (H) => { H.at(200); H.until(6.7); H.sweep(1.3); H.frame(H.w.sub.x + 6, H.w.sub.y - 3, 90) } },
   volcano: { q: 'level=4', go: (H) => { H.at(3460); H.until(14.2) } },
   super: { q: 'level=10', lum: 1.3, go: (H) => { H.at(1140); H.until(23) } },
@@ -321,6 +324,40 @@ export const CLIPS = {
   'shock-touch': kb((H) => {
     H.w.debugFault('shock', 1)
     return H.tracer(H, 1.2)
+  }),
+  // 船底裂開：只有三條裂縫，照順序一條一條補（手腳快的話不會斷電，不用點火）
+  'belly-kb': kb((H) => {
+    H.w.debugFault('belly', 1)
+    let at = 1
+    return (t) => {
+      const { F, w } = H
+      H.cap('三條裂縫，一條一條補')
+      const i = F.weldOn(w.t)
+      if (t < at || i < 0 || Math.abs(F.qtePos(w.t) - F.weldAt[i]) > 0.035) return
+      H.press('space')
+      at = t + 0.12
+    }
+  }, { keys: 'space' }),
+  'belly-touch': kb((H) => {
+    H.w.debugFault('belly', 1)
+    let spot = -1
+    let t0 = 1
+    return (t) => {
+      const { F } = H
+      H.cap('三條裂縫：左右來回')
+      if (t < t0) return
+      if (F.spotK !== spot) {
+        t0 = t + (spot < 0 ? 0 : 0.35)
+        spot = F.spotK
+        H.up()
+        H.t1 = t0
+        if (t < t0) return
+      }
+      const [cx, cy] = H.spot(Math.min(2, spot))
+      const x = cx - 36 * Math.cos((t - H.t1) * Math.PI / 0.24)
+      if (!H.fon) H.down(x, cy)
+      else H.move(x, cy)
+    }
   }),
   'breach-kb': kb((H) => {
     H.w.debugFault('breach', 1)

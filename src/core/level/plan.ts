@@ -30,6 +30,7 @@
 import { hash1 } from '../noise'
 import { hitEnvelope } from '../sub'
 import { type Lair, lairAlone, placeLairs } from './lair'
+import { digHome, type Mark, placeMarks, settleHome } from './marks'
 import { meltIce } from './melt'
 import { settle } from './settle'
 
@@ -43,7 +44,7 @@ export const ED = -ENV[2] + CORE_PAD
 export const EU = ENV[3] + CORE_PAD
 /** 潛水艇（含指揮塔）的上下中間：原點往上多少（目標圈的中心） */
 export const BODY_MID = 3.9
-/** 開到目的地多近算到了（潛水艇的中間到信標前面那一圈的中心） */
+/** 開到多近算到了（潛水艇的中間到那一圈的中心）：終點的據點、沿路的信標一樣大 */
 export const GOAL_R = 11
 
 // ── 格子 ──────────────────────────────────────────────────────────
@@ -71,11 +72,6 @@ const COLS = 14
 export function bandOf(r: number): { lo: number; hi: number } {
   const lo = BAND_0 + r * (BAND_H + ROCK)
   return { lo, hi: lo + BAND_H }
-}
-
-/** 兩層通道（pa、pb 是兩層的 padY）的路線至少要差多少，中間才有夠厚的岩石 */
-export function rowGap(pa: number, pb: number): number {
-  return ED + EU + pa + pb + ROCK
 }
 
 export type SegKind = 'run' | 'squeeze' | 'shaft' | 'cavern' | 'ice' | 'room' | 'vast'
@@ -372,9 +368,12 @@ export interface LevelPlan {
   charges: Charge[]
   /** 海中斷崖（一團比較輕的水，開進去整艘往下掉） */
   cliffs: Cliff[]
-  /** 信標：燈在 (x, y)，桿子插在 floor */
-  beacon: { x: number; y: number; floor: number }
+  /** 沿路的信標（中途的紀錄點），照路線的先後（marks.ts） */
+  marks: Mark[]
+  /** 終點的船塢閘門（home.ts）：門檻的中間在 (x, y)；dir：從哪一邊開過去（1 = 往右開到）；s：home.ts 的尺寸放大幾倍 */
+  home: { x: number; y: number; dir: number; s: number }
   start: { x: number; y: number }
+  /** 終點的圈（據點前面） */
   goal: { x: number; y: number }
   /** 依序用了哪些做法（除錯、測試用） */
   acts: string[]
@@ -473,7 +472,7 @@ class Builder {
     this.salt = salt
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
-      veils: [], ores: [], charges: [], cliffs: [], beacon: { x: 0, y: 0, floor: 0 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [], melts: [],
+      veils: [], ores: [], charges: [], cliffs: [], marks: [], home: { x: 0, y: 0, dir: 1, s: 1 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [], melts: [],
       lumes: [], lairs: [],
     }
   }
@@ -1856,6 +1855,7 @@ const whole = (p: LevelPlan, def: LevelDef): boolean =>
 
 function finish(p: LevelPlan, def: LevelDef): LevelPlan {
   asideVolcano(p)
+  digHome(p)
   // 地形定案了才整理（都不用亂數）：石頭、熱泉、冷泉接到真的挖出來的岩石上，再清掉濁水的邊、起點附近、冰洞裡不該有的
   settle(p)
   trimMurk(p)
@@ -1868,6 +1868,9 @@ function finish(p: LevelPlan, def: LevelDef): LevelPlan {
     p.lairs = placeLairs(p)
     lairAlone(p)
   }
+  settleHome(p)
+  // 新手關很短（五分鐘），不放紀錄點：教學的進度（coach.ts）從一半接不起來
+  if (def.id === 'main') p.marks = placeMarks(p)
   return p
 }
 
@@ -2102,7 +2105,7 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
     plan.legs.push({ kind: s.kind, biome: bio, act, ax: A.x, ay: A.y, bx: B.x, by: B.y, seg0, seg1: plan.segs.length, deep, ...(whole && { box: whole }) })
   })
 
-  // 終點：信標前面的房間（在往前的方向）
+  // 終點：海底據點前面的房間（在往前的方向）；最後才照真的岩壁多挖一點、放據點（marks.ts）
   const sl = steps[steps.length - 1]
   const dl = dirOf(sl)
   const gx = G.x[sl.b]
@@ -2112,7 +2115,7 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
   const gx0 = gx - dl * 34
   const gx1 = gx + dl * (ER + 20)
   b.room({ x0: Math.min(gx0, gx1), x1: Math.max(gx0, gx1), y0: floor, y1: gy + EU + 7, r: 7, rough: 0 })
-  plan.beacon = { x: gx + dl * (ER + 7), y: gy + 3, floor }
+  plan.home = { x: gx + dl * (ER + 7), y: floor, dir: dl, s: 1 }
   lean(sl.b, dl)
 
   // ── 支線 ──
@@ -2428,7 +2431,7 @@ const THROW_H = 62
  */
 const VENT_R = 30
 /** 路線、支線在火山、熱泉推得到的範圍裡的每一截：那裡的船碰得到的岩壁 */
-function throwBoxes(plan: LevelPlan): Box[] {
+export function throwBoxes(plan: LevelPlan): Box[] {
   const zones: Box[] = plan.volcanoes.map((v) => {
     const r = THROW_R0 + THROW_R1 * v.s ** 0.6
     return { x0: v.x - r, x1: v.x + r, y0: v.floor, y1: Math.min(v.top, v.y + THROW_H * v.s) }

@@ -41,13 +41,6 @@ export interface Field {
   mps: number
 }
 
-/** 第 q 格的第 s 個取樣點在取樣圖裡的位置 */
-export function sampleAt(f: Field, q: number, s: number): number {
-  const i = q % f.W
-  const j = (q - i) / f.W
-  return (j * SY + ((s / SX) | 0)) * f.SW + i * SX + (s % SX)
-}
-
 /** 空的 Field（W × H 格） */
 export function makeField(W: number, H: number): Field {
   const n = W * H

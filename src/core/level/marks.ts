@@ -1,0 +1,203 @@
+/**
+ * 沿路的信標（中途的紀錄點）、終點的船塢閘門放在哪裡：藍圖整張排好以後最後才挑（不用亂數，地形和危險的位置都不會因為它們而改變）。
+ *
+ * 信標：以前只有終點一座，現在終點換成閘門（home.ts），信標沿路放（使用者要求的：樣子一樣）。開進它的圈就記下來，
+ *   重新整理、網頁被手機收掉以後從那裡接著開（world.ts 的 snapshot、platform/save.ts）。大約每 MARK_EVERY 公尺一座：
+ *   一關十幾分鐘，最多重開三四分鐘。
+ *   放在水平的通道裡（底下就是地板，桿子插得住）；千眼的地盤不放。盡量挑安靜的地方（接著開的時候才不會一開始就手忙腳亂）：
+ *   火山和熱泉推得到的地方、冰洞、海流、帶電的礦石……各算繞了多遠（PENALTY），跟離想放的位置多遠加起來挑最少的。
+ *   一定要完全沒有危險的話，六十關有一半一座都放不下
+ * 閘門：終點的房間往裡面多挖一點才放得下；照真的地板決定門檻多高（岩壁有起伏，藍圖上的地板會差好幾公尺）
+ */
+import { CaveShape } from './cave'
+import { BODY_MID, type Box, ED, EL, ER, EU, iceAreas, type LevelPlan, type Room, routeLength, throwBoxes } from './plan'
+
+export interface Mark {
+  /** 圈的中心（潛水艇的原點開到這裡；接著開也是從這裡）；燈在圈的正中間（往上 BODY_MID） */
+  x: number
+  y: number
+  /** 桿子插在多高的地板 */
+  floor: number
+  /** 路線上第幾公尺 */
+  s: number
+}
+
+/** 大約每幾公尺一座；離起點、終點、別的信標（直線）至少幾公尺：同時只會看到一座 */
+const MARK_EVERY = 1000
+const MARK_APART = 220
+/** 圈底下幾公尺以內要有地板：再深就是豎井、大洞窟，桿子太長 */
+const MARK_DEEP = 24
+/** 離危險的水域、礦石、斷崖幾公尺以內算在裡面；離千眼的地盤幾公尺（路線上） */
+const MARK_CLEAR = 22
+/** 放在危險的地方，等於多離想放的位置幾公尺：火山、熱泉噴得到；冰洞；濃煙、濁流、帶電的礦石、斷崖；海流、冷水 */
+const PENALTY = { THROW: 320, ICE: 200, HARSH: 240, FLOW: 90 }
+const LAIR_CLEAR = 60
+
+/** 閘門（home.ts 的尺寸 × 幾倍，從大的試起；使用者要兩倍大）、門檻離地板多高、門的中間離終點多遠（公尺，照順序試；更裡面的最後才試，開進去要比較久） */
+const HOME_SIZE = [2, 1.75, 1.5, 1.25, 1]
+const HOME_UP = 1.4
+const HOME_FAR = [46, 42, 38, 34, 30, 26, 22, 50, 54, 58, 62, 66, 70]
+/** 門佔的範圍（home.ts 的尺寸）：[前面、裡面、多高]。放不下整個的話，門框的邊邊埋進岩石一點（門洞、一圈燈號都還看得到） */
+const HOME_BOX = [[16.5, 15, 27.5], [13, 13, 23], [11.5, 11.5, 19]] as const
+
+/** 沿著欄 x 從 y 往下找地板（最多找 deep 公尺；一開始就在岩石裡、找不到是 NaN） */
+function floorAt(cave: CaveShape, x: number, y: number, deep: number): number {
+  if (cave.column(x) || cave.density(x, y) > 0) return NaN
+  for (let d = 0; d <= deep; d += 0.25) if (cave.density(x, y - d) > 0) return y - d
+  return NaN
+}
+
+/**
+ * 終點的房間裡面再挖一間高的，放閘門。隔壁、上面就是別的洞的話放小一點的：不要打通，多一條捷徑
+ * （六十關裡大約五十幾關放得下最大的；其他的多半貼著地圖的邊）。要在石頭接到岩壁上（settle.ts）以前做
+ */
+export function digHome(plan: LevelPlan): void {
+  const { goal, home } = plan
+  const d = home.dir
+  const y0 = goal.y - ED - 7
+  const room = plan.rooms.find((r) => r.y0 === y0 && goal.x > r.x0 && goal.x < r.x1)
+  if (!room) return
+  const cave = new CaveShape(plan)
+  const wall = d > 0 ? room.x1 : room.x0
+  // 本來就有一條路從終點的房間穿出去：同樣高度的洞本來就通，不算打通
+  let through = false
+  for (let y = room.y0; y < room.y1; y += 2) if (!cave.column(wall + d * 6) && cave.density(wall + d * 6, y) < 0) through = true
+
+  /** 大廳 b 會不會挖到死路（死路常常就從終點往上、往下岔出去，終點正上方那一段下面不檢查，要另外看） */
+  const breaks = (b: Box): boolean =>
+    plan.spurs.some((sp) => (sp.kind === 'dead' || sp.kind === 'decoy') && sp.segs.some((q) => {
+      const n = Math.ceil(Math.hypot(q.bx - q.ax, q.by - q.ay) / 2) + 1
+      for (let k = 0; k <= n; k++) {
+        const x = q.ax + ((q.bx - q.ax) * k) / n
+        const y = q.ay + ((q.by - q.ay) * k) / n
+        // 還在終點的房間裡：本來就通
+        if (y > room.y0 && y < room.y1 && (x - wall) * d < 0) continue
+        const w = Math.max(EL, ER) + q.padX + 7
+        if (x > b.x0 - w && x < b.x1 + w && y > b.y0 - EU - q.padY - 6 && y < b.y1 + ED + q.padY + 6) return true
+      }
+      return false
+    }))
+  const hallOf = (s: number, far: number, box: readonly [number, number, number]): Room => {
+    const a = goal.x + d * (far - box[0] * s - 2)
+    const b = goal.x + d * (far + box[1] * s + 2)
+    return { x0: Math.min(a, b), x1: Math.max(a, b), y0, y1: y0 + HOME_UP + box[2] * s + 2, r: 4, rough: 0 }
+  }
+  const fits = (s: number, far: number, box: readonly [number, number, number]): boolean => {
+    if (breaks(hallOf(s, far, box))) return false
+    const top = y0 + HOME_UP + box[2] * s + 2
+    for (let u = -box[0] * s - 2; u <= box[1] * s + 9; u += 3) {
+      const x = goal.x + d * (far + u)
+      // 終點正上方、正下方是開過來的路
+      if ((x - goal.x) * d < 20) continue
+      if (cave.column(x)) {
+        if (u <= box[1] * s + 2) return false
+        continue
+      }
+      const old = (x - wall) * d < 5
+      for (let y = old ? y0 - 3 : y0 - 8; y <= top + 8; y += 3) {
+        if ((old || through) && y < room.y1 + 5 && y > (old ? -Infinity : y0 - 5)) continue
+        if (cave.density(x, y) < 0) return false
+      }
+    }
+    return true
+  }
+  for (const s of HOME_SIZE) {
+    for (const box of HOME_BOX) {
+      for (const far of HOME_FAR) {
+        if (!fits(s, far, box)) continue
+        home.x = goal.x + d * far
+        home.s = s
+        const hall = hallOf(s, far, box)
+        plan.rooms.push(hall)
+        clear(plan, hall)
+        return
+      }
+    }
+  }
+  // 都放不下（很少）：就放在原來的房間裡，不挖
+  home.x = goal.x + d * (ER + 5)
+}
+
+/** 門前面不要有石柱、大石頭（原來的通道留下來的，會擋住半扇門）、熱泉；故意浮著的大岩塊也不要 */
+function clear(plan: LevelPlan, b: Box): void {
+  plan.spikes = plan.spikes.filter((s) => s.x + s.w < b.x0 || s.x - s.w > b.x1 || Math.max(s.base, s.tip) < b.y0 - 3 || Math.min(s.base, s.tip) > b.y1 + 3)
+  plan.blobs = plan.blobs.filter((o) => o.x + o.rx < b.x0 || o.x - o.rx > b.x1 || o.y + o.ry < b.y0 || o.y - o.ry > b.y1)
+  plan.vents = plan.vents.filter((v) => !inBox(b, v.x, v.y, 0))
+}
+
+/** 閘門的門檻多高：底下最高的那塊地板再往上 HOME_UP 公尺（地基很深，插進低的地方；render 的時候岩石會蓋住） */
+export function settleHome(plan: LevelPlan): void {
+  const { goal, home } = plan
+  const cave = new CaveShape(plan)
+  let top = -Infinity
+  // 只量門洞底下：門框的邊邊會埋進旁邊的岩壁，量到那裡的話整扇門會被墊高
+  for (let u = -10 * home.s; u <= 10 * home.s; u += 2) {
+    const f = floorAt(cave, home.x + u, goal.y - 4, 20)
+    if (f > top) top = f
+  }
+  home.y = (top > -Infinity ? top : goal.y - ED - 7) + HOME_UP
+}
+
+const inBox = (b: Box, x: number, y: number, r: number): boolean => x > b.x0 - r && x < b.x1 + r && y > b.y0 - r && y < b.y1 + r
+
+export function placeMarks(plan: LevelPlan): Mark[] {
+  const L = routeLength(plan)
+  const n = Math.round(L / MARK_EVERY) - 1
+  if (n <= 0) return []
+  const cave = new CaveShape(plan)
+  const thrown = throwBoxes(plan)
+  const ice = iceAreas(plan)
+  const harsh: Box[] = [...plan.charges, ...plan.cliffs.map((c) => ({ x0: c.x0, x1: c.x1, y0: c.yb, y1: c.yt })), ...plan.zones.filter((z) => z.surge > 0 || z.smoke > 0)]
+  const flow: Box[] = plan.zones.filter((z) => z.cold > 0 || Math.hypot(z.fx, z.fy) > 0.8)
+  const lairs = plan.lairs
+  const { start, goal } = plan
+  const out: Mark[] = []
+
+  /** 路線上 s 公尺的地方放不放得下一座（放不下是 null） */
+  const at = (s: number): Mark | null => {
+    let left = s
+    let k = 1
+    const r = plan.route
+    for (; k < r.length - 1; k++) {
+      const d = Math.hypot(r[k].x - r[k - 1].x, r[k].y - r[k - 1].y)
+      if (left <= d) break
+      left -= d
+    }
+    const a = r[k - 1]
+    const b = r[k]
+    const d = Math.hypot(b.x - a.x, b.y - a.y)
+    // 斜的、直的那一段不放（桿子插在旁邊的坡上，圈有一半在岩石裡）
+    if (d < 1 || Math.abs(b.y - a.y) > 0.6 * Math.abs(b.x - a.x)) return null
+    const x = a.x + ((b.x - a.x) * left) / d
+    const y = a.y + ((b.y - a.y) * left) / d
+    const far = (p: { x: number; y: number }): boolean => Math.hypot(p.x - x, p.y - y) > MARK_APART
+    if (!far(start) || !far(goal) || !out.every(far)) return null
+    if (lairs.some((l) => s > l.s0 - LAIR_CLEAR && s < l.s1 + LAIR_CLEAR)) return null
+    if (lairs.some((l) => l.turf.some((c) => inBox(c, x, y, 0)))) return null
+    const floor = floorAt(cave, x, y + BODY_MID, MARK_DEEP)
+    return Number.isNaN(floor) ? null : { x, y, floor, s }
+  }
+
+  const cost = (m: Mark): number => {
+    const hit = (bs: readonly Box[]): boolean => bs.some((c) => inBox(c, m.x, m.y + BODY_MID, MARK_CLEAR))
+    return (hit(thrown) ? PENALTY.THROW : 0) + (hit(ice) ? PENALTY.ICE : 0) + (hit(harsh) ? PENALTY.HARSH : 0) + (hit(flow) ? PENALTY.FLOW : 0)
+  }
+  const step = L / (n + 1)
+  for (let k = 1; k <= n; k++) {
+    let best: Mark | null = null
+    let low = Infinity
+    // 從想放的地方往前、往後找；離那裡的距離已經比最好的還貴就不用找了
+    for (let u = 0; u < 0.45 * step && u < low; u += 6) {
+      for (const s of [k * step - u, k * step + u]) {
+        const m = at(s)
+        if (!m) continue
+        const c = u + cost(m)
+        if (c >= low) continue
+        low = c
+        best = m
+      }
+    }
+    if (best) out.push(best)
+  }
+  return out.sort((a, b) => a.s - b.s)
+}

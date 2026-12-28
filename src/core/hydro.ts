@@ -11,7 +11,6 @@
  * 船身上下、前後怎麼動還是 world.ts 原本的手感（THRUST、LIFT、VDRAG…；碰撞、推力照平的），
  * 這裡只管畫面上的俯仰（被噴斜）怎麼轉。指揮塔不算：水從下面往上沖的時候是沿著它的高度流過去，擋到的只有它的厚度
  */
-import { BODY_MID } from './level/plan'
 import { HULL_R, hullHalf, U_BOW, U_STERN } from './sub'
 
 /** 海水的密度（kg/m³）、重力加速度 */
@@ -161,18 +160,6 @@ const A_SIDE = (2 * csum) / (RHO * CD)
 export const AXIAL = (CD_AX * Math.PI * HULL_R * HULL_R) / (CD * A_SIDE)
 
 const v2 = (v: number): number => v * Math.abs(v)
-
-/**
- * 第 i 段船身的中間（中心線上）在世界的哪裡：船在 (x, y)、畫面上斜 ang（繞 BODY_MID 轉，跟畫面一樣）、
- * 朝 kk（1 右、-1 左）
- */
-export function stripAt(x: number, y: number, ang: number, kk: number, i: number, out: { x: number; y: number }): void {
-  const u = kk * STRIP_U[i]
-  const c = Math.cos(ang)
-  const s = Math.sin(ang)
-  out.x = x + u * c + BODY_MID * s
-  out.y = y + BODY_MID + u * s - BODY_MID * c
-}
 
 /** 水流平均起來往上多快（m/s，照每一段的阻力加權）：船身上下照這個被帶著走（world.ts 的 VDRAG，跟海流一樣） */
 export function meanFlow(wy: Float64Array): number {

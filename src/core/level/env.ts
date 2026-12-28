@@ -1,5 +1,5 @@
 /**
- * 關卡的環境：熱泉、冷泉、火山、冰、混濁的水、海流、濁流、信標。全部是時間的函數（不用存狀態、不用 Math.random），
+ * 關卡的環境：熱泉、冷泉、火山、冰、混濁的水、海流、濁流、信標、終點的據點。全部是時間的函數（不用存狀態、不用 Math.random），
  * 同一個時間算出來一定一樣：CPU 版（core/render.ts）、GPU 版（platform/gpu/glsl.ts 的 ENV）、測試都照這裡。
  *
  * 危險不照固定的節奏：每個熱泉、火山、濁流把時間切成一格一格（period 秒），每一格「噴不噴、在格子裡的什麼時候、
@@ -27,6 +27,7 @@ import { wallFrame, type WallMap } from './icewall'
 import type { Loot } from './loot'
 import { heatOpen } from './melt'
 import { smokeHeat } from './smoke'
+import { GATE_IN, HOME } from './home'
 import { BODY_MID, CHATTER, type Cliff, FLOE_PAR, GEYSER, GOAL_R, iceAreas, type LevelPlan, type Lume, PULSE, STYLE, SUPER, type Vent, type Volcano, type Zone } from './plan'
 
 const mod = (a: number, b: number): number => ((a % b) + b) % b
@@ -1162,13 +1163,23 @@ export class EnvFrame {
   /** 水光的左右座標（畫面左邊）；冰柱：畫面左邊是第幾根（整數、小數） */
   readonly wallX = new Float64Array(3)
   wallY = 0
-  /** 信標的燈、桿子插在哪裡；目的地那一圈的中心 */
+  /**
+   * 離船最近的信標（沿路的紀錄點，或終點據點桅杆上的那一盞）：燈、桿子插在哪裡、那一圈的中心；
+   * 記過了的話是幾秒以前記的（還沒記、終點是 -1）
+   */
   bx = 0
   by = 0
   bFloor = 0
   gx = 0
   gy = 0
+  bAge = -1
   beacon = false
+  /** 終點的閘門（home.ts）：門檻的中間、船從哪邊來（乘上放大幾倍：u = (x - hx) / hd）、門開多少（home 是 true 才算數） */
+  hx = 0
+  hy = 0
+  hd = 1
+  hg = 0
+  home = false
   // 雜訊的快取（每一種雜訊一個；一列一列算的時候大部分不用重算雜湊）
   readonly zFog = new VNoise()
   readonly zSmoke = new VNoise()
@@ -1280,11 +1291,12 @@ function chimneyFrom(plan: LevelPlan, z: Zone): number {
 
 /**
  * 這一格的環境：畫面（x0～x1、yb～yt，鏡頭在 camX、camY）附近的東西現在的狀態；潛水艇（船身中間）在 (ex, ey)。
- * drift：海流把水帶走了多遠（World.drift）；loot：打撈箱（撿走的不畫）。plan 是 null（自由探索）就全部清掉
+ * drift：海流把水帶走了多遠（World.drift）；loot：打撈箱（撿走的不畫）；mark、markT：記到第幾座信標、什麼時候記的。
+ * plan 是 null（自由探索）就全部清掉
  */
 export function frameEnv(
   plan: LevelPlan | null, t: number, camX: number, camY: number, x0: number, x1: number, yb: number, yt: number, mps: number,
-  ex: number, ey: number, E: EnvFrame, drift = 0, loot: readonly Loot[] | null = null,
+  ex: number, ey: number, E: EnvFrame, drift = 0, loot: readonly Loot[] | null = null, mark = -1, markT = -Infinity, gate = 0,
 ): EnvFrame {
   E.t = t
   E.mps = mps
@@ -1293,7 +1305,7 @@ export function frameEnv(
   E.drift = drift
   E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nCrate = E.nCliff = E.nLume = 0
   E.on = plan !== null
-  E.beacon = E.smoky = E.icy = E.frosty = E.walled = false
+  E.beacon = E.home = E.smoky = E.icy = E.frosty = E.walled = false
   E.jetY = NaN
   E.wxAt = E.envY = E.sprY = NaN
   if (!plan) return E
@@ -1424,14 +1436,34 @@ export function frameEnv(
     o.y = L.y
     o.r = L.r
   }
-  const b = plan.beacon
-  if (b.x > x0 - 40 && b.x < x1 + 40) {
+  // 信標：沿路的、終點據點的，離船最近的那一座（彼此隔得夠遠，同時只看得到一座：marks.ts 的 MARK_APART）
+  const h = plan.home
+  let near = Infinity
+  for (let k = -1; k < plan.marks.length; k++) {
+    const goal = k < 0
+    const g = goal ? plan.goal : plan.marks[k]
+    const bx = goal ? h.x + h.dir * h.s * HOME.MAST_U : g.x
+    const by = goal ? h.y + h.s * HOME.MAST_V : g.y + BODY_MID
+    if (bx < x0 - 40 || bx > x1 + 40 || by < yb - 40 || by > yt + 40) continue
+    const d = (bx - ex) * (bx - ex) + (by - ey) * (by - ey)
+    if (d >= near) continue
+    near = d
     E.beacon = true
-    E.bx = b.x
-    E.by = b.y
-    E.bFloor = b.floor
-    E.gx = plan.goal.x
-    E.gy = plan.goal.y + BODY_MID
+    E.bx = bx
+    E.by = by
+    E.bFloor = goal ? h.y + h.s * HOME.TOP + 1 : plan.marks[k].floor
+    E.gx = g.x
+    E.gy = g.y + BODY_MID
+    // 船進了船塢：信標不用再發訊號（剩一盞燈）
+    E.bAge = goal ? (gate >= GATE_IN ? AGE_OLD : -1) : k > mark ? -1 : k < mark ? AGE_OLD : Math.min(AGE_OLD, t - markT)
+  }
+  const hr = h.s * HOME.RX
+  if (h.x + hr > x0 && h.x - hr < x1 && h.y + h.s * HOME.Y1 > yb && h.y + h.s * HOME.Y0 < yt) {
+    E.home = true
+    E.hx = h.x
+    E.hy = h.y
+    E.hd = h.dir * h.s
+    E.hg = gate
   }
   return E
 }
@@ -1875,9 +1907,14 @@ export function lavaAt(E: EnvFrame, x: number, y: number, ds: number, nx: number
   return o
 }
 
+/** 信標記下來的那一下：一圈亮的往外衝幾秒、衝多遠；記過很久了（秒） */
+export const MARK_T = 1.4
+export const MARK_R = 34
+const AGE_OLD = 99
 /**
- * 信標（目的地）：從地板立起來的桿子、頂上一閃一閃的燈、一圈一圈往外的訊號，加上目的地那一圈（虛線的圓，
- * 潛水艇的中間開進這一圈就到了）。信標是聲納也看得到的東西（霧擋不住）
+ * 信標：從地板立起來的桿子、頂上一閃一閃的燈、一圈一圈往外的訊號，加上虛線的圓（潛水艇的中間開進這一圈就算到了）。
+ * 沿路的紀錄點記過以後：一圈亮的往外衝，然後訊號、圓圈都沒了，剩一盞不閃的燈（看得出來這一座記過了）。
+ * 終點據點的那一盞在桅杆頂上，一直閃。信標是聲納也看得到的東西（霧擋不住）
  */
 export function beaconAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
   o.v = 0
@@ -1892,7 +1929,8 @@ export function beaconAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
     o.mat = MAT.HULL
   }
   const d = Math.sqrt(dx * dx + dy * dy)
-  const bl = blink(t, 1.4, 0.3)
+  const age = E.bAge
+  const bl = age < 0 ? blink(t, 1.4, 0.3) : 0.3
   if (d < 0.75) {
     o.v = 0.5 + 0.9 * bl
     o.mat = MAT.BEACON
@@ -1904,10 +1942,11 @@ export function beaconAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
       o.mat = MAT.BEACON
     }
   }
-  const ph = mod(t / 2.8, 1)
-  const R = 2 + 26 * ph
-  if (Math.abs(d - R) < 0.45 + 0.6 * mps) {
-    const pv = 0.45 * (1 - ph)
+  if (age >= MARK_T) return o
+  const ph = age < 0 ? mod(t / 2.8, 1) : age / MARK_T
+  const R = 2 + (age < 0 ? 26 : MARK_R) * ph
+  if (Math.abs(d - R) < (age < 0 ? 0.45 : 1) + 0.6 * mps) {
+    const pv = (age < 0 ? 0.45 : 1.1) * (1 - ph)
     if (pv > o.v) {
       o.v = pv
       o.mat = MAT.BEACON
@@ -1918,8 +1957,9 @@ export function beaconAt(E: EnvFrame, x: number, y: number, o: Spot): Spot {
   const dg = Math.sqrt(gx * gx + gy * gy)
   if (Math.abs(dg - GOAL_R) < Math.max(0.12, 0.6 * mps)) {
     const ang = Math.atan2(gy, gx)
-    if (mod(ang * (12 / (2 * Math.PI)) + t * 0.05, 1) < 0.55 && o.v < 0.26) {
-      o.v = 0.26
+    const gv = age < 0 ? 0.26 : 1 - ph
+    if ((age >= 0 || mod(ang * (12 / (2 * Math.PI)) + t * 0.05, 1) < 0.55) && o.v < gv) {
+      o.v = gv
       o.mat = MAT.BEACON
     }
   }

@@ -1,5 +1,5 @@
 /**
- * 過關的成績（抵達信標的時候，畫面中間一張卡片）：三顆星各看一件事（core/level/score.ts），
+ * 過關的成績（抵達據點的時候，畫面中間一張卡片）：三顆星各看一件事（core/level/score.ts），
  * 每一顆寫清楚差在哪裡，才知道下一次要改什麼；底下是最佳紀錄、接下來要做什麼。
  * 過關那一刻建一次，之後不動
  */
@@ -47,7 +47,7 @@ export class ResultCard {
   /** best：記進這一次以前的最佳紀錄（null = 第一次過關）；fresh：這一次破了什麼紀錄 */
   show(r: Result, best: Best | null, fresh: { time: boolean; stars: boolean }, blackouts: number): void {
     const train = r.id === 'train'
-    setText(this.title, train ? '新手關完成' : '抵達信標')
+    setText(this.title, train ? '新手關完成' : '抵達據點')
     setText(this.stars, starText(starCount(r)))
     const vals = [
       `${clock(r.time)}（${clock(r.par)} 以內）`,

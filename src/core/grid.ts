@@ -34,15 +34,15 @@ export const MAT = {
   PORT: 14, // 舷窗（暖色的燈）
   GLASS: 15, // 指揮塔的窗（冷色）
   PROP: 16, // 螺旋槳（銅）
-  NAV_G: 17, // 右舷的綠燈
-  NAV_R: 18, // 桅杆頂的紅燈
+  NAV_G: 17, // 聲納燈（自動）
+  NAV_R: 18, // 桅杆頂的紅燈、聲納燈（手動）
   STROBE: 19, // 白色閃光燈
   DOME: 20, // 船頭的聲納罩
   LAMP: 21, // 探照燈的燈頭
   BUBBLE: 22, // 氣泡
   FISH: 23, // 魚（被探照燈照到）
   BLIP: 24, // 魚、生物的回波（聲納的目標）
-  TEXT: 25, // 疊上去的文字
+  TEXT: 25, // 疊上去的文字（現在沒有東西用；編號留著，後面的才不用跟著改）
   // 關卡（core/level/）
   ICE: 26, // 被探照燈照到的冰（冰層、冰脊、冰柱）
   ICE_FG: 27, // 冰牆的洞緣和裂紋、冰的岩壁背光的切面和自己透出來的藍光（亮的藍；朝光的切面用 ICE、冰牆暗的地方用 ICE_DEEP）
@@ -53,7 +53,7 @@ export const MAT = {
   SILT: 32, // 混濁的水（揚起來的泥沙）
   STEAM: 33, // 熱泉噴出來的熱水
   SHAFT: 34, // 冰縫透下來的光、冰晶
-  BEACON: 35, // 目的地的信標（燈、訊號、目的地那一圈）
+  BEACON: 35, // 信標（燈、訊號、外面那一圈）：沿路記進度的、據點桅杆上的
   BRINE: 36, // 冷泉往下流的冷鹵水（白白冷冷的）
   DEBRIS: 37, // 混濁的水裡飄過去的一團團泥沙、碎屑（暗的土色）；纏在螺旋槳上的東西
   ROCK_ICED: 38, // 冰區的岩石，沒有被冰蓋住的地方（冷的灰藍色；外面那層冰用 ICE、ICE_FG）
@@ -154,18 +154,3 @@ for (let n = 0; n <= TONE_RES; n++) {
 }
 
 export const CHAR_CODES = Array.from(CHARS, (c) => c.charCodeAt(0))
-
-/** 把 text 疊在第 j 列、第 i 格開始的地方（只放 ASCII；中文字都放在畫面外的 HTML） */
-export function put(grid: Grid, j: number, i: number, text: string, m: number = MAT.TEXT, gray = -1): void {
-  if (j < 0 || j >= grid.H) return
-  const { W, chars, tone, mat } = grid
-  m |= LITERAL
-  for (let k = 0; k < text.length; k++, i++) {
-    if (i < 0 || i >= W) continue
-    const idx = j * W + i
-    const c = text.charCodeAt(k)
-    chars[idx] = c
-    mat[idx] = m
-    if (tone) tone[idx] = gray
-  }
-}

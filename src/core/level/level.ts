@@ -8,6 +8,7 @@ import { CaveShape } from './cave'
 import { hazardAt, newHaz, shakeAt, surgeNow, zoneW, type SurgeNow } from './env'
 import { Coach } from './coach'
 import { Eyes } from './eyes'
+import { GATE_IN, HOME } from './home'
 import { Salvage } from './loot'
 import type { Blips } from '../ocean'
 import type { Ping } from '../sonar'
@@ -28,6 +29,12 @@ const FOLD_TIE = 1
  */
 const ON_ROUTE = 6
 
+/** 閘門：船離門多近（公尺）就開、開了以後離多遠才關；開、關各要幾秒 */
+const GATE_NEAR = 84
+const GATE_FAR = 110
+const GATE_OPEN = 5
+const GATE_SHUT = 3.2
+
 /** ?eyes= 放在哪裡：離千眼的窩這麼近（公尺）、直直看得到牠的第一個地方，再往回退一點 */
 const MEET_R = 105
 const MEET_BACK = 15
@@ -40,6 +47,17 @@ export class Level {
   /** 什麼時候到的（世界時間；還沒到是 NaN）、過關那一刻的成績 */
   doneAt = NaN
   result: Result | null = null
+  /** 記到第幾座信標了（沿路的紀錄點，plan.marks；-1 = 一座都還沒）、什麼時候記的 */
+  mark = -1
+  markT = -Infinity
+  /**
+   * 終點的閘門（home.ts）：開了多少（0～1）、現在往哪邊動（1 開、-1 關、0 停著）；
+   * berthed：船停進船塢了（World.berth），門在它後面關上；lockT：關好、鎖上的時間（結算的卡片這時候才出現）
+   */
+  gate = 0
+  gateDir = 0
+  berthed = false
+  lockT = NaN
   /** 打撈箱、撿到的鋼板 */
   readonly salvage: Salvage
   /** 新手關的教學（其他的關卡是 null） */
@@ -99,9 +117,9 @@ export class Level {
   }
 
   /**
-   * 走到哪裡了（儀表、海圖的「信標還有多遠」）：跟 progress 一樣，再加上「現在就在路線更後面的某一段上」（ON_ROUTE 公尺以內）
+   * 走到哪裡了（儀表、海圖的「據點還有多遠」）：跟 progress 一樣，再加上「現在就在路線更後面的某一段上」（ON_ROUTE 公尺以內）
    * 的話直接算到那裡。路線常常先往前再折回來（火山、豎井的出入口），玩家不會照著折、會直接開過去：一次少走超過 80 公尺的話
-   * progress 看不到那麼遠，以前「還有多遠」就停在那裡不動，到了信標還寫兩千多公尺（三關裡大約有一關會這樣）
+   * progress 看不到那麼遠，以前「還有多遠」就停在那裡不動，到了終點還寫兩千多公尺（三關裡大約有一關會這樣）
    */
   reached(x: number, y: number, from: number): number {
     let s = this.progress(x, y, from)
@@ -154,7 +172,7 @@ export class Level {
   private readonly fa = { x: 0, y: 0 }
   private readonly fb = { x: 0, y: 0 }
 
-  /** 潛水艇（原點 x, y）到目的地那一圈的中心多遠 */
+  /** 潛水艇（原點 x, y）到終點那一圈的中心多遠 */
   goalDist(x: number, y: number): number {
     const g = this.plan.goal
     return Math.hypot(x - g.x, y + BODY_MID - (g.y + BODY_MID))
@@ -208,9 +226,35 @@ export class Level {
     return Math.max(l.s0, at - MEET_BACK)
   }
 
-  /** 每一步：打撈、教學、千眼、到了沒 */
+  /** 給畫面的：門開多少，船進去了加 GATE_IN（home.ts 的 g） */
+  get gateNow(): number {
+    return this.gate + (this.berthed ? GATE_IN : 0)
+  }
+
+  /** 閘門：船靠近就開，開走了就關；過關、船停進去以後關上、鎖起來 */
+  private stepGate(w: World, dt: number): void {
+    const { home } = this.plan
+    const d = Math.hypot(w.sub.x - home.x, w.sub.y - home.y - HOME.BERTH * home.s)
+    const open = !this.berthed && (this.done || d < (this.gate > 0 ? GATE_FAR : GATE_NEAR))
+    this.gateDir = open ? (this.gate < 1 ? 1 : 0) : this.gate > 0 ? -1 : 0
+    this.gate = Math.max(0, Math.min(1, this.gate + (this.gateDir * dt) / (this.gateDir > 0 ? GATE_OPEN : GATE_SHUT)))
+    if (this.berthed && this.gate === 0 && Number.isNaN(this.lockT)) {
+      this.lockT = w.t
+      w.jolt = Math.max(w.jolt, 0.5)
+    }
+  }
+
+  /** 每一步：閘門、打撈、教學、千眼、開進信標的圈了沒、到了沒 */
   update(w: World, dt: number): void {
+    this.stepGate(w, dt)
     if (this.done) return
+    // 沿路的信標：開進圈裡就記下來（跳過前面的也算；回頭開進已經過了的不算）
+    const marks = this.plan.marks
+    for (let k = marks.length - 1; k > this.mark; k--) {
+      if (Math.hypot(w.sub.x - marks[k].x, w.sub.y - marks[k].y) >= GOAL_R) continue
+      this.mark = k
+      this.markT = w.t
+    }
     this.salvage.step(w, dt)
     this.coach?.step(w)
     for (let k = 0; k < this.eyes.length; k++) this.eyes[k].step(w, dt)

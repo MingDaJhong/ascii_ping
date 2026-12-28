@@ -99,7 +99,7 @@ body {
 }
 
 /*
- * 上面一排（sonar-scene.ts）：左上選單鈕 + 船況、中間信標、右上小地圖。疊在觸控層上面（z-index 3），
+ * 上面一排（sonar-scene.ts）：左上選單鈕 + 船況、中間據點、右上小地圖。疊在觸控層上面（z-index 3），
  * 只有按鈕接手指，其他地方穿過去（搖桿、手勢照常）。
  * 沒有框、只墊一層很淡的黑、字加陰影：以前三大塊有框的面板太搶眼，眼睛一直被拉離潛水艇
  */
@@ -120,6 +120,8 @@ body {
 
 .topbar .tl {
   display: flex;
+  /* 視窗很窄的時候開關的圖標排到下一行 */
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 0.6em;
   min-width: 0;
@@ -169,7 +171,7 @@ html[data-input="touch"] .menu-btn {
   gap: 0.8em;
 }
 
-/* 信標（關卡）：上面中間一行（方向、照路線還有多遠），底下一條細細的粉紅色進度 */
+/* 終點的據點（關卡）：上面中間一行（方向、照路線還有多遠），底下一條細細的粉紅色進度 */
 .beacon {
   min-width: 11em;
   color: #ff8fe2;
@@ -196,6 +198,7 @@ html[data-input="touch"] .menu-btn {
 }
 
 .beacon .gbar {
+  position: relative;
   height: 2px;
   margin-top: 0.3em;
   background: rgba(255, 96, 214, 0.2);
@@ -210,13 +213,31 @@ html[data-input="touch"] .menu-btn {
   transition: width 0.4s ease-out;
 }
 
+/* 沿路的信標（紀錄點）：一座一個小刻度，記過的亮起來 */
+.beacon .gbar > b {
+  position: absolute;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 96, 214, 0.75);
+  border-radius: 50%;
+  background: #14060f;
+}
+
+.beacon .gbar > b.on {
+  background: #ff9be6;
+  box-shadow: 0 0 6px rgba(255, 96, 214, 0.9);
+}
+
 /*
  * 右上的小地圖（小聲納螢幕 scope.ts）：點了打開海圖。大小照螢幕的短邊（手機橫拿的時候小小的，不擋畫面）。
  * 當機、斷電、電壓太高的時候整個暗掉，海圖也叫不出來
  */
 .minimap {
   position: relative;
-  /* 自由探索沒有信標那一格：不指定的話會往前補到中間 */
+  /* 自由探索沒有據點那一格：不指定的話會往前補到中間 */
   grid-column: 3;
   justify-self: end;
   display: flex;
@@ -266,7 +287,7 @@ html[data-input="touch"] .menu-btn {
   color: rgba(175, 185, 195, 0.7);
 }
 
-/* 直的畫面（窄的視窗）：信標換到第二行 */
+/* 直的畫面（窄的視窗）：據點換到第二行 */
 @media (max-aspect-ratio: 1/1) {
   .topbar {
     grid-template-columns: 1fr auto;
@@ -828,6 +849,12 @@ html[data-input="touch"] .menu-btn {
   text-shadow: 0 0 6px rgba(255, 232, 74, 0.9);
 }
 
+/* 開進信標、進度記住了：跟信標一樣的粉紅 */
+.lootm.mark > b {
+  color: #ff9be6;
+  text-shadow: 0 0 6px rgba(255, 96, 214, 0.9);
+}
+
 /*
  * 電壓的圖標（ui/volt-mark.ts）：船的左邊一個閃電 ϟ 加一條細的量表（━ 充上去的、暗的 ─ 還差的）。
  * 顏色跟帶電礦石的光一樣（screen.ts 的 CHARGE）：一看就知道是礦石充的。一半以上慢慢閃、八成以上快閃、
@@ -1213,6 +1240,124 @@ html[data-input="touch"] .menu-btn {
   text-align: center;
   white-space: pre-line;
   line-height: 1.6;
+}
+
+/*
+ * 開關的圖標（ui/switch-mark.ts）：左上角，船況的右邊，自動聲納、探照燈。開著亮、關著暗而且沒有聲波、光束，沒電是虛線框。
+ * 只有鍵盤的時候：觸控右下角有自己的鈕
+ */
+.switches {
+  display: flex;
+  gap: 0.4em;
+  pointer-events: none;
+}
+
+html[data-input="touch"] .switches {
+  display: none;
+}
+
+.sw {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+  padding: 0.3em 0.7em 0.3em 0.4em;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: rgba(0, 8, 10, 0.4);
+  color: var(--dim);
+  font: inherit;
+  text-shadow: 0 0 3px #000, 0 0 6px #000;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.sw:hover {
+  border-color: var(--line);
+}
+
+.sw kbd {
+  min-width: 1.6em;
+  padding: 0.05em 0.3em;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.9em;
+  text-align: center;
+}
+
+.sw-i {
+  /* 開、關都一樣寬：旁邊的不會跟著跑 */
+  display: inline-block;
+  min-width: 2.5em;
+  text-align: left;
+  white-space: pre;
+}
+
+.sw-i > b,
+.sw-i > i {
+  font-style: normal;
+  font-weight: normal;
+}
+
+/* 關著：沒有聲波、光束 */
+.sw-i > i {
+  opacity: 0;
+}
+
+.sw.on kbd {
+  color: var(--fg);
+}
+
+.sw.on .sw-i > i {
+  opacity: 1;
+}
+
+.sw.on .sonar {
+  color: var(--accent);
+  text-shadow: 0 0 6px rgba(95, 255, 215, 0.6);
+}
+
+/* 燈身跟光束不同顏色，才看得出是手電筒 */
+.sw.on .lamp {
+  color: var(--fg);
+}
+
+.sw.on .lamp > i {
+  color: var(--warm);
+  text-shadow: 0 0 6px rgba(255, 196, 100, 0.8);
+}
+
+/* 開著，可是沒電、當機、電壓干擾：按了也沒用 */
+.sw.dead {
+  border: 1px dashed rgba(111, 138, 134, 0.6);
+  opacity: 0.55;
+}
+
+/* 真的發了一個 ping：聲波從裡到外掃一次（pa、pb 一樣，輪流用才會重播） */
+.sw.on.pa .sonar > i {
+  animation: sw-wave-a 0.9s ease-out backwards;
+}
+
+.sw.on.pb .sonar > i {
+  animation: sw-wave-b 0.9s ease-out backwards;
+}
+
+.sw .sonar > i:nth-of-type(2) {
+  animation-delay: 0.14s !important;
+}
+
+.sw .sonar > i:nth-of-type(3) {
+  animation-delay: 0.28s !important;
+}
+
+@keyframes sw-wave-a {
+  0% { opacity: 0; }
+  25% { opacity: 1; color: #fff; }
+}
+
+@keyframes sw-wave-b {
+  0% { opacity: 0; }
+  25% { opacity: 1; color: #fff; }
 }
 
 .hint {
@@ -2419,7 +2564,7 @@ html[data-input="touch"] .perf {
 
 /*
  * ── 海圖（ui/chart-view.ts）：整個蓋住遊戲畫面（打開的時候暫停）。點字畫的，好幾層 <pre> 疊在一起、一層一種顏色：
- * 岩壁綠色（跟聲納一樣）、走過的路淡藍、潛水艇白、信標粉紅（跟遊戲裡的信標一樣）。
+ * 岩壁綠色（跟聲納一樣）、走過的路淡藍、潛水艇白、終點的據點和記過的信標粉紅（跟遊戲裡的信標一樣）。
  * 點字的大小照螢幕的短邊（字越小點越細、看得越清楚，但太小手機上糊成一片）
  */
 .chart {
@@ -2514,7 +2659,7 @@ html[data-input="touch"] .perf {
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.8);
 }
 
-/* 標籤：在那一點的上面；信標跑出畫面的話貼著邊、箭頭指著它 */
+/* 標籤：在那一點的上面；據點跑出畫面的話貼著邊、箭頭指著它 */
 .chart .tag {
   position: absolute;
   left: 0;
@@ -2555,3 +2700,54 @@ html[data-input="touch"] .perf {
   color: #ff8fe2;
 }
 
+/* 試聽（?sounds，ui/sound-test.ts）：畫面底下一塊，每一種聲音一顆按鈕 */
+.st {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  z-index: 8;
+  max-width: 96%;
+  padding: 6px 10px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(0, 8, 10, 0.85);
+  font-size: 13px;
+  transform: translateX(-50%);
+}
+
+.st .st-list {
+  max-height: 42vh;
+  overflow: auto;
+}
+
+.st.fold .st-list {
+  display: none;
+}
+
+.st .st-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.st .st-name {
+  width: 6.5em;
+  color: var(--dim);
+}
+
+.st .st-btn {
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(0, 20, 22, 0.8);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.st .st-btn:hover {
+  border-color: rgba(95, 255, 215, 0.6);
+}

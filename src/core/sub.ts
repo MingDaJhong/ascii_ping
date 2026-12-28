@@ -16,7 +16,7 @@
  *
  * - 船身：旋轉體（截面是圓）。船頭是鈍的橢圓、中段是圓柱、船尾收成錐形接到螺旋槳的轂。
  *   半徑的平方 r(u)² 在這個高度切開是「|w| ≤ √(r² − V²)」，用牛頓法從外面往裡面逼近（船身是凸的，所以不會跳過頭）
- * - 甲板上的平台、艙口；指揮塔（截面是橢圓）、上面一排窗、兩側的航行燈（右舷綠、左舷紅）、從指揮塔伸出去的水平舵（往後掠的翼）
+ * - 甲板上的平台、艙口；指揮塔（截面是橢圓）、上面一排窗、兩側的聲納燈（自動聲納綠、手動紅）、從指揮塔伸出去的水平舵（往後掠的翼）
  * - 指揮塔上面：潛望鏡、天線（頂上一盞會閃的紅燈）、呼吸管：直立的圓柱
  * - 船尾：上下兩片垂直舵（上面那片頂上有白色閃光燈）、左右兩片水平舵（側面看是一條細線，從後面看是十字）、
  *   五片葉的螺旋槳（每片是斜斜的平板，繞著軸轉；轉快了糊成淡淡的一片圓盤）
@@ -57,7 +57,7 @@ export interface SubPose {
   t: number
   /** 探照燈的燈頭亮不亮（轉身的時候也亮：光錐畫不畫是 World.lamp 另外決定） */
   light: boolean
-  /** 有沒有電（過熱停機的時候沒有：舷窗、窗、航行燈、閃光燈全暗，只剩天線頂的紅燈快閃求救） */
+  /** 有沒有電（過熱停機的時候沒有：舷窗、窗、聲納燈、閃光燈全暗，只剩天線頂的紅燈快閃求救） */
   power: boolean
   /** 最近一次 ping 過了多久（秒；聲納罩亮一下） */
   pingAge: number
@@ -89,6 +89,8 @@ export interface SubPose {
    * 中間是過載斷電開機以後重新啟動到哪裡（聲納罩慢慢亮回來，好了的那一下跳回原本的亮度）
    */
   sonar?: number
+  /** 自動聲納開著沒有（沒寫是開著）：指揮塔上的聲納燈自動綠、手動紅，不用看儀表就知道 */
+  auto?: boolean
 }
 
 /** 船身半徑的平方（u 超出船頭是負的；船尾 U_STERN 是平的，接螺旋槳的轂） */
@@ -188,7 +190,7 @@ export const FAIR_TE = 2.6
 export const FAIR_SWL = 0.55
 export const FAIR_SWT = 0.5
 export const FAIR_S = 3.2
-/** 航行燈在指揮塔兩側的位置 */
+/** 聲納燈在指揮塔兩側的位置（小小一顆，自動綠、手動紅。試過一排三格、照離下一次 ping 多久一格一格亮，使用者要小小一顆就好） */
 export const NAV_U = 3.75
 export const NAV_V = HULL_R + 1.2
 
@@ -291,7 +293,7 @@ export function subBounds(p: SubPose, out: Float64Array): void {
 /** 建表的時候（SubSprite）：會閃的東西一律標上它的材質，查表時看到這些材質就改成每格現算 */
 let building = false
 
-/** 會動、會閃的材質：查表查到這些就現算（舷窗、探照燈、航行燈、閃光燈、窗） */
+/** 會動、會閃的材質：查表查到這些就現算（舷窗、探照燈、聲納燈、閃光燈、窗） */
 export const LIVE = new Uint8Array(64)
 for (const m of [MAT.PORT, MAT.LAMP, MAT.NAV_R, MAT.NAV_G, MAT.STROBE, MAT.GLASS]) LIVE[m] = 1
 export const NOTHING = 255
@@ -310,7 +312,7 @@ const TV1 = BV1
 
 /**
  * 潛水艇的表：沒在轉身的時候（朝右、朝左）不會動的部分（船身打光、焊縫、鏽、指揮塔…）照取樣點大小先算好，每 mps / 2 公尺一格。
- * 朝右、朝左各一張（光從畫面固定的方向來，朝左不是朝右的鏡像：亮面在船尾那邊；看到的是左舷，航行燈是紅的）。
+ * 朝右、朝左各一張（光從畫面固定的方向來，朝左不是朝右的鏡像：亮面在船尾那邊）。
  * 畫的時候查表就好，只有螺旋槳、燈、舷窗、剛發完 ping 的聲納罩每格現算；轉身的時候整艘每格現算（shadeSub）。
  * 細節照取樣點大小決定（焊縫多粗、要不要畫鉚釘、污漬），所以密度、視窗大小變了（mps 變了）才重算
  */
@@ -1421,11 +1423,11 @@ function paintHull(p: SubPose, mps: number, lineW: number): void {
 function paintSail(p: SubPose, mps: number, lineW: number): void {
   const u = HU
   const v = RV
-  // 航行燈：右舷綠、左舷紅
+  // 聲納燈：自動綠、手動紅
   const nd = Math.hypot(u - NAV_U, v - NAV_V)
   if (nd < 0.27) {
     HIT.v = p.power ? 1.1 : 0.2
-    HIT.m = HW >= 0 ? MAT.NAV_G : MAT.NAV_R
+    HIT.m = p.auto ?? true ? MAT.NAV_G : MAT.NAV_R
     return
   }
   // 窗：上面一排，三片，中間有窗框（兩邊都有）

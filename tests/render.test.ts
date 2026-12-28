@@ -84,9 +84,9 @@ describe('潛水艇', () => {
     // 側面看是長長的，正對鏡頭的時候 10 公尺外已經不是船了
     expect(shadeSub(10, 1.5, POSE, 0.1)).toBe(true)
     expect(shadeSub(10, 1.5, p, 0.1)).toBe(false)
-    // 船頭轉向鏡頭的時候，右舷（綠燈）在畫面左邊、左舷（紅燈）在右邊
+    // 指揮塔兩側各一顆聲納燈：船頭轉向鏡頭的時候左右都看得到
     expect(has(p, -1.5, 0, NAV_V, MAT.NAV_G)).toBe(true)
-    expect(has(p, 0, 1.5, NAV_V, MAT.NAV_R)).toBe(true)
+    expect(has(p, 0, 1.5, NAV_V, MAT.NAV_G)).toBe(true)
   })
 
   it('立體的：船尾正對鏡頭看到螺旋槳（中間的轂、葉片）在船身前面', () => {
@@ -103,11 +103,19 @@ describe('潛水艇', () => {
     expect(blade).toBeLessThan(62)
   })
 
-  it('朝左不是朝右的鏡像：看到的是左舷（紅燈），光從畫面固定的方向來', () => {
-    expect(has(POSE, NAV_U - 0.2, NAV_U + 0.2, NAV_V, MAT.NAV_G)).toBe(true)
-    const left = yaw(180)
-    expect(has(left, -NAV_U - 0.2, -NAV_U + 0.2, NAV_V, MAT.NAV_R)).toBe(true)
-    expect(has(left, -NAV_U - 0.2, -NAV_U + 0.2, NAV_V, MAT.NAV_G)).toBe(false)
+  it('指揮塔上的聲納燈：自動聲納綠、手動紅，朝左朝右都一樣（看的是開關，不是左右舷）；沒電就暗掉', () => {
+    for (const deg of [0, 180]) {
+      const X = deg ? -NAV_U : NAV_U
+      for (const [auto, on, off] of [[true, MAT.NAV_G, MAT.NAV_R], [false, MAT.NAV_R, MAT.NAV_G]] as const) {
+        const p = { ...yaw(deg), auto }
+        expect(has(p, X - 0.2, X + 0.2, NAV_V, on), `${deg} 度 ${auto ? '自動' : '手動'}`).toBe(true)
+        expect(has(p, X - 0.6, X + 0.6, NAV_V, off), `${deg} 度 ${auto ? '自動' : '手動'}`).toBe(false)
+        shadeSub(X, NAV_V, p, 0.1)
+        const lit = HIT.v
+        shadeSub(X, NAV_V, { ...p, power: false }, 0.1)
+        expect(HIT.v).toBeLessThan(0.3 * lit)
+      }
+    }
   })
 
   it('船底的損傷只畫在下緣，船殼的整艘都有（兩邊分開壞，看得出是哪一邊）', () => {

@@ -17,14 +17,13 @@
  *   模糊之後放大、用 lighter 加上去。用格子算、不拿畫好的像素去模糊：很便宜，細細的筆畫也不會因為縮小取樣而一閃一閃。
  * - 字型校正：每次重建圖集都量一次每個字實際的墨水量（字型、格子大小不同，墨水量就不同）。
  *   亮度字元照量到的墨水量重新排序（fitRamp）；灰階模式再補每個字的亮度，讓「墨水量 × 灰階」等於
- *   core/grid.ts 照 Menlo 算好的亮度，換了字型也不會忽明忽暗。描邊字元、大字照字面畫，不換。
+ *   core/grid.ts 照 Menlo 算好的亮度，換了字型也不會忽明忽暗。描邊字元、泡泡、魚照字面畫，不換。
  */
 import { ASPECT, GRAY_CODES, LITERAL, MAT, MAT_COUNT, type Grid } from '../core/grid'
 import { boxBlur, fitRamp, type RampFit } from './calibrate'
 
 export const BG = '#000000' // 背景色（終端機的黑底）
-export const DEFAULT_FG = 'rgb(229, 229, 229)' // 「預設顏色」的字（單色模式、疊上去的大字）
-const DEFAULT_GRAY = 229
+const DEFAULT_GRAY = 229 // 「預設顏色」的字（單色模式）多亮
 export const FONT_FAMILY = 'Menlo, "SF Mono", Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Roboto Mono", monospace'
 
 export type RGB = readonly [number, number, number]
