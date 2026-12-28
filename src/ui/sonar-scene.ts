@@ -1514,7 +1514,7 @@ export class SonarScene {
     const lv = w.level
     if (!lv) return
     const s = w.sub
-    this.prog = lv.progress(s.x, s.y, this.prog)
+    this.prog = lv.reached(s.x, s.y, this.prog)
     const b = lv.plan.beacon
     const a = Math.atan2(b.y - (s.y + BODY_MID), b.x - s.x)
     setText(this.goalArrow, ARROWS[(((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8)])

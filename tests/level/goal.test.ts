@@ -1,4 +1,4 @@
-/** 關卡的測試（整套在看什麼見 util.ts）：到了就過關、畫面 */
+/** 關卡的測試（整套在看什麼見 util.ts）：到了就過關、離信標還有多遠、畫面 */
 import { describe, expect, it } from 'vitest'
 import { MAT } from '../../src/core/grid'
 import { newVentNow, newVolcNow, ventNow, volcNow } from '../../src/core/level/env'
@@ -50,6 +50,39 @@ describe('關卡：到了就過關、畫面', () => {
     run(w, DARK_OUT + 0.05, () => (w.input.x = w.input.y = 1e-4))
     expect(w.dark).toBe(0)
     expect(glow()).toBeLessThan(0.2 * dark)
+  })
+
+  it('離信標還有多遠：路線折回來的地方不會退回去；玩家不照著折、直接開過去也一直算得到（以前到了信標還寫四千多公尺）', () => {
+    const q = { x: 0, y: 0 }
+    const o = { x: 0, y: 0 }
+    let jumps = 0
+    // 105：折回來的兩段疊在一起（以前自動駕駛在這裡原地打轉，一直到不了終點）；5、19、1：直接開過去會少走一大段
+    for (const seed of [105, 5, 19, 1]) {
+      const L = level(seed, true).level!
+      let s = 0
+      for (let g = 0; g < L.length; g += 2) {
+        L.pointAt(g, q)
+        s = L.progress(q.x, q.y, s)
+        expect(s, `種子 ${seed} 路線 ${g} 公尺`).toBeGreaterThan(g - 1)
+      }
+      let r = 0
+      for (let g = 0; g < L.length; g += 2) {
+        L.pointAt(g, q)
+        // 路線後面（80 公尺以後）又回到這裡：玩家直接從這裡接著開
+        for (let h = L.length; h > g + 80; h -= 2) {
+          L.pointAt(h, o)
+          if (Math.hypot(o.x - q.x, o.y - q.y) >= 1) continue
+          g = h
+          L.pointAt(g, q)
+          jumps++
+          break
+        }
+        r = L.reached(q.x, q.y, r)
+        expect(r, `種子 ${seed} 路線 ${g} 公尺`).toBeGreaterThan(g - 1)
+      }
+      expect(L.length - r, `種子 ${seed}`).toBeLessThan(3)
+    }
+    expect(jumps).toBeGreaterThan(3)
   })
 
   it('潛水艇開進目的地那一圈就過關，時間停在那一刻', () => {

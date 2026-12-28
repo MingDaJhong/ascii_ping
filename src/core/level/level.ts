@@ -20,6 +20,14 @@ function sonarWait(k: number): string {
   return (SONAR_WAIT[k] ??= `聲納重新啟動 ${k}`)
 }
 
+/** 路線折回來、兩段疊在一起：離兩段差不到這麼多（公尺）就當成一樣近（見 progress） */
+const FOLD_TIE = 1
+/**
+ * 離路線這麼近（公尺）就算在那一段上（見 reached）：路線的四周至少 7 公尺是挖空的（plan.ts 的 EL、ER、ED、EU，往下的最小），
+ * 所以一定在同一條通道裡，不會是隔著岩石的另一條
+ */
+const ON_ROUTE = 6
+
 /** ?eyes= 放在哪裡：離千眼的窩這麼近（公尺）、直直看得到牠的第一個地方，再往回退一點 */
 const MEET_R = 105
 const MEET_BACK = 15
@@ -74,28 +82,47 @@ export class Level {
 
   /**
    * (x, y) 投影到路線上：走了多遠（公尺）。只看 [from - 40, from + 80] 這一段（路線會繞回來，
-   * 上下兩層很近的時候不要跳到另一層）；from 是 NaN 就看整條
+   * 上下兩層很近的時候不要跳到另一層）；from 是 NaN 就看整條。
+   * 路線有時候先往前一段、再照原路折回來（兩段疊在一起）：差不多近（FOLD_TIE）的話算後面那一段。
+   * 以前挑到前面那一段的話 RouteBot 以為自己沒有前進，在原地來來回回，一直到不了終點（地形 105）
    */
   progress(x: number, y: number, from = NaN): number {
-    const r = this.plan.route
     let best = Infinity
     let s = 0
-    for (let k = 1; k < r.length; k++) {
+    for (let k = 1; k < this.cum.length; k++) {
       if (!Number.isNaN(from) && (this.cum[k] < from - 40 || this.cum[k - 1] > from + 80)) continue
-      const a = r[k - 1]
-      const b = r[k]
-      const ex = b.x - a.x
-      const ey = b.y - a.y
-      const L2 = ex * ex + ey * ey
-      const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * ex + (y - a.y) * ey) / L2)) : 0
-      const d = Math.hypot(x - a.x - ex * t, y - a.y - ey * t)
-      if (d < best) {
-        best = d
-        s = this.cum[k - 1] + t * Math.sqrt(L2)
-      }
+      const d = this.near(k, x, y)
+      if (d <= best + FOLD_TIE) s = this.nearS
+      best = Math.min(best, d)
     }
     return s
   }
+
+  /**
+   * 走到哪裡了（儀表、海圖的「信標還有多遠」）：跟 progress 一樣，再加上「現在就在路線更後面的某一段上」（ON_ROUTE 公尺以內）
+   * 的話直接算到那裡。路線常常先往前再折回來（火山、豎井的出入口），玩家不會照著折、會直接開過去：一次少走超過 80 公尺的話
+   * progress 看不到那麼遠，以前「還有多遠」就停在那裡不動，到了信標還寫兩千多公尺（三關裡大約有一關會這樣）
+   */
+  reached(x: number, y: number, from: number): number {
+    let s = this.progress(x, y, from)
+    for (let k = 1; k < this.cum.length; k++) {
+      if (this.cum[k] > s && this.near(k, x, y) < ON_ROUTE) s = Math.max(s, this.nearS)
+    }
+    return s
+  }
+
+  /** (x, y) 離路線第 k 段（route[k - 1] 到 route[k]）多遠；最近的那一點走了多遠寫在 nearS */
+  private near(k: number, x: number, y: number): number {
+    const a = this.plan.route[k - 1]
+    const b = this.plan.route[k]
+    const ex = b.x - a.x
+    const ey = b.y - a.y
+    const L2 = ex * ex + ey * ey
+    const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * ex + (y - a.y) * ey) / L2)) : 0
+    this.nearS = this.cum[k - 1] + t * Math.sqrt(L2)
+    return Math.hypot(x - a.x - ex * t, y - a.y - ey * t)
+  }
+  private nearS = 0
 
   /** 路線上 s 公尺的地方（寫到 out） */
   pointAt(s: number, out: { x: number; y: number }): void {
