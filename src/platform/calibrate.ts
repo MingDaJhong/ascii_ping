@@ -48,38 +48,43 @@ export function fitRamp(ramp: string, inkOf: (ch: string) => number, ref?: reado
 }
 
 /**
+ * 模糊一列（或一欄）：從第 o 個開始、每隔 d 個取一個，一共 n 個，半徑 r。讀 src、寫 dst 的同一個位置。
+ * 中間那一長段左右都沒有超出邊界，自己一個迴圈（不用每一點都問有沒有超出去，快一倍多）
+ */
+function blurLine(src: Float32Array, dst: Float32Array, o: number, d: number, n: number, r: number): void {
+  const k = 1 / (2 * r + 1)
+  const end = o + n * d
+  const rd = r * d
+  /** 到這裡為止右邊還有東西要加、從這裡開始左邊有東西要減（很窄的話 add 會比 cut 前面） */
+  const add = Math.max(o, end - rd)
+  const cut = Math.min(end, o + rd)
+  let sum = 0
+  for (let q = o; q < cut; q += d) sum += src[q]
+  let q = o
+  for (const e = Math.min(add, cut); q < e; q += d) {
+    sum += src[q + rd]
+    dst[q] = sum * k
+  }
+  for (; q < cut; q += d) dst[q] = sum * k
+  for (; q < add; q += d) {
+    sum += src[q + rd]
+    dst[q] = sum * k
+    sum -= src[q - rd]
+  }
+  for (; q < end; q += d) {
+    dst[q] = sum * k
+    sum -= src[q - rd]
+  }
+}
+
+/**
  * 原地做方框模糊（box blur）：先橫向半徑 rx、再直向半徑 ry，重複 passes 次（兩三次就很接近高斯模糊）。
- * 超出邊界的地方當成 0（光暈在畫面邊緣淡掉）。tmp 是同樣大小的暫存陣列。
+ * 超出邊界的地方當成 0（光暈在畫面邊緣淡掉）。tmp 是同樣大小的暫存陣列：橫的寫進去、直的寫回來，不用整張複製
  */
 export function boxBlur(a: Float32Array, tmp: Float32Array, W: number, H: number, rx: number, ry: number, passes: number): void {
   for (let p = 0; p < passes; p++) {
-    if (rx > 0) {
-      const k = 1 / (2 * rx + 1)
-      for (let j = 0; j < H; j++) {
-        const r0 = j * W
-        let sum = 0
-        for (let i = 0; i < Math.min(rx, W); i++) sum += a[r0 + i]
-        for (let i = 0; i < W; i++) {
-          if (i + rx < W) sum += a[r0 + i + rx]
-          tmp[r0 + i] = sum * k
-          if (i - rx >= 0) sum -= a[r0 + i - rx]
-        }
-      }
-      a.set(tmp.subarray(0, W * H))
-    }
-    if (ry > 0) {
-      const k = 1 / (2 * ry + 1)
-      for (let i = 0; i < W; i++) {
-        let sum = 0
-        for (let j = 0; j < Math.min(ry, H); j++) sum += a[j * W + i]
-        for (let j = 0; j < H; j++) {
-          if (j + ry < H) sum += a[(j + ry) * W + i]
-          tmp[j * W + i] = sum * k
-          if (j - ry >= 0) sum -= a[(j - ry) * W + i]
-        }
-      }
-      a.set(tmp.subarray(0, W * H))
-    }
+    for (let j = 0; j < H; j++) blurLine(a, tmp, j * W, 1, W, rx)
+    for (let i = 0; i < W; i++) blurLine(tmp, a, i, W, H, ry)
   }
 }
 

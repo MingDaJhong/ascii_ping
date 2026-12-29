@@ -138,7 +138,7 @@ export class Cells {
     const gap = (this.gap = new Float32Array(nx * ny).fill(-DEEP))
     for (let i = 0; i < nx; i++) {
       if (cave.column(this.x0 + (i + 0.5) * G)) continue
-      for (let j = 0; j < ny; j++) gap[j * nx + i] = Math.max(-DEEP, -cave.density(this.x0 + (i + 0.5) * G, this.y0 + (j + 0.5) * G))
+      for (let j = 0; j < ny; j++) gap[j * nx + i] = Math.max(-DEEP, -cave.depth(this.x0 + (i + 0.5) * G, this.y0 + (j + 0.5) * G))
     }
     this.free = new Uint8Array(nx * ny)
     for (let j = 1; j < ny - 1; j++) {
@@ -221,7 +221,7 @@ function plant(cave: CaveShape, p: Pt, up: number): Pt | null {
   if (cave.column(p.x)) return null
   const cy = p.y + BODY_MID
   let u = 0
-  while (u < 30 && cave.density(p.x, cy - up * u) < 0) u += 0.5
+  while (u < 30 && cave.depth(p.x, cy - up * u) < 0) u += 0.5
   if (u >= 30) return null
   // 往上看到船停著的時候碰撞框的頂
   const NX = 37
@@ -231,7 +231,7 @@ function plant(cave: CaveShape, p: Pt, up: number): Pt | null {
   const gap = new Float32Array(NX * NY)
   for (let i = 0; i < NX; i++) {
     const rock = cave.column(x0 + i * FINE)
-    for (let j = 0; j < NY; j++) gap[j * NX + i] = rock ? -DEEP : -cave.density(x0 + i * FINE, base + up * j * FINE)
+    for (let j = 0; j < NY; j++) gap[j * NX + i] = rock ? -DEEP : -cave.depth(x0 + i * FINE, base + up * j * FINE)
   }
   /** 離岩壁幾公尺（格子之間內插；v：從 base 往外幾公尺） */
   const at = (x: number, v: number): number => {

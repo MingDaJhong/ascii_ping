@@ -14,7 +14,8 @@
  *
  * 點字一個字只有一種顏色：所以疊好幾層一樣大的 <pre>（外框、潛水艇、波前、回波、魚），每層一種顏色。
  * 點不是正方形（字型決定字的寬高、行高）：第一次顯示的時候量字的大小，橫的、直的半徑分開算，看起來才是圓的。
- * 用 ResizeObserver 量（不在每一格裡讀版面，不會逼瀏覽器重排）；藏起來的時候（手機直拿）不畫
+ * 用 ResizeObserver 量（不在每一格裡讀版面，不會逼瀏覽器重排）；藏起來的時候（手機直拿）不畫。
+ * 一秒最多重畫 30 次（見 REDRAW）
  */
 import { RELICS } from '../core/level/den'
 import { HOME_MID } from '../core/level/home'
@@ -33,6 +34,11 @@ const CX = DW / 2
 const CY = DH / 2
 /** 回波在螢幕上最多留多久（秒，從波前掃到那裡算起）：跟主畫面一樣褪得快（sonar.ts 的 echoDecay），要再發 ping 才看得到 */
 const KEEP = 4.5
+/**
+ * 隔多久（秒）才重畫。每換一次字瀏覽器都要重新排版，每一格都換的話佔掉主執行緒四分之一的時間；螢幕只有幾十個點寬，一秒 30 次看不出差別。
+ * 比 1/30 少一點：一秒 60 格的時候剛好每兩格畫一次，不會因為時間差一點點變成三格一次
+ */
+const REDRAW = 0.028
 /** 據點的圖示：一扇閘門（切角的門框、中間的接縫；點字的點 x、y，y 往下是正的；海圖也用） */
 export const GATE = [-1, -3, 0, -3, 1, -3, -2, -2, 2, -2, -3, -1, 3, -1, -3, 0, 3, 0, -3, 1, 3, 1, -3, 2, 3, 2, -3, 3, 3, 3, 0, -1, 0, 0, 1, 1, 0, 2, 0, 3]
 /** 每個 ping 畫幾個方向（BINS 太多了，螢幕只有幾十個點寬） */
@@ -103,6 +109,8 @@ export class Scope {
   private readonly recent: Ping[] = []
   private readonly at = { x: 0, y: 0 }
   private ro: ResizeObserver | null = null
+  /** 上一次重畫的時候世界走到幾秒（-Infinity：下一格馬上重畫） */
+  private drawn = -Infinity
   /** 迷你聲納上的潛水艇是照哪個左右比例畫的 */
   private subK = 1
 
@@ -122,6 +130,7 @@ export class Scope {
   }
 
   private measure(): void {
+    this.drawn = -Infinity
     const r = this.base.el.getBoundingClientRect()
     if (r.width < 1 || r.height < 1) {
       this.rx = this.ry = 0
@@ -170,7 +179,8 @@ export class Scope {
     const rec = this.recent
     for (let k = 0; k < w.pings.length; k++) if (!rec.includes(w.pings[k])) rec.push(w.pings[k])
     while (rec.length > 0 && t - rec[0].t0 > RANGE / SPEED + KEEP) rec.shift()
-    if (this.rx === 0) return
+    if (this.rx === 0 || Math.abs(t - this.drawn) < REDRAW) return
+    this.drawn = t
     // 轉身：船身跟著變（差一點點就不重畫）
     const k = Math.round(w.sub.k * 10) / 10
     if (k !== this.subK) this.drawSub(k)
@@ -307,6 +317,7 @@ export class Scope {
   /** 換了一個世界（重來、換關卡）：舊世界的 ping 不要了 */
   reset(): void {
     this.recent.length = 0
+    this.drawn = -Infinity
   }
 
   destroy(): void {

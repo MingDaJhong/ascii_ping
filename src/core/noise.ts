@@ -3,12 +3,18 @@
  * 所以地形不用存起來，換到別的地方再回來也長得一樣；測試、終端機印出來的畫面也能重現。
  */
 
-/** 整數座標 → 32 位元的雜湊（每一位元都攪得夠亂） */
-export function hashInt(x: number, y: number, seed: number): number {
-  let h = Math.imul(x | 0, 0x27d4eb2d) ^ Math.imul(y | 0, 0x165667b1) ^ Math.imul(seed | 0, 0x9e3779b1)
+const KX = 0x27d4eb2d
+const KY = 0x165667b1
+const KS = 0x9e3779b1
+const mix = (h: number): number => {
   h = Math.imul(h ^ (h >>> 15), 0x85ebca6b)
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
-  return (h ^ (h >>> 16)) >>> 0
+  return h ^ (h >>> 16)
+}
+
+/** 整數座標 → 32 位元的雜湊（每一位元都攪得夠亂） */
+export function hashInt(x: number, y: number, seed: number): number {
+  return mix(Math.imul(x | 0, KX) ^ Math.imul(y | 0, KY) ^ Math.imul(seed | 0, KS)) >>> 0
 }
 
 /** 整數座標 → [0, 1) */
@@ -133,10 +139,17 @@ export function gnoise2(x: number, y: number, seed: number): number {
   const yi = Math.floor(y)
   const fx = x - xi
   const fy = y - yi
-  const g00 = hashInt(xi, yi, seed) & 15
-  const g10 = hashInt(xi + 1, yi, seed) & 15
-  const g01 = hashInt(xi, yi + 1, seed) & 15
-  const g11 = hashInt(xi + 1, yi + 1, seed) & 15
+  // 四個角的雜湊（跟 hashInt 一樣）：往右、往上一格只是多加一次乘數，種子那一份共用
+  const x0 = Math.imul(xi, KX)
+  const x1 = x0 + KX
+  const y0 = Math.imul(yi, KY)
+  const s = Math.imul(seed, KS)
+  const a = y0 ^ s
+  const b = (y0 + KY) ^ s
+  const g00 = mix(x0 ^ a) & 15
+  const g10 = mix(x1 ^ a) & 15
+  const g01 = mix(x0 ^ b) & 15
+  const g11 = mix(x1 ^ b) & 15
   const n00 = GX[g00] * fx + GY[g00] * fy
   const n10 = GX[g10] * (fx - 1) + GY[g10] * fy
   const n01 = GX[g01] * fx + GY[g01] * (fy - 1)

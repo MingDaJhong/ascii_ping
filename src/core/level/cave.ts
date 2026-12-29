@@ -32,6 +32,14 @@ function zigzag(u: number, seed: number): number {
 }
 /** 岩壁的起伏只在離岩壁多遠以內算 */
 const ROUGH = DMAX + 8
+/** 起伏最多把岩壁推幾公尺（超大洞窟再加它自己的 rough）：離岩壁比這個遠，是不是岩石就不會因為起伏改變（見 shapeAt 的雜訊，每一種都不超過 1） */
+const PUSH = 2.6 + 2.8 + 1 + 3 + 0.7 + 0.8 + 1.7
+/** 挖核心的時候接的地方圓多大 */
+const CARVE = 3
+/** 找這一欄附近的通道、房間：每一段左右再多看幾公尺；索引一格幾公尺寬 */
+const LOOK = ROUGH + 6
+const SLOT = 16
+const NONE: number[] = []
 /** 結冰的岩石跟一般岩石的交界，最多往兩邊彎幾公尺 */
 const ICED_EDGE = 5
 /** 冰退掉的地方（plan.melts）四周的岩石一起退幾公尺、邊界彎彎曲曲多少 */
@@ -45,20 +53,33 @@ const CHG_FILL = 0.42
 
 /**
  * 一個方框沿著線段 A → B 掃過去的形狀（凸六邊形，再往外圓 r 公尺）的距離場（外面正、裡面負）。
- * 方框相對原點往左 l、右 rr、下 d、上 u。水平、垂直的線段是一個圓角矩形（便宜）
+ * 方框相對原點往左 l、右 rr、下 d、上 u。水平、垂直的線段是一個圓角矩形（便宜）。
+ * 地形是一欄一欄問的：跟高度無關的部分 aim(x) 先算好，同一欄的每個高度用 at(y) 問
  */
 export class Sweep {
   readonly x0: number
   readonly x1: number
   readonly y0: number
   readonly y1: number
+  readonly r: number
   private readonly box: boolean
   private readonly cx: number
   private readonly cy: number
   private readonly hx: number
   private readonly hy: number
-  private readonly v = new Float64Array(12)
-  readonly r: number
+  /** 六邊形的每一條邊（長度是 0 的不算）：起點、方向、長度的平方、長度 */
+  private n = 0
+  private readonly vx = new Float64Array(6)
+  private readonly vy = new Float64Array(6)
+  private readonly ex = new Float64Array(6)
+  private readonly ey = new Float64Array(6)
+  private readonly ee = new Float64Array(6)
+  private readonly len = new Float64Array(6)
+  // 這一欄的（aim 算好）：離外框左右多遠的平方、離矩形的邊多遠、離每條邊的起點多遠（和它乘上邊的方向）
+  dx2 = 0
+  private qx = 0
+  private readonly wx = new Float64Array(6)
+  private readonly we = new Float64Array(6)
 
   constructor(ax: number, ay: number, bx: number, by: number, l: number, rr: number, d: number, u: number, r: number) {
     this.r = r
@@ -80,55 +101,80 @@ export class Sweep {
     this.cy = (this.y0 + this.y1) / 2
     this.hx = (this.x1 - this.x0) / 2 - r
     this.hy = (this.y1 - this.y0) / 2 - r
+    if (this.box) return
     // 六邊形（逆時針）：A 在左下、B 在右上，或 A 在左上、B 在右下
-    const v = this.v
-    const pts = by >= ay
+    const v = by >= ay
       ? [ax - l, ay - d, ax + rr, ay - d, bx + rr, by - d, bx + rr, by + u, bx - l, by + u, ax - l, ay + u]
       : [ax - l, ay - d, bx - l, by - d, bx + rr, by - d, bx + rr, by + u, ax + rr, ay + u, ax - l, ay + u]
-    for (let k = 0; k < 12; k++) v[k] = pts[k]
+    for (let i = 0, j = 5; i < 6; j = i++) {
+      const ex = v[2 * j] - v[2 * i]
+      const ey = v[2 * j + 1] - v[2 * i + 1]
+      const ee = ex * ex + ey * ey
+      if (ee < 1e-12) continue
+      const n = this.n++
+      this.vx[n] = v[2 * i]
+      this.vy[n] = v[2 * i + 1]
+      this.ex[n] = ex
+      this.ey[n] = ey
+      this.ee[n] = ee
+      this.len[n] = Math.sqrt(ee)
+    }
+  }
+
+  /** 接下來都問 x 這一欄 */
+  aim(x: number): void {
+    const dx = Math.max(this.x0 - x, x - this.x1, 0)
+    this.dx2 = dx * dx
+    if (this.box) {
+      this.qx = Math.abs(x - this.cx) - this.hx
+      return
+    }
+    for (let i = 0; i < this.n; i++) {
+      this.wx[i] = x - this.vx[i]
+      this.we[i] = this.wx[i] * this.ey[i]
+    }
   }
 
   /**
-   * 到外框的距離（框外面幾公尺；裡面是 0）：形狀在框裡面，所以在框外面的話 sd ≥ 這個，先用它判斷要不要算
-   * （在框裡面 sd 可能是負的，這個說不準：一定要算）
+   * 到外框的距離的平方（框外面；裡面是 0）：形狀在框裡面，所以在框外面的話 at(y) 一定不比它近，先用它判斷要不要算
+   * （在框裡面 at(y) 可能是負的，這個說不準：一定要算）
    */
-  boxDist(x: number, y: number): number {
-    const dx = Math.max(this.x0 - x, x - this.x1, 0)
-    const dy = Math.max(this.y0 - y, y - this.y1, 0)
-    return Math.sqrt(dx * dx + dy * dy)
+  box2(y: number): number {
+    const dy = y < this.y0 ? this.y0 - y : y > this.y1 ? y - this.y1 : 0
+    return this.dx2 + dy * dy
   }
 
-  sd(x: number, y: number): number {
+  /** 這一欄的高度 y 離它多遠 */
+  at(y: number): number {
     if (this.box) {
-      const qx = Math.abs(x - this.cx) - this.hx
+      const { qx } = this
       const qy = Math.abs(y - this.cy) - this.hy
-      const ox = Math.max(qx, 0)
-      const oy = Math.max(qy, 0)
-      return Math.sqrt(ox * ox + oy * oy) + Math.min(Math.max(qx, qy), 0) - this.r
+      return (qx > 0 && qy > 0 ? Math.sqrt(qx * qx + qy * qy) : Math.max(qx, qy)) - this.r
     }
     // 凸多邊形：裡面 = 到每條邊的直線的距離取最大（負的）；外面 = 到最近的邊
-    const v = this.v
+    const { n, vy, ex, ey, ee, wx } = this
     let inside = -Infinity
-    let d2 = Infinity
-    for (let i = 0, j = 5; i < 6; j = i++) {
-      const vx = v[2 * i]
-      const vy = v[2 * i + 1]
-      const ex = v[2 * j] - vx
-      const ey = v[2 * j + 1] - vy
-      const wx = x - vx
-      const wy = y - vy
-      const ee = ex * ex + ey * ey
-      if (ee < 1e-12) continue
-      // 到這條邊的直線的距離（外面正）：多邊形是逆時針，e 是倒著走（i → j），外面在 e 的左邊
-      const s = (wy * ex - wx * ey) / Math.sqrt(ee)
+    for (let i = 0; i < n; i++) {
+      // 到這條邊的直線的距離（外面正）：多邊形是逆時針，e 是倒著走，外面在 e 的左邊
+      const s = ((y - vy[i]) * ex[i] - this.we[i]) / this.len[i]
       if (s > inside) inside = s
-      const t = Math.max(0, Math.min(1, (wx * ex + wy * ey) / ee))
-      const bx = wx - ex * t
-      const by = wy - ey * t
+    }
+    if (!(inside > 0)) return inside - this.r
+    let d2 = Infinity
+    for (let i = 0; i < n; i++) {
+      const wy = y - vy[i]
+      const t = Math.max(0, Math.min(1, (wx[i] * ex[i] + wy * ey[i]) / ee[i]))
+      const bx = wx[i] - ex[i] * t
+      const by = wy - ey[i] * t
       const dd = bx * bx + by * by
       if (dd < d2) d2 = dd
     }
-    return (inside > 0 ? Math.sqrt(d2) : inside) - this.r
+    return Math.sqrt(d2) - this.r
+  }
+
+  sd(x: number, y: number): number {
+    this.aim(x)
+    return this.at(y)
   }
 }
 
@@ -159,6 +205,12 @@ function iceNear(plan: LevelPlan, x: number, y: number): boolean {
   }
   return ice
 }
+
+/**
+ * 比 far 公尺遠嗎（d2 是距離的平方；0 = 在外框裡面，說不準，不算遠）。
+ * 要開根號再比：相鄰的兩段共用一條邊，平方再比的話四捨五入不一樣，會挑到另一段，地形差最後一個位元
+ */
+const beyond = (d2: number, far: number): boolean => d2 > 0 && Math.sqrt(d2) > far
 
 /** 平滑的聯集（兩塊水接起來的地方是圓的） */
 function smin(a: number, b: number, k: number): number {
@@ -194,12 +246,13 @@ export class CaveShape implements Shape {
   private nrIce: boolean[] = []
   /** density() 用：每個房間的距離（不要每次配置） */
   private rd = new Float64Array(64)
+  /** nearest() 用：每一段的外框多遠（平方） */
+  private readonly d2: Float64Array
   /** 這一欄碰得到的冰層（Zone.ice > 0） */
   private nice: Zone[] = []
   /** 這一欄碰得到的岩壁樣子（Zone.style）、在這一欄左右的權重 */
   private nsty: Zone[] = []
   private nstyW: number[] = []
-  /** 這一欄碰得到的礦脈區、在這一欄左右的權重 */
   /** 這一欄附近冰退掉的地方（melt.ts） */
   private nbare: Box[] = []
   private nore: Ore[] = []
@@ -209,6 +262,15 @@ export class CaveShape implements Shape {
   private nchgW: number[] = []
   /** 魚群用：每一欄有哪幾段路線、支線（隨便挑一段，魚會在每一層出現） */
   private readonly flat: Seg[]
+  /** 索引：從 left 開始，每 SLOT 公尺一格，那一格碰得到第幾段、第幾間房間（一關有幾百段，不用每一欄都從頭找） */
+  private left = Infinity
+  private readonly visIn: number[][] = []
+  private readonly roomIn: number[][] = []
+  /** 附近的那幾段的 aim() 是照哪一個 x 算的 */
+  private aimed = NaN
+  // shapeAt() 順便算好的：離最近的冰的通道、別的通道多遠（kindAt 用）
+  private dIce = Infinity
+  private dRest = Infinity
 
   readonly plan: LevelPlan
 
@@ -224,15 +286,27 @@ export class CaveShape implements Shape {
       this.rough.push(r.rough)
     }
     this.rd = new Float64Array(Math.max(1, plan.rooms.length))
+    this.d2 = new Float64Array(this.vis.length)
     // 支線、房間照離路線的哪一格最近（支線從那一格岔出去）
     const icy = plan.legs.some((l) => l.biome === 'ice')
     allSegs(plan).forEach((s, k) => this.visIce.push(icy && (k < plan.segs.length ? iceSeg(plan, k) : iceNear(plan, (s.ax + s.bx) / 2, (s.ay + s.by) / 2))))
     for (const r of plan.rooms) this.roomIce.push(icy && iceNear(plan, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
     this.flat = allSegs(plan).filter((s) => s.ax !== s.bx)
+    for (const s of this.vis) this.left = Math.min(this.left, s.x0 - LOOK)
+    for (const s of this.rooms) this.left = Math.min(this.left, s.x0 - LOOK)
+    this.index(this.vis, this.visIn)
+    this.index(this.rooms, this.roomIn)
+  }
+
+  private index(list: Sweep[], out: number[][]): void {
+    list.forEach((s, k) => {
+      const b = Math.floor((s.x1 + LOOK - this.left) / SLOT)
+      while (out.length <= b) out.push([])
+      for (let a = Math.floor((s.x0 - LOOK - this.left) / SLOT); a <= b; a++) out[a].push(k)
+    })
   }
 
   column(x: number): boolean {
-    const R = ROUGH + 6
     const nv = this.nv
     const nc = this.nc
     const nr = this.nr
@@ -243,9 +317,10 @@ export class CaveShape implements Shape {
     this.nvIce.length = this.nrIce.length = 0
     let lo = Infinity
     let hi = -Infinity
-    for (let k = 0; k < this.vis.length; k++) {
+    const slot = Math.floor((x - this.left) / SLOT)
+    for (const k of this.visIn[slot] ?? NONE) {
       const s = this.vis[k]
-      if (x >= s.x0 - R && x <= s.x1 + R) {
+      if (x >= s.x0 - LOOK && x <= s.x1 + LOOK) {
         nv.push(s)
         this.nvIce.push(this.visIce[k])
         nc.push(this.core[k])
@@ -254,9 +329,9 @@ export class CaveShape implements Shape {
       }
     }
     let big = 0
-    for (let k = 0; k < this.rooms.length; k++) {
+    for (const k of this.roomIn[slot] ?? NONE) {
       const r = this.rooms[k]
-      if (x >= r.x0 - R && x <= r.x1 + R) {
+      if (x >= r.x0 - LOOK && x <= r.x1 + LOOK) {
         nr.push(r)
         this.nrIce.push(this.roomIce[k])
         this.nrough.push(this.rough[k])
@@ -266,6 +341,7 @@ export class CaveShape implements Shape {
       }
     }
     if (nv.length === 0 && nr.length === 0) return true
+    this.aim(x)
     // 離看得到的洞穴 REACH + 起伏以外一定是很深的岩石：那些列不用算
     this.lo = lo - REACH - 10 - 1.5 * big
     this.hi = hi + REACH + 10 + 1.5 * big
@@ -305,18 +381,90 @@ export class CaveShape implements Shape {
     return false
   }
 
+  private aim(x: number): void {
+    this.aimed = x
+    for (const s of this.nv) s.aim(x)
+    for (const s of this.nr) s.aim(x)
+    for (const s of this.nc) s.aim(x)
+  }
+
+  /** 離核心多遠（裡面是負的） */
+  private coreAt(x: number, y: number): number {
+    if (x !== this.aimed) this.aim(x)
+    const { nc, d2 } = this
+    const first = this.nearest(nc, y)
+    if (first < 0) return 1e9
+    // 從外框最近的那一段開始：其他的大多一看外框就知道比較遠
+    let C = nc[first].at(y)
+    for (let k = 0; k < nc.length; k++) if (k !== first && !beyond(d2[k], C)) C = Math.min(C, nc[k].at(y))
+    return C
+  }
+
+  /** 每一段的外框離 y 多遠（平方）記在 d2，回傳最近的是第幾段（沒有是 -1） */
+  private nearest(list: Sweep[], y: number): number {
+    const { d2 } = this
+    let at = -1
+    let best = Infinity
+    for (let k = 0; k < list.length; k++) {
+      const d = (d2[k] = list[k].box2(y))
+      if (d < best) {
+        best = d
+        at = k
+      }
+    }
+    return at
+  }
+
+  // 要先 column(x)，再問那一欄的高度。只問需要的就好：產生關卡的時候大多只要知道是不是岩石，比算出 density 快好幾倍
+
+  /** 在核心裡面（路線、支線一定開得過去的那一塊） */
+  inCore(x: number, y: number): boolean {
+    if (x !== this.aimed) this.aim(x)
+    for (let k = 0; k < this.nc.length; k++) if (this.nc[k].box2(y) === 0 && this.nc[k].at(y) < 0) return true
+    return false
+  }
+
+  /** 是不是岩石（跟 density(x, y) > 0 一樣） */
+  rock(x: number, y: number): boolean {
+    return !this.inCore(x, y) && this.shapeAt(x, y, this.coreAt(x, y), true) > 0
+  }
+
+  /** 跟 density 一樣的數字，不管是哪一種岩石 */
+  depth(x: number, y: number): number {
+    return this.shapeAt(x, y, this.coreAt(x, y), false)
+  }
+
   density(x: number, y: number): number {
+    const C = this.coreAt(x, y)
+    const F = this.shapeAt(x, y, C, false)
+    if (F < 10) this.kindAt(x, y)
+    this.clear = C < 0 ? -C : 0
+    return F
+  }
+
+  /** 形狀（正的是岩石），C 是離核心多遠。sign：只要正負對就好，離岩壁很遠的地方不用算起伏 */
+  private shapeAt(x: number, y: number, C: number, sign: boolean): number {
     const seed = this.plan.seed
     // 1. 看得到的洞穴（到水的距離：岩石裡是正的）
     let F = 1e9
     // 離最近的冰的通道、別的通道多遠（跳過的一定比最近的遠 6 公尺以上，當成很遠就好）
     let dIce = Infinity
     let dRest = Infinity
-    for (let k = 0; k < this.nv.length; k++) {
-      const s = this.nv[k]
-      const bd = s.boxDist(x, y)
-      if (bd > 0 && bd > F + 6) continue
-      const d = s.sd(x, y)
+    const { nv, d2 } = this
+    // 疊的順序不能換（smin 換了順序結果不一樣）。可是最近的那一段前面如果都離它很遠，疊到它的時候一定剛好等於它，前面的不用算：
+    // 每疊一次最多比兩邊小的那個再少 1.5，所以前面第 n 段都比它遠 6 + 1.5 n 以上，疊完還是比它遠 6 以上，接上去就是它自己
+    let from = this.nearest(nv, y)
+    if (from > 0) {
+      const far = nv[from].at(y) + 6 + 1.5 * from
+      for (let k = 0; k < from; k++) {
+        if (beyond(d2[k], far)) continue
+        from = 0
+        break
+      }
+    }
+    for (let k = Math.max(0, from); k < nv.length; k++) {
+      if (beyond(d2[k], F + 6)) continue
+      const d = nv[k].at(y)
       if (this.nvIce[k]) dIce = Math.min(dIce, d)
       else dRest = Math.min(dRest, d)
       F = smin(F, d, 6)
@@ -327,10 +475,9 @@ export class CaveShape implements Shape {
     const rd = this.rd
     for (let k = 0; k < nr; k++) {
       const r = this.nr[k]
-      const bd = r.boxDist(x, y)
       rd[k] = Infinity
-      if (bd > 0 && bd > F + (this.nrough[k] > 0 ? 12 : 8)) continue
-      rd[k] = r.sd(x, y)
+      if (beyond(r.box2(y), F + (this.nrough[k] > 0 ? 12 : 8))) continue
+      rd[k] = r.at(y)
       if (this.nrIce[k]) dIce = Math.min(dIce, rd[k])
       else dRest = Math.min(dRest, rd[k])
       F = smin(F, rd[k], 8)
@@ -339,10 +486,14 @@ export class CaveShape implements Shape {
     for (let k = 0; k < nr; k++) {
       if (this.nrough[k] > 0 && rd[k] < F + 12) big = Math.max(big, this.nrough[k] * smoothstep(F + 12, F + 4, rd[k]))
     }
+    this.dIce = dIce
+    this.dRest = dRest
+    // 很深的岩石：起伏推不到水裡，挖核心也只挖得到離核心 CARVE 公尺以內
+    if (sign && F > PUSH + big + 1.25 * CARVE) return C
     // 2. 岩壁的起伏（離岩壁很遠就不用算；要慢慢淡掉，切一刀的話距離會跳，像一道看不見的牆）
     const aw = Math.abs(F)
     const RB = ROUGH + 1.5 * big
-    if (aw < RB) {
+    if (aw < RB && !(sign && F < -PUSH - big)) {
       // 岩壁的樣子：每一種取最大的權重（邊上 15 公尺、上下 10 公尺慢慢變）
       let wv = 0
       let wi = 0
@@ -450,19 +601,19 @@ export class CaveShape implements Shape {
         mat = TMAT.ROCK
       }
     }
+    this.mat = mat
     // 4. 挖出核心（平滑的 min：接的地方是圓的）
-    let C = 1e9
-    for (const s of this.nc) {
-      const bd = s.boxDist(x, y)
-      if (bd > 0 && bd > C) continue
-      C = Math.min(C, s.sd(x, y))
-    }
-    const k = 3
-    const hk = Math.max(k - Math.abs(F - C), 0) / k
-    F = Math.min(F, C) - hk * hk * k * 0.25
-    // 礦脈區：岩石換成礦石（只看岩壁表面附近：再深的岩石畫面、聲納都碰不到）。
+    return smin(F, C, CARVE)
+  }
+
+  /** 岩石是哪一種（shapeAt 已經分出岩石、冰）：只看岩壁表面附近（F < 10），再深的岩石畫面、聲納都碰不到 */
+  private kindAt(x: number, y: number): void {
+    const { dIce, dRest } = this
+    const seed = this.plan.seed
+    let mat = this.mat
+    // 礦脈區：岩石換成礦石。
     // 邊上慢慢變少、邊界彎彎曲曲，中間偶爾夾一塊普通的岩石：礦是一塊一塊的，不是一個方框
-    if (mat === TMAT.ROCK && F < 10) {
+    if (mat === TMAT.ROCK) {
       for (let q = 0; q < this.nore.length; q++) {
         const o = this.nore[q]
         if (y <= o.y0 - ORE_EDGE || y >= o.y1 + ORE_EDGE) continue
@@ -475,7 +626,7 @@ export class CaveShape implements Shape {
     }
     // 帶電的礦石區：一叢一叢的（雜訊，大約 7 公尺一叢），中間有沒帶電的空隙，邊上慢慢變少。
     // 只換岩石的種類（形狀不變），所以不會在相鄰兩欄之間跳出看不見的牆
-    if (mat === TMAT.ROCK && F < 10) {
+    if (mat === TMAT.ROCK) {
       for (let q = 0; q < this.nchg.length; q++) {
         const c = this.nchg[q]
         if (y <= c.y0 - CHG_EDGE || y >= c.y1 + CHG_EDGE) continue
@@ -487,12 +638,12 @@ export class CaveShape implements Shape {
       }
     }
     // 冰的通道四周剩下的岩石都結冰。跟別的通道交界的地方彎彎曲曲（不是一條直線切開）
-    if (mat === TMAT.ROCK && F < 10 && dIce < Infinity) {
+    if (mat === TMAT.ROCK && dIce < Infinity) {
       const e = dRest - dIce
       if (e > ICED_EDGE || (e > -ICED_EDGE && e + 2 * ICED_EDGE * fbm2(x / 9, y / 9, 2, seed + 107) > 0)) mat = TMAT.ICED
     }
     // 火山的熱傳得到的那一段：冰、結冰的岩石變回普通的岩石（只換種類，形狀不變）。邊界彎彎曲曲，像融到一半
-    if ((mat === TMAT.ICE || mat === TMAT.ICED) && F < 10 && this.nbare.length > 0) {
+    if ((mat === TMAT.ICE || mat === TMAT.ICED) && this.nbare.length > 0) {
       const edge = BARE + BARE_ROUGH * 2 * fbm2(x / 8, y / 8, 2, seed + 109)
       for (const b of this.nbare) {
         const dx = Math.max(b.x0 - x, x - b.x1, 0)
@@ -504,8 +655,6 @@ export class CaveShape implements Shape {
       }
     }
     this.mat = mat
-    this.clear = C < 0 ? -C : 0
-    return F
   }
 
   /**

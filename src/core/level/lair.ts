@@ -169,7 +169,7 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
   const total = cum[cum.length - 1]
   const cave = new CaveShape(plan)
   /** 離岩壁大約幾公尺（岩石裡是負的） */
-  const gap = (x: number, y: number): number => (cave.column(x) ? -1 : -cave.density(x, y))
+  const gap = (x: number, y: number): number => (cave.column(x) ? -1 : -cave.depth(x, y))
   /** 直直游過去會不會碰到岩壁 */
   const open = (a: Pt, b: Pt): boolean => {
     const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 3))
@@ -400,7 +400,7 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
       for (let y = b.y0 + 14; y <= b.y1 - 14; y += 12) {
         const dA = Math.hypot(x - A.x, y - A.y)
         const dB = Math.hypot(x - B.x, y - B.y)
-        if (dA < 100 || dB < 70 || -cave.density(x, y) < ROOMY) continue
+        if (dA < 100 || dB < 70 || -cave.depth(x, y) < ROOMY) continue
         const c = { x, y }
         let near = way[0]
         let d = Infinity

@@ -45,8 +45,8 @@ const HOME_BOX = [[16.5, 15, 27.5], [13, 13, 23], [11.5, 11.5, 19]] as const
 
 /** 沿著欄 x 從 y 往下找地板（最多找 deep 公尺；一開始就在岩石裡、找不到是 NaN） */
 function floorAt(cave: CaveShape, x: number, y: number, deep: number): number {
-  if (cave.column(x) || cave.density(x, y) > 0) return NaN
-  for (let d = 0; d <= deep; d += 0.25) if (cave.density(x, y - d) > 0) return y - d
+  if (cave.column(x) || cave.rock(x, y)) return NaN
+  for (let d = 0; d <= deep; d += 0.25) if (cave.rock(x, y - d)) return y - d
   return NaN
 }
 
@@ -64,7 +64,7 @@ export function digHome(plan: LevelPlan): void {
   const wall = d > 0 ? room.x1 : room.x0
   // 本來就有一條路從終點的房間穿出去：同樣高度的洞本來就通，不算打通
   let through = false
-  for (let y = room.y0; y < room.y1; y += 2) if (!cave.column(wall + d * 6) && cave.density(wall + d * 6, y) < 0) through = true
+  for (let y = room.y0; y < room.y1; y += 2) if (!cave.column(wall + d * 6) && cave.depth(wall + d * 6, y) < 0) through = true
 
   /** 大廳 b 會不會挖到死路（死路常常就從終點往上、往下岔出去，終點正上方那一段下面不檢查，要另外看） */
   const breaks = (b: Box): boolean =>
@@ -99,7 +99,7 @@ export function digHome(plan: LevelPlan): void {
       const old = (x - wall) * d < 5
       for (let y = old ? y0 - 3 : y0 - 8; y <= top + 8; y += 3) {
         if ((old || through) && y < room.y1 + 5 && y > (old ? -Infinity : y0 - 5)) continue
-        if (cave.density(x, y) < 0) return false
+        if (cave.depth(x, y) < 0) return false
       }
     }
     return true
@@ -156,8 +156,8 @@ export function placeMarks(plan: LevelPlan): Mark[] {
   const { start, goal } = plan
   const out: Mark[] = []
 
-  /** 路線上 s 公尺的地方放不放得下一座（放不下是 null） */
-  const at = (s: number): Mark | null => {
+  /** 路線上 s 公尺的地方放不放得下一座（放不下、扣分到 low 以上是 null）。先算扣分再量地板：量地板貴得多，大多用不到 */
+  const at = (s: number, low: number): Mark | null => {
     let left = s
     let k = 1
     const r = plan.route
@@ -179,12 +179,13 @@ export function placeMarks(plan: LevelPlan): Mark[] {
     if (lairs.some((l) => l.turf.some((c) => inBox(c, x, y, 0)))) return null
     // 異文的大廳裡也不放：接著開的時候牠還抓著船
     if (plan.den && s > plan.den.s0 - DEN_CLEAR && s < plan.den.s1 + DEN_CLEAR) return null
+    if (cost(x, y) >= low) return null
     const floor = floorAt(cave, x, y + BODY_MID, MARK_DEEP)
     return Number.isNaN(floor) ? null : { x, y, floor, s }
   }
 
-  const cost = (m: Mark): number => {
-    const hit = (bs: readonly Box[]): boolean => bs.some((c) => inBox(c, m.x, m.y + BODY_MID, MARK_CLEAR))
+  const cost = (x: number, y: number): number => {
+    const hit = (bs: readonly Box[]): boolean => bs.some((c) => inBox(c, x, y + BODY_MID, MARK_CLEAR))
     return (hit(thrown) ? PENALTY.THROW : 0) + (hit(ice) ? PENALTY.ICE : 0) + (hit(harsh) ? PENALTY.HARSH : 0) + (hit(flow) ? PENALTY.FLOW : 0)
   }
   const step = L / (n + 1)
@@ -194,11 +195,9 @@ export function placeMarks(plan: LevelPlan): Mark[] {
     // 從想放的地方往前、往後找；離那裡的距離已經比最好的還貴就不用找了
     for (let u = 0; u < 0.45 * step && u < low; u += 6) {
       for (const s of [k * step - u, k * step + u]) {
-        const m = at(s)
+        const m = at(s, low - u)
         if (!m) continue
-        const c = u + cost(m)
-        if (c >= low) continue
-        low = c
+        low = u + cost(m.x, m.y)
         best = m
       }
     }

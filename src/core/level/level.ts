@@ -242,7 +242,7 @@ export class Level {
       let open = true
       for (let u = 0; open && u < d; u += 3) {
         const px = x + ((l.x - x) * u) / d
-        open = !cave.column(px) && cave.density(px, y + ((l.y - y) * u) / d) < 0
+        open = !cave.column(px) && cave.depth(px, y + ((l.y - y) * u) / d) < 0
       }
       if (open) return Math.max(l.s0, s - MEET_BACK)
     }

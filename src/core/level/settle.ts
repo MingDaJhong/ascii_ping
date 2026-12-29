@@ -32,8 +32,6 @@ const ROCK = 2
 
 /** 問真的挖出來的洞，一次一欄（藍圖裡的石頭換過以後要再 at() 一次） */
 class Probe {
-  /** 上一次問的那一點離岩壁大約幾公尺（岩石裡是 0） */
-  gap = 0
   private readonly shape: CaveShape
   private x = NaN
   private solid = false
@@ -49,13 +47,20 @@ class Probe {
 
   /** 這一欄的高度 y 是什麼（CORE、WATER、ROCK） */
   ask(y: number): number {
-    const f = this.solid ? 1 : this.shape.density(this.x, y)
-    this.gap = Math.max(0, -f)
-    return f > 0 ? ROCK : this.shape.clear > 0 ? CORE : WATER
+    return this.core(y) ? CORE : this.rock(y) ? ROCK : WATER
   }
 
   rock(y: number): boolean {
-    return this.ask(y) === ROCK
+    return this.solid || this.shape.rock(this.x, y)
+  }
+
+  core(y: number): boolean {
+    return !this.solid && this.shape.inCore(this.x, y)
+  }
+
+  /** 離岩壁大約幾公尺（岩石裡是 0） */
+  gap(y: number): number {
+    return this.solid ? 0 : Math.max(0, -this.shape.depth(this.x, y))
   }
 }
 
@@ -166,7 +171,7 @@ function settleRocks(plan: LevelPlan): void {
       if (a !== ROCK) {
         if (k > dry && a === CORE) return NaN
         // 離岩壁還很遠就跨大步一點（距離是估的，只跨一半）
-        k += Math.max(0.5, Math.floor(cave.gap) / 2)
+        k += Math.max(0.5, Math.floor(cave.gap(y + dy * k)) / 2)
         continue
       }
       let t = 0.5
@@ -253,7 +258,7 @@ function settleRocks(plan: LevelPlan): void {
     cave.at(s.x)
     let cut = NaN
     for (let k = Math.abs(s.base - s.tip); k > 0; k--) {
-      const c = cave.ask(s.tip + d * k) === CORE
+      const c = cave.core(s.tip + d * k)
       if (c && Number.isNaN(cut)) cut = k
       else if (!c && !Number.isNaN(cut)) {
         s.tip += d * cut
@@ -319,7 +324,7 @@ function settleVents(plan: LevelPlan): void {
    */
   const face = (v: Vent): number => {
     let from = NaN
-    for (let k = -1; k < DROP && Number.isNaN(from); k += 0.5) if (cave.ask(v.floor + v.dir * k) === CORE) from = v.floor + v.dir * k
+    for (let k = -1; k < DROP && Number.isNaN(from); k += 0.5) if (cave.core(v.floor + v.dir * k)) from = v.floor + v.dir * k
     for (let k = 0; k < DROP && Number.isNaN(from); k += 0.5) if (!cave.rock(v.y + v.dir * k)) from = v.y + v.dir * k
     if (Number.isNaN(from)) return NaN
     const far = Math.abs(from - v.floor) + DROP

@@ -1,0 +1,43 @@
+# GPU 版跟 CPU 版比對
+
+兩個版本的公式要一模一樣。改了下面這些檔案會動的部分，要一起改 `src/platform/gpu/glsl.ts`，提交前照這裡比：
+`core/render.ts`、`field.ts`、`hifi.ts`、`sub.ts`、`level/env.ts`、`level/smoke.ts`（黑煙）、`rock.ts`（火山彈）、`icewall.ts`（冰牆）、`ice.ts`（冰、結冰的岩石）、`eyeskin.ts`（千眼）、`yiwenskin.ts`（異文）、`home.ts`（據點）。
+
+- 網址加 `?debug`，按 K（或在 console 用 `__sonar.compare()`）：同一格兩個版本各算一次，印出幾成的字一樣。平常 99% 以上
+- 用程式比的話，要等第一格畫好（`__sonar.stage.screen.cols` 不是 0）再叫 `compare()`，不然會說「要精緻模式、能用 GPU」
+- 關卡的藍圖改了，下面的位置（`at=`）會跑掉，用 `planLevel()` 重找
+
+## 潛水艇、故障
+
+| 看什麼 | 網址 |
+|---|---|
+| 轉身 | `?yaw=40&pause&debug`、`?yaw=-90&pause&debug` |
+| 冰殼、纏住 | `?level=1&at=60&t=0.5&pause&debug&fault=tangle,ice=0.7&sev=3` |
+| 破洞 | 同上，`fault=breach` |
+| 船底裂開、只有損傷 | 同上，`fault=belly`、`fault=belly=0.95` |
+| 被噴斜 | `?level=1&at=2600&t=1&pause&debug`，console 設 `__sonar.world.tiltJ = 0.8` 再 `__sonar.compare()`（會被岩壁擋住，`__sonar.world.pose().flip` 是實際的角度） |
+
+## 關卡（都加 `&pause&debug`）
+
+| 看什麼 | 網址 |
+|---|---|
+| 熱泉（八個一起噴） | `?level=2&at=3480&t=5.5` |
+| 火山群 | `?level=1&at=3770&t=2`、`?level=4&at=3440&t=14.2`（連鎖爆發） |
+| 超級火山 | `?level=4&at=3720&t=5.8` |
+| 火山彈 | `?level=1&at=3810&t=2`、`?level=4&at=3420&t=15.4` |
+| 黑煙往旁邊散 | `?level=1&at=1190&t=3` |
+| 濁水開燈反光 | `?level=2&at=1870&t=3` |
+| 冰洞 | `?level=1&at=3056&t=4`、`?level=1&at=3228&t=4`（冰牆）、`?level=11&at=1294&t=3`（結冰的岩石）、`?level=4&at=640&t=4`（超大的冰洞） |
+| 帶電的礦石 | `?level=1&at=2020&t=6` |
+| 發光的路標 | `?level=4&at=4105&t=3&dark` |
+| 礦脈區（礦石的顏色、反光） | `?level=9&at=3810&t=3` |
+| 回波消散得快 | `?level=9&at=3870&t=2.2&dark` |
+| 海中斷崖（聲納掃到邊界的偏藍回波） | `?level=2&at=3810&t=2` |
+| 井 | `?level=2&at=900&t=3` |
+| 千眼 | `?level=5&eyes=1`、`?level=9&eyes=1` |
+| 異文和遺物 | `?level=3&yiwen=2&t=1.5`、`?level=3&yiwen=4&t=2` |
+| 信標 | `?level=9&at=1215&t=2` |
+
+**異文開砲**（`yiwen=4`；`?level=27` 往正上方打）：在 console 設 `w = __sonar.world; Y = w.level.yiwen; Y.lamp(true, w.t)`，`w.step(1/60)` 走三秒，再 `Y.lamp(false, w.t)`。要在同一次輸入裡做完，不然畫面會把燈放掉。蓄滿、噴到一半、噴完 0.3 秒、只剩粉塵都要比。
+
+**據點**（`?level=9`）：在 console 設 `w = __sonar.world; g = w.level.plan.goal; w.teleport(g.x, g.y, w.level.plan.home.dir)`，再 `w.step(1/60)` 幾次。門開到一半、開好、關上蓋住船都要比。
