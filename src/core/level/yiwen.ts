@@ -782,13 +782,25 @@ export class Yiwen implements Alien {
     w.shake.y += this.panY + 0.7 * k * Math.sin(t * 29 + 1)
   }
 
-  /** 開砲的時候鏡頭偏多少（放在 pt）：牠和被打穿的岩壁都在畫面裡；離太遠放不下的話岩壁優先，看得到粉塵滾出來 */
+  /** 照激光的方向，從畫面中間走幾公尺以內還離邊邊 m 公尺以上（左右多留 8 公尺） */
+  private inView(w: World, m: number): number {
+    return Math.min((0.5 * w.viewW - m - 8) / Math.max(0.01, Math.abs(this.ux)), (0.5 * w.viewH - m) / Math.max(0.01, Math.abs(this.uy)))
+  }
+
+  /**
+   * 開砲的時候鏡頭偏多少（放在 pt）：牠和被打穿的岩壁都在畫面裡。岩壁那一頭平常多留一點（看得到粉塵滾出來），
+   * 能量球會被切掉的話少留一點；離太遠、怎麼樣都放不下就岩壁優先
+   */
   private aimPan(w: World): void {
     const { shot, bore } = this.den
     const { ux, uy } = this
     const x = bore.ax + ux * this.wall
     const y = bore.ay + BODY_MID + uy * this.wall
-    const back = Math.min(0.5 * Math.hypot(x - shot.x, y - shot.y), (0.5 * w.viewW - 18) / Math.max(0.01, Math.abs(ux)), (0.5 * w.viewH - 10) / Math.max(0.01, Math.abs(uy)))
+    const { beam } = this.look
+    let back = Math.min(0.5 * Math.hypot(x - shot.x, y - shot.y), this.inView(w, 10))
+    const tight = this.inView(w, 4)
+    const need = Math.hypot(x - beam.x, y - beam.y) - tight
+    if (need <= tight) back = Math.max(back, need)
     this.pt.x = x - ux * back - w.cam.x
     this.pt.y = y - uy * back - w.cam.y
   }
