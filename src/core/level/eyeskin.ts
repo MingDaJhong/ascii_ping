@@ -106,15 +106,17 @@ export class EyeSkin {
   /** 上一格有畫（Field.alt 要清掉） */
   private used = false
 
-  draw(f: Field, w: World, x0: number, y0: number, mps: number, beam: Float32Array): void {
+  /** 回傳 Field.alt 這一格清過了沒（異文也用它，yiwenskin.ts） */
+  draw(f: Field, w: World, x0: number, y0: number, mps: number, beam: Float32Array): boolean {
     const SH = f.H * SY
     const n = eyesIn(w, x0, x0 + f.SW * mps, y0 - SH * mps, y0, this.list)
-    if (this.used || n > 0) {
+    const wipe = this.used || n > 0
+    if (wipe) {
       if (!f.alt || f.alt.length !== f.W * f.H) f.alt = new Uint8Array(f.W * f.H)
       else f.alt.fill(0)
       this.used = n > 0
     }
-    if (n === 0) return
+    if (n === 0) return wipe
     this.f = f
     this.beam = beam
     this.x0 = x0
@@ -129,6 +131,7 @@ export class EyeSkin {
       for (let q = 0; q < NEYE; q++) if (e.eo[q] > 0) this.eye(e, q)
     }
     for (let k = 0; k < n; k++) this.mark(this.list[k])
+    return true
   }
 
   private near(w: World, e: Eyes): void {

@@ -27,6 +27,7 @@ import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NCRATE, NFLOE, NLUME, NVEIL, NV
 import { type Eyes, NEYE } from '../../core/level/eyes'
 import { EYES_MAX, EYES_TEX, eyesIn, eyesLum, packEyes } from '../../core/level/eyeskin'
 import { puffsFor, SITES } from '../../core/level/rock'
+import { type Look, NE, NV, packRune, packYiwen, PARTS, RUNE0, RUNE_N, RUNE_ROW, RUNE_TEX, YW_TEX, yiwenIn, yiwenLum } from '../../core/level/yiwenskin'
 import { FROST_N, FROST_TILE, ICE_Q } from '../../core/level/ice'
 import { iceTable, SHEET_N, type WallMap } from '../../core/level/icewall'
 import { relief, RELIEF_N } from '../../core/level/relief'
@@ -46,14 +47,17 @@ import {
 
 /** 沒有破洞的裂縫（SubPose.crack 沒寫的時候傳這個） */
 const NO_CRACK = new Float32Array(4 * CRACKS)
-/** u_data 一列幾個（魚的回波、魚、氣泡、千眼排在一起） */
+/** u_data 一列幾個（魚的回波、魚、氣泡、千眼、異文排在一起） */
 const DATA_W = 1024
-const DATA_N = Blips.MAX + FISH_MAX + Bubbles.MAX + EYES_MAX * EYES_TEX
+const DATA_N = Blips.MAX + FISH_MAX + Bubbles.MAX + EYES_MAX * EYES_TEX + YW_TEX
 const DATA_H = Math.ceil(DATA_N / DATA_W)
+/** 同一張貼圖的最後幾列放外星字的小圖（異文身體中間的字、遺物；貼圖的位置用滿了，不能再多一張），用到哪個字才傳哪個 */
+const RUNE_H = Math.ceil(RUNE_N / RUNE_ROW)
 const AT_BLIP = 0
 const AT_FISH = Blips.MAX
 const AT_BUBBLE = Blips.MAX + FISH_MAX
 const AT_EYES = AT_BUBBLE + Bubbles.MAX
+const AT_ALIEN = AT_EYES + EYES_MAX * EYES_TEX
 const MAX_PAL = MAT_COUNT // u_pal 的大小（跟 glsl.ts 一樣照 MAT 的種類數）
 /**
  * 地形塊一次傳給 GPU 幾列（一段；一塊 257 列，兩段）。一塊是 0.5 MB 的浮點數貼圖，手機上畫面邊上好幾塊同一格一起傳會卡
@@ -193,9 +197,12 @@ export class GpuRenderer {
   // 探照燈
   private readonly aim = makeAim()
   private beamBuf = new Float32Array(BEAM_RAYS)
-  // 魚的回波、魚、氣泡、千眼
+  // 魚的回波、魚、氣泡、千眼、異文
   private dataBuf = new Float32Array(DATA_W * DATA_H * 4)
   private readonly eyes: Eyes[] = []
+  /** 哪幾個外星字的小圖傳過了 */
+  private readonly runeUp = new Uint8Array(RUNE_N)
+  private readonly runeBuf = new Float32Array(RUNE_TEX * 4)
   // 潛水艇的表
   private readonly sprite = new SubSprite()
   private tabVer = -1
@@ -283,6 +290,7 @@ export class GpuRenderer {
     this.slotChunk.fill(null)
     this.slotRows.fill(0)
     this.pings.length = 0
+    this.runeUp.fill(0)
     this.style = null
     this.tabVer = -1
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
@@ -386,7 +394,7 @@ export class GpuRenderer {
     this.makeTex('terr', NSLOT * STRIDE, NSLOT_J * VSTRIDE, gl.RGBA32F, gl.RGBA, gl.FLOAT)
     this.makeTex('hits', BINS, NP, gl.R32F, gl.RED, gl.FLOAT)
     this.makeTex('beam', BEAM_RAYS, 1, gl.R32F, gl.RED, gl.FLOAT)
-    this.makeTex('data', DATA_W, DATA_H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
+    this.makeTex('data', DATA_W, DATA_H + RUNE_H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
     // 煙團、冰的切面的圖樣（跟 CPU 版查同一張表）
     this.makeTex('relief', RELIEF_N, RELIEF_N, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE)
     this.upload('relief', 0, 0, RELIEF_N, RELIEF_N, relief())
@@ -633,15 +641,25 @@ export class GpuRenderer {
     const N = GLYPHS.length
     this.makeTex('ink', N, 1, gl.R32F, gl.RED, gl.FLOAT)
     this.upload('ink', 0, 0, N, 1, st.inkOf)
-    this.makeTex('pat', 256, 1, gl.R32F, gl.RED, gl.FLOAT)
-    const pat = new Float32Array(256)
+    this.makeTex('pat', 256, 2, gl.R32F, gl.RED, gl.FLOAT)
+    const pat = new Float32Array(512)
     if (st.pat) for (let p = 0; p < 256; p++) pat[p] = st.pat[p]
-    this.upload('pat', 0, 0, 256, 1, pat)
+    pat.set(st.altRune, 256)
+    this.upload('pat', 0, 0, 256, 2, pat)
     // 指定的字：1 = '.'、2 = 'o'、3 = '<'、4 = '>'
     this.fixG[1] = glyphOfCode(46)
     this.fixG[2] = glyphOfCode(111)
     this.fixG[3] = glyphOfCode(60)
     this.fixG[4] = glyphOfCode(62)
+  }
+
+  /** 外星字的小圖（字 n 是 hifi.ts 的第幾個，-1 = 沒有）：第一次用到才傳 */
+  private syncRune(n: number): void {
+    const k = n - RUNE0
+    if (n < 0 || this.runeUp[k]) return
+    this.runeUp[k] = 1
+    packRune(n, this.runeBuf)
+    this.upload('data', (k % RUNE_ROW) * RUNE_TEX, DATA_H + RUNE_H - 1 - Math.floor(k / RUNE_ROW), RUNE_TEX, 1, this.runeBuf)
   }
 
   /** 潛水艇的表（render() 先 prepare 過；密度、視窗大小變了、轉身的時候另一邊算好了才重傳） */
@@ -727,6 +745,12 @@ export class GpuRenderer {
     }
     const nEyes = eyesIn(w, x0, x0 + viewW, y0 - viewH, y0, this.eyes)
     for (let n = 0; n < nEyes; n++) packEyes(this.eyes[n], eyesLum(w, this.eyes[n]), x0, d, AT_EYES + n * EYES_TEX)
+    const alien = yiwenIn(w, x0, x0 + viewW, y0 - viewH, y0)
+    if (alien) {
+      packYiwen(alien, yiwenLum(w), t, mps, x0, d, AT_ALIEN)
+      this.syncRune(alien.rune)
+      for (let k = 0; k < PARTS; k++) this.syncRune(alien.relics[k].rune)
+    }
     this.upload('data', 0, 0, DATA_W, DATA_H, d)
 
     // ── 輸出的貼圖（大小跟著畫面） ──
@@ -871,6 +895,7 @@ export class GpuRenderer {
       ps.i('u_kind', 9)
       gl.drawArrays(gl.TRIANGLES, 0, 6 * nEyes * NEYE)
     }
+    if (alien) this.alien(ps, alien)
     gl.disable(gl.DEPTH_TEST)
 
     // 5. 指定的字（魚、小氣泡）：每格留下最優先的
@@ -913,7 +938,7 @@ export class GpuRenderer {
     this.bind(pk, 'u_light', 'light')
     this.bind(pk, 'u_relief', 'relief')
     pk.f('u_mps', mps).f('u_y0', y0).f('u_emi', w.emi).f('u_emiT', t).i2('u_emiN', SW, SH).i('u_emiK', Math.floor(t * EMI_HZ))
-    pk.i('u_dots', nEyes > 0 ? DOTS0 : 0)
+    pk.i('u_dots', nEyes > 0 ? DOTS0 : 0).i('u_runes', alien ? 1 : 0)
     this.setEnv(pk)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 
@@ -1154,6 +1179,23 @@ export class GpuRenderer {
     p.i2('u_tile0', tx0, ty0).i('u_ntx', ntx).i('u_maxPer', per).f('u_per', per)
     p.f2('u_snowOff', tx0 * T - x0, ty0 * T).f('u_bright', ((E.drift % T) + T) % T)
     this.gl.drawArrays(this.gl.POINTS, 0, ntx * nty * per)
+  }
+
+  /** 異文（level/yiwenskin.ts 的 draw）：念力那一圈、壞掉的畫面、邊、頂點、字、激光，誰蓋住誰看深度（glsl.ts 的 ALIEN_QUAD） */
+  private alien(p: Prog, L: Look): void {
+    p.i('u_quads', 1).i('u_dataAt', AT_ALIEN)
+    if (L.grip > 0.02) this.quads(p, 10, 1)
+    if (L.on > 0.02) {
+      this.quads(p, 11, 1)
+      this.quads(p, 12, NE)
+      this.quads(p, 13, NV)
+    }
+    this.quads(p, 14, 1 + PARTS)
+    if (L.beam.k > 0.02) this.quads(p, 15, 1)
+  }
+  private quads(p: Prog, kind: number, n: number): void {
+    p.i('u_kind', kind)
+    this.gl.drawArrays(this.gl.TRIANGLES, 0, 6 * n)
   }
 
   // ── GPU 計時（?debug） ─────────────────────────────────────────

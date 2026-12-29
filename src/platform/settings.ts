@@ -96,6 +96,8 @@ export interface Prefs {
   met: boolean
   /** 被千眼咬過了：小眼睛怎麼甩掉也只教第一次（ui/coach-text.ts 的 TAIL_KEYS） */
   tailed: boolean
+  /** 幫過異文了：怎麼找牠弄丟的東西也只教第一次（ui/coach-text.ts 的 SEEK_KEYS） */
+  helped: boolean
 }
 
 const PREFS_KEY = 'ascii-ping.prefs'

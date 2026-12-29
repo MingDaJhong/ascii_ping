@@ -1,7 +1,8 @@
 /**
  * 全螢幕的海圖：點右上的小地圖（鍵盤 Tab）打開，打開的時候遊戲暫停。資料在 core/chart.ts。
  *
- * 畫的東西：聲納掃過的岩壁（綠點）、走過的路（藍點）、發現的打撈箱（黃，撿走就不見）、潛水艇（白，閃）、終點的據點（粉紅的閘門，一圈一圈往外）、記過進度的信標（粉紅的小圈）、起點。
+ * 畫的東西：聲納掃過的岩壁（綠點）、走過的路（藍點）、發現的打撈箱（黃，撿走就不見）、潛水艇（白，閃）、終點的據點（粉紅的閘門，一圈一圈往外）、記過進度的信標（粉紅的小圈）、起點；
+ * 有異文的關卡（紫）：牠在哪裡、牠圈出來的遺物（虛線的大圈：大概在這裡，看到了就標在真正的地方；標籤寫怎麼找）、牠打穿的洞。
  * 字只留最少：標題、據點還有多遠、怎麼縮放和關掉（圖例拿掉了：綠的是岩壁、白的是船，看就知道）。
  * 最要緊的是「據點在哪裡」：一打開就把看過的地方、潛水艇、據點整個放進畫面；移開了的話據點的標籤貼在邊上、箭頭指著它。
  *
@@ -12,12 +13,16 @@
  * 會閃的層（潛水艇、據點）每一格看要不要換，跟上次一樣就不動 DOM
  */
 import { Chart, chunkX, chunkY, N, SPAN, CELL, TRAIL, WALL } from '../core/chart'
+import { RELICS } from '../core/level/den'
 import { HOME_MID } from '../core/level/home'
 import { BODY_MID } from '../core/level/plan'
+import { CIRCLE_R, REL } from '../core/level/yiwen'
 import type { World } from '../core/world'
 import { bindTap } from '../platform/input'
+import { RuneEl } from './rune'
 import { GATE } from './scope'
 import { h, setText } from './stage'
+import { relicHow } from './yiwen-mark'
 
 // 點字的點：第 py 列（0～3）、第 px 欄（0～1）是第幾個位元（跟 scope.ts 一樣）
 const BIT = [
@@ -112,11 +117,19 @@ export class ChartView {
   private readonly trail = new Layer('c-trail')
   private readonly startL = new Layer('c-start')
   private readonly lootL = new Layer('c-loot')
+  private readonly alienL = new Layer('c-alien')
   private readonly goalL = new Layer('c-goal')
   private readonly subL = new Layer('c-sub')
   private readonly goalTag = h('span', { class: 'tag c-goal' })
   private readonly subTag = h('span', { class: 'tag c-sub' }, '潛水艇')
   private readonly startTag = h('span', { class: 'tag c-start' }, '起點')
+  private readonly alienTag = h('span', { class: 'tag c-alien empty' }, '異文')
+  /** 遺物的標籤：那個字、怎麼找 */
+  private readonly relicTags = Array.from({ length: RELICS }, () => {
+    const rune = new RuneEl()
+    const how = h('i')
+    return { el: h('span', { class: 'tag c-rune empty' }, rune.el, how), rune, how }
+  })
   private readonly title = h('span', { class: 'ctitle' })
   private readonly foot = h('span', { class: 'cinfo' })
   private readonly help = h('span', { class: 'chelp' })
@@ -152,8 +165,8 @@ export class ChartView {
   constructor(chart: Chart, onClose: () => void) {
     this.chart = chart
     this.onClose = onClose
-    this.map.append(this.probe, this.walls.el, this.trail.el, this.startL.el, this.lootL.el, this.goalL.el, this.subL.el,
-      this.startTag, this.goalTag, this.subTag)
+    this.map.append(this.probe, this.walls.el, this.trail.el, this.startL.el, this.lootL.el, this.alienL.el, this.goalL.el, this.subL.el,
+      this.startTag, this.alienTag, ...this.relicTags.map((o) => o.el), this.goalTag, this.subTag)
     this.el = h('div', { class: 'chart empty', role: 'dialog', 'aria-label': '海圖' },
       h('div', { class: 'chead' }, this.title, this.closeBtn),
       this.map,
@@ -228,7 +241,7 @@ export class ChartView {
     this.ch = p.height
     this.cols = Math.max(1, Math.floor(W / this.cw))
     this.rows = Math.max(1, Math.floor(H / this.ch))
-    for (const l of [this.walls, this.trail, this.startL, this.lootL, this.goalL, this.subL]) l.resize(this.cols, this.rows)
+    for (const l of [this.walls, this.trail, this.startL, this.lootL, this.alienL, this.goalL, this.subL]) l.resize(this.cols, this.rows)
     this.dirty = true
   }
 
@@ -250,6 +263,13 @@ export class ChartView {
     if (plan) {
       add(plan.home.x, plan.home.y + HOME_MID * plan.home.s)
       add(plan.start.x, plan.start.y + BODY_MID)
+    }
+    const Y = w.level?.yiwen
+    if (Y) {
+      for (let i = 0; i < RELICS; i++) {
+        if (Y.told(i)) add(Y.relics[i].cx, Y.relics[i].cy)
+      }
+      if (Y.open) add(Y.den.bore.bx, Y.den.bore.by)
     }
     const bw = Math.max(MIN_W, x1 - x0 + 2 * PAD)
     const bh = Math.max(MIN_H, y1 - y0 + 2 * PAD)
@@ -375,6 +395,52 @@ export class ChartView {
       setText(this.goalTag, `${arrow}據點`)
     }
     gl.flush()
+    this.alien(w, now)
+  }
+
+  /** 異文：牠自己（一閃一閃的菱形）、圈出來的遺物、打穿的洞 */
+  private alien(w: World, now: number): void {
+    const l = this.alienL
+    l.dots.fill(0)
+    const Y = w.level?.yiwen
+    for (let i = 0; i < RELICS; i++) {
+      const o = this.relicTags[i]
+      const r = Y?.relics[i]
+      const on = !!Y && !!r && r.st === REL.HOME && (Y.told(i) || r.found)
+      o.el.classList.toggle('empty', !on)
+      if (!on) continue
+      const px = this.px(r.found ? r.x : r.cx)
+      const py = this.py(r.found ? r.y : r.cy)
+      this.ring(l, px, py, r.found ? 5 : Math.max(14, CIRCLE_R * this.k))
+      o.rune.set(r.rune)
+      setText(o.how, relicHow(r.kind))
+      o.el.classList.toggle('at', r.found)
+      this.place(o.el, px, py, false)
+    }
+    const seen = !!Y && Y.seen
+    this.alienTag.classList.toggle('empty', !seen)
+    if (seen) {
+      const px = this.px(Y.home.x)
+      const py = this.py(Y.home.y)
+      if (now % 1.2 < 0.85) {
+        const X = Math.floor(px / (this.cw / 2))
+        const Yd = Math.floor(py / (this.ch / 4))
+        for (let a = -3; a <= 3; a++) for (const s of [-1, 1]) l.plot(X + a, Yd + s * (3 - Math.abs(a)))
+        l.plot(X, Yd)
+      }
+      this.place(this.alienTag, px, py, false)
+    }
+    if (Y?.open) {
+      const { ax, ay, bx, by, room } = Y.den.bore
+      const x0 = this.px(ax)
+      const y0 = this.py(ay + BODY_MID)
+      const dx = this.px(bx) - x0
+      const dy = this.py(by + BODY_MID) - y0
+      const n = Math.max(2, Math.round(Math.hypot(dx, dy) / 4))
+      for (let k = 0; k <= n; k++) l.plot((x0 + (dx * k) / n) / (this.cw / 2), (y0 + (dy * k) / n) / (this.ch / 4))
+      if (room) this.ring(l, this.px(room.x), this.py(room.y), room.rx * this.k)
+    }
+    l.flush()
   }
 
   /** 一個圈（像素的半徑；點不是正方形，橫的、直的分開換算） */

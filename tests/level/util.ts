@@ -12,6 +12,7 @@
  */
 import { planLevel, type LevelPlan, type Seg, type Zone, yOn } from '../../src/core/level/plan'
 import { BOB_MAX, HITBOX, PITCH_MAX } from '../../src/core/sub'
+import { Chunk } from '../../src/core/terrain'
 import { World } from '../../src/core/world'
 
 /** 潛水艇原點在 (x, y)、俯仰 pitch、朝 k（1 右、-1 左，轉身的時候在中間）的時候，碰撞框離岩石最近多遠（負的 = 陷進岩石） */
@@ -53,6 +54,29 @@ export function routeYAt(p: LevelPlan, x: number, y0: number, y1: number): numbe
 export const level = (seed: number, coarse = false): World => {
   const w = new World(seed, 0, planLevel(seed), false, coarse)
   w.autoPing = false
+  return w
+}
+
+/** 算過的地形塊（種子、第幾欄、第幾排） */
+const kept = new Map<string, Chunk>()
+/**
+ * 要開很多個世界的測試用：地形用到的時候才算，算過的留給同一個種子的下一個世界。
+ * World 平常一放好就把四周幾十塊都算好（一塊二、三十毫秒），開幾十次的話大半的時間都在重算一樣的地形。
+ * 地形是真的：碰撞、打洞都跟平常一樣（打洞是換成新的一塊，留著的不會被挖到）
+ */
+export function reuse(seed: number, plan: LevelPlan): World {
+  const w = new World(seed, 0, plan, true)
+  w.autoPing = false
+  const T = w.terrain
+  // 有「別的執行緒」就不會自己先算；它什麼都不做，等用到了才當場算
+  T.farm = { room: () => 0, send: () => {} }
+  const build = T.build.bind(T)
+  T.build = (k, j) => {
+    const id = `${seed} ${k} ${j}`
+    let c = kept.get(id)
+    if (!c) kept.set(id, (c = build(k, j)))
+    return new Chunk(k, j, c, c.flat)
+  }
   return w
 }
 

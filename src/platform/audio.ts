@@ -5,6 +5,8 @@
  *   再送進一個合成的殘響（指數衰減的雜訊當脈衝響應）：水裡的大空間，尾巴很長
  * - 回波：波前碰到岩壁的那一刻（跟畫面上岩壁亮起來同時），同一個聲音但小聲、悶一點（低通），越遠越小聲、越悶
  * - 背景：很低的轟隆聲（濾過的棕色雜訊，濾波器的頻率慢慢飄），潛水艇在深海裡的那種壓迫感
+ * - 異文（core/talk.ts、core/level/yiwen.ts）：全部是大變壓器那種低低的嗡聲（說話、對頻、等人的時候遠遠地叫、蓄力），
+ *   開砲是真的電焊放慢
  * - 千眼（core/level/eyes.ts）：睜開眼睛是一聲濕濕的咕嚕；聽到你、要追過來的時候是一串忽高忽低的笛音（好幾個音疊在一起、
  *   有一點走音，原形的修格斯就是這樣叫的）；追過來的時候一直有像心跳的脈動，越近越快越大聲：不看畫面也知道牠多近
  * - 整個的方向：關在鐵殼裡、外面全是水（使用者要的：參考 Barotrauma 那種工業、壓迫感重的聲音，不照抄，也不用它的音檔）。
@@ -526,10 +528,11 @@ export class Sound {
 
   /**
    * 異文說話的一聲「嗡」（跟牠身體亮起來同一段時間，len 秒）：像大變壓器，五十幾赫茲的兩個音差一點點、疊在一起打架，
-   * 再很快地抖。低沉、有壓迫感，不要亮亮的電子音（短的聽起來會像「嘟」）
+   * 再很快地抖。低沉、有壓迫感，不要亮亮的電子音（短的聽起來會像「嘟」）。near：離船幾公尺（牠等人的時候在遠遠的地方叫，越遠越悶）
    */
-  hum(len: number): void {
-    const v = this.voice(0.42, 640, 0.6)
+  hum(len: number, near = 0): void {
+    // 變小聲得慢、變悶得快：一百公尺外還聽得出那裡有東西（量過：跟背景的轟隆聲差不多大）
+    const v = this.voice(0.42 * Math.exp(-near / 170), 240 + 400 * Math.exp(-near / 110), 0.6 * Math.exp(-near / 170))
     if (!v) return
     const { ctx, out, t0 } = v
     const end = t0 + len
@@ -569,6 +572,17 @@ export class Sound {
    * sec：這一句調幾秒了（照 duetFade 越來越小聲）。its 是 0 = 停
    */
   duet(its: number, mine = 0, a = 1, b = 1, sec = 0): void {
+    this.drone(its, mine, a, b, DUET_VOL * duetFade(sec))
+  }
+
+  /** 異文開砲蓄了幾成（0～1，0 = 停）：跟對頻同一種嗡嗡聲，越滿越高、越大聲、兩個音打架打得越快。蓄力的時候每一格叫一次 */
+  charge(k: number): void {
+    const f = 41 + 52 * k
+    this.drone(k > 0 ? f : 0, f + 0.8 + 6 * k, 0.8, 0.7, 0.03 + 0.12 * k)
+  }
+
+  /** 兩個音一起一直響（duet、charge 共用；its 是 0 = 停） */
+  private drone(its: number, mine: number, a: number, b: number, vol: number): void {
     const ctx = this.ctx
     if (its <= 0 || !this.on || !ctx || !this.master) {
       const D = this.duo
@@ -609,7 +623,7 @@ export class Sound {
       D.its[k].frequency.setTargetAtTime(its * (k + 1), now, 0.02)
       D.mine[k].frequency.setTargetAtTime(mine * (k + 1), now, 0.02)
     }
-    D.g.gain.setTargetAtTime(DUET_VOL * duetFade(sec), now, 0.12)
+    D.g.gain.setTargetAtTime(vol, now, 0.12)
     D.a.gain.setTargetAtTime(a, now, 0.03)
     D.b.gain.setTargetAtTime(b, now, 0.03)
   }
@@ -632,6 +646,57 @@ export class Sound {
     for (const [f, a, at] of [[54, 0.5, 0], [54.7, 0.42, 0], [81, 0.34, 0.22], [108.6, 0.22, 0.44], [162, 0.12, 0.62]]) {
       this.note(ctx, out, 'sawtooth', f, f, a, t0 + at, 1.75 - at, 0.24)
     }
+  }
+
+  /** 撿到異文的遺物：很重的石頭從地上拔起來、卡進船底的鉤子，跟著牠的嗡聲醒過來 */
+  relic(): void {
+    const v = this.voice(0.55, 1500, 0.6)
+    if (!v || !this.brown) return
+    const { ctx, out, t0 } = v
+    this.hush(ctx, out, this.brown, 260, 120, 0.8, 2.2, t0, 0.55, 0.04)
+    this.metal(ctx, out, 104, 0.32, t0 + 0.38, 0.9)
+    for (const [f, a] of [[54, 0.4], [54.8, 0.34], [108, 0.14]]) this.note(ctx, out, 'sawtooth', f, f, a, t0 + 0.42, 1.4, 0.3)
+  }
+
+  /** 還給牠第 n 件：身上多一份亮起來，和聲也多疊一層；三件齊了最厚 */
+  give(n: number): void {
+    const v = this.voice(0.42, 760, 0.55)
+    if (!v) return
+    const { ctx, out, t0 } = v
+    ;[54, 81, 108.6, 162].forEach((f, k) => {
+      if (k > n) return
+      const at = 0.14 * k
+      this.note(ctx, out, 'sawtooth', f, f, 0.46 - 0.1 * k, t0 + at, 1.2 + 0.3 * n - at, 0.18)
+      this.note(ctx, out, 'sawtooth', f * 1.013, f * 1.013, 0.3 - 0.06 * k, t0 + at, 1.2 + 0.3 * n - at, 0.18)
+    })
+  }
+
+  /** 被念力甩回去：壓力先吸緊，一甩出去水從船殼兩邊衝過去 */
+  fling(): void {
+    const v = this.voice(0.9, 900, 0.6)
+    if (!v || !this.brown) return
+    const { ctx, out, t0 } = v
+    this.note(ctx, out, 'sine', 38, 84, 0.6, t0, 0.75, 0.4)
+    this.note(ctx, out, 'sine', 90, 29, 0.8, t0 + 0.6, 1.9, 0.04)
+    this.hush(ctx, out, this.brown, 170, 640, 0.6, 2.4, t0 + 0.55, 1.2, 0.5)
+    this.hush(ctx, out, this.brown, 640, 130, 0.6, 2.4, t0 + 1.4, 2.2, 0.35)
+  }
+
+  /** 異文開砲：蓄滿的電一口氣放出來，很粗的電弧燒穿岩石（真的電焊放慢一半），岩石在後面垮下去 */
+  beam(): void {
+    // 跟超級火山差不多大聲就好：再大聲的話壓縮器壓不住，會破音
+    const v = this.voice(0.56, 5200, 1.1)
+    if (!v || !this.brown || !this.white) return
+    const { ctx, out, t0 } = v
+    this.note(ctx, out, 'sine', 118, 25, 0.95, t0, 1.8, 0.01)
+    this.note(ctx, out, 'sawtooth', 48, 36, 0.24, t0, 2.9, 0.02)
+    this.note(ctx, out, 'sawtooth', 49.1, 37, 0.2, t0, 2.9, 0.02)
+    this.hush(ctx, out, this.brown, 520, 130, 0.5, 3, t0, 3.1, 0.03)
+    const arc = this.sizzle(ctx, out)
+    this.weld(ctx, arc, ARC.SPARKS, 0.62, 0.8, t0, 3)
+    this.weld(ctx, arc, ARC.BUZZ, 0.5, 0.3, t0, 1.5)
+    this.weld(ctx, arc, ARC.BUZZ, 0.46, 0.3, t0 + 1.4, 1.5)
+    this.hush(ctx, out, this.brown, 300, 70, 0.6, 2.2, t0 + 2.3, 2.6, 0.3)
   }
 
   /** 千眼的叫聲（聽到你了，要追過來）：一串忽高忽低的笛音，最後往下滑很長；底下一層低沉的喉音 */

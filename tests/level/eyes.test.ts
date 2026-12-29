@@ -321,8 +321,8 @@ describe('千眼：真的關卡裡', () => {
     expect(near).toBeGreaterThan(3)
   }, 60_000)
 
-  it('有兩隻千眼、一口上千公尺的井（種子 7），一路開著自動聲納（最吵的開法）：會被追、被咬，還是開得到終點，井也下得去、上得來', () => {
-    const w = level(7)
+  it('有兩隻千眼、一口上千公尺的井（種子 13），一路開著自動聲納（最吵的開法）：會被追、被咬，還是開得到終點，井也下得去、上得來', () => {
+    const w = level(13)
     const L = w.level!
     expect(L.eyes.length).toBe(2)
     const well = L.plan.legs.find((l) => l.kind === 'vast' && l.box!.y1 - l.box!.y0 > 900)!.box!

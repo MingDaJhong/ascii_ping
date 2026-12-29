@@ -31,6 +31,7 @@ import type { LevelPlan } from './level/plan'
 import { Blips, Bubbles, fishNear, type Fish } from './ocean'
 import { cast, ECHO_KEEP, ECHO_PINGS, LIFE, Ping, RANGE, replayEcho, ringAmp, SPEED, updateEcho } from './sonar'
 import { CRACKS, DECK_H, DOME_U, HITBOX, hullHalf, SAIL_TOP, SAIL_U0, SAIL_U1, toWorld, type SubPose } from './sub'
+import type { Alien } from './talk'
 import { Terrain, TMAT } from './terrain'
 
 export interface Sub {
@@ -402,6 +403,10 @@ export class World {
   private readonly wedgeAt = { x: 0, y: 0 }
   /** 關卡（自由探索是 null） */
   readonly level: Level | null
+  /** 異文（關卡裡的 level/yiwen.ts、?talk 的練習 talk.ts 的 Solo；沒有是 null） */
+  alien: Alien | null = null
+  /** 被牠的念力抓著：拖過岩壁不算撞到（不扣船殼、不磨螺旋槳，不是玩家開的） */
+  held = false
   /** 畫面晃動（公尺，加在鏡頭上；火山噴發） */
   readonly shake = { x: 0, y: 0 }
   /** 這一步環境對潛水艇做了什麼（level/env.ts 的 hazardAt；儀表、測試看） */
@@ -553,6 +558,7 @@ export class World {
    */
   constructor(seed = 1, x = 0, plan?: LevelPlan, lazy = false, coarse = false) {
     this.level = plan ? new Level(plan) : null
+    this.alien = this.level?.yiwen ?? null
     this.faults = new Faults(plan ? plan.seed : seed)
     this.hazBubble = new Float64Array(plan ? plan.vents.length + plan.volcanoes.length : 0)
     this.degasBubble = new Float64Array(plan ? plan.volcanoes.length : 0)
@@ -1100,10 +1106,12 @@ export class World {
     const { input, terrain } = this
     // 關卡沒有自動駕駛（manualUntil 一直是 Infinity）：放開就停在原地，不會被自由探索的自動駕駛接手開走
     if ((input.x !== 0 || input.y !== 0) && !this.level) this.manualUntil = t + World.MANUAL_HOLD
+    this.alien?.drive(this)
 
     const F = this.faults
     // 過關了：自動進港（不再受海流、碰撞、故障影響）
     if (this.level?.done) this.berth(dt)
+    else if (this.alien?.carry(this, dt)) this.adrift(dt)
     else {
       let throttle: number
       let lift: number
@@ -1235,7 +1243,8 @@ export class World {
       const a = this.level.shake(s.x, s.y, t) + 0.6 * this.jolt
       this.shake.x = a * Math.sin(t * 37)
       this.shake.y = a * 0.7 * Math.sin(t * 29 + 1)
-    }
+    } else this.shake.x = this.shake.y = 0
+    this.alien?.step(this, dt)
     // 地形：附近（含聲納的範圍）先算好，太遠的丟掉。一塊要算十幾毫秒，所以每一步只算一點（大約 1.5 毫秒）。
     // 有背景執行緒在算的話，開得快的時候往前多要幾塊（每秒幾公尺 × 5 秒，最多 120 公尺）：背景執行緒有更多時間算，
     // 不會開到了還沒好（還沒好的時候碰撞只好在主執行緒當場整塊算，畫面卡住）
@@ -1321,6 +1330,20 @@ export class World {
       this.turnP = 1
       if (Math.abs(left) < 0.02 && d < 0.5) this.level!.berthed = true
     }
+  }
+
+  /** 被異文的念力甩著走的時候（位置牠搬好了）：推進器停著，船身扳平，不算碰到什麼 */
+  private adrift(dt: number): void {
+    const s = this.sub
+    const q = Math.min(1, dt * BERTH_K)
+    s.throttle -= s.throttle * q
+    s.pitch -= s.pitch * q
+    this.tiltJ -= this.tiltJ * q
+    this.tiltA -= this.tiltA * q
+    this.tiltRaw = this.tiltA
+    this.tiltW = 0
+    this.knock = this.ownX = this.ownY = 0
+    this.touching = false
   }
 
   /** 是不是正在轉身 */
@@ -1783,7 +1806,7 @@ export class World {
       cn[2 * n + 1] = this.nrm.y
       cp[n] = pen
       this.contactProp[n] = IS_PROP[i] ? 1 : 0
-      if (IS_PROP[i]) this.propTouch = true
+      if (IS_PROP[i] && !this.held) this.propTouch = true
       // 碰到的是不是帶電的礦石：往岩石裡一點點（表面那一格）看是哪一種岩石
       if (this.level && !this.chgTouch) {
         const dd = this.terrain.sdf(this.tmp.x, this.tmp.y) + 0.15
@@ -1828,7 +1851,7 @@ export class World {
     }
     if (hitV > 0) this.bump = Math.min(1, this.bump + Math.min(1, hitV * 0.5))
     this.knock = Math.min(hitV, Math.hypot(this.ownX, this.ownY))
-    if (this.level) this.dentBy(hitV)
+    if (this.level && !this.held) this.dentBy(hitV)
   }
 
   /** 潛水艇原點在 (x, y)（俯仰、左右照現在的）的時候，碰撞框最多陷進岩石多深（負的 = 離岩石還有多遠） */
@@ -1846,6 +1869,19 @@ export class World {
       if (pen > m) m = pen
     }
     return m
+  }
+
+  /** 船（原點）放在 (x, y) 不會碰到岩壁 */
+  fitsAt(x: number, y: number): boolean {
+    return this.penAt(x, y) <= 0
+  }
+
+  /** 船直直開得到 (x, y) 嗎：一路上碰撞框都不碰到岩壁（異文的念力要拉過去以前先看） */
+  clearTo(x: number, y: number): boolean {
+    const { x: x0, y: y0 } = this.sub
+    const n = Math.ceil(Math.hypot(x - x0, y - y0) / 3)
+    for (let k = 1; k <= n; k++) if (this.penAt(x0 + ((x - x0) * k) / n, y0 + ((y - y0) * k) / n) > 0.1) return false
+    return true
   }
 
   /** 卡死的保險（見 WEDGE_T） */

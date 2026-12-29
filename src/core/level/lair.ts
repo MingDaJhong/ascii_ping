@@ -16,11 +16,11 @@
  *
  * 水路：牠不會穿牆。把路線、支線連成一張點跟線的圖（點在通道的正中間），牠照圖走；中間直直過得去的話（大廳裡）就直接游過去。
  * 圖比地盤長得多（CHASE_OUT）：咬過一口以後留下來的小眼睛會一直跟著船，窄的通道也一樣追得到（使用者決定的）；
- * 追到冰洞、火山、另一隻的地盤前面就停
+ * 追到冰洞、火山、另一隻的地盤、異文的大廳（den.ts）前面就停
  */
 import { hash1 } from '../noise'
 import { CaveShape } from './cave'
-import { BODY_MID, type Box, boxOf, CHG_MIN, FLOE_PAR, isMurk, leave, type LevelPlan, ORE_GAP, type Seg, type Spur, STYLE } from './plan'
+import { BODY_MID, type Box, boxOf, CHG_MIN, FLOE_PAR, isMurk, leave, type Leg, type LevelPlan, ORE_GAP, type Seg, type Spur, STYLE } from './plan'
 
 export interface Lair {
   /** 窩（身體的中間） */
@@ -62,7 +62,7 @@ const APART = 250
 const CHASE_OUT = 600
 const CHASE_GAP = 60
 /** 井（超大洞窟裡特別高的）不放 */
-const WELL_H = 600
+export const WELL_H = 600
 /** 死路在窩的後面至少還有幾公尺：太短的話放不下後半身 */
 const SPUR_IN = 10
 /**
@@ -117,7 +117,7 @@ type Extras = Pick<LevelPlan, 'zones' | 'vents' | 'ores' | 'charges' | 'cliffs' 
  * 把 turf 裡的特殊地形清掉以後剩下什麼（不改 plan）：伸進來的退到外面，退不了的拿掉。
  * 岩壁的樣子留著（Zone.style），所以岩石的形狀不變：石筍、大石頭還是接在岩壁上（settle.ts 已經接好了）
  */
-function without(plan: LevelPlan, turf: Box[]): Extras {
+export function without(plan: LevelPlan, turf: Box[]): Extras {
   const touch = (b: Box, gx = 0, gy = 0): boolean => turf.some((c) => b.x0 < c.x1 + gx && b.x1 > c.x0 - gx && b.y0 < c.y1 + gy && b.y1 > c.y0 - gy)
   const zones: LevelPlan['zones'] = []
   for (const z of plan.zones) {
@@ -160,7 +160,8 @@ export function lairAlone(plan: LevelPlan): void {
   Object.assign(plan, without(plan, plan.lairs.flatMap((l) => l.turf)))
 }
 
-export function placeLairs(plan: LevelPlan): Lair[] {
+/** taken：這一格路線（plan.legs 的第幾個）是異文的大廳，牠不進去、也不追進去（den.ts） */
+export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
   const R = plan.route
   /** 每個路線點以前走了多遠 */
   const cum = [0]
@@ -181,8 +182,10 @@ export function placeLairs(plan: LevelPlan): Lair[] {
     const r = 14 + 34 * v.s ** 0.6
     return { x0: v.x - r, x1: v.x + r, y0: v.floor - 6, y1: v.top + 6 }
   })
-  /** 牠去得了的路段：不是冰洞、不是火山的路段、整格都不在火山旁邊（大廳要整個都能放） */
-  const wild = plan.legs.map((l, i) => l.biome !== 'ice' && l.biome !== 'volcano' &&
+  /** 冰洞、火山的路段、異文的大廳：不去 */
+  const shut = (l: Leg): boolean => l.biome === 'ice' || l.biome === 'volcano' || l === plan.legs[taken]
+  /** 牠去得了的路段：整格都不在火山旁邊（大廳要整個都能放） */
+  const wild = plan.legs.map((l, i) => !shut(l) &&
     !hot.some((h) => h.x0 < boxes[i].x1 && h.x1 > boxes[i].x0 && h.y0 < boxes[i].y1 && h.y1 > boxes[i].y0))
   const ok = plan.legs.map((l, i) => wild[i] && cum[l.seg0] >= CALM_S && cum[l.seg1] <= total - END_S)
   const at = (s: number): Pt => {
@@ -192,7 +195,7 @@ export function placeLairs(plan: LevelPlan): Lair[] {
     return { x: R[k - 1].x + (R[k].x - R[k - 1].x) * t, y: R[k - 1].y + (R[k].y - R[k - 1].y) * t }
   }
   /**
-   * 沿著路線從 s 往 dir 那邊一段一段走，最多 far 公尺，碰到冰洞、火山噴得到的地方就停（halls：大廳也停）。
+   * 沿著路線從 s 往 dir 那邊一段一段走，最多 far 公尺，碰到去不了的路段、火山噴得到的地方就停（halls：大廳也停）。
    * 一段一段量，不是整格路段一起算：一格一、兩百公尺，只有一角靠近火山的話別的地方還是可以放
    */
   const walk = (s: number, dir: number, far: number, halls: boolean): number => {
@@ -201,7 +204,7 @@ export function placeLairs(plan: LevelPlan): Lair[] {
       const q = s + dir * (d - STEP / 2)
       const p = at(q)
       const l = plan.legs.find((g) => q < cum[g.seg1]) ?? plan.legs[plan.legs.length - 1]
-      if (d - STEP >= far || q < 0 || q > total || l.biome === 'ice' || l.biome === 'volcano' || (halls && l.kind === 'vast') ||
+      if (d - STEP >= far || q < 0 || q > total || shut(l) || (halls && l.kind === 'vast') ||
         hot.some((h) => p.x > h.x0 - WALL_R && p.x < h.x1 + WALL_R && p.y > h.y0 - WALL_R && p.y < h.y1 + WALL_R)) return s + dir * Math.min(d - STEP, far)
     }
   }

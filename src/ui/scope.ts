@@ -9,14 +9,17 @@
  *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）；
  *   礦石（Ping.ore）的回波消散得快很多（ORE_FADE 倍），波前掃過那一下才看得到
  * - 魚群的回波、中間一個小小的潛水艇、發現的打撈箱（黃色）
+ * - 異文（紫色）：牠在哪裡、牠圈出來的遺物（圈是大概在這裡，看到了就是一個點）
  * - 關卡：終點的據點（粉紅色的閘門，一閃一閃；在 RANGE 外面的話畫在外圈上、指出方向）、附近還沒記的信標（小十字）
  *
  * 點字一個字只有一種顏色：所以疊好幾層一樣大的 <pre>（外框、潛水艇、波前、回波、魚），每層一種顏色。
  * 點不是正方形（字型決定字的寬高、行高）：第一次顯示的時候量字的大小，橫的、直的半徑分開算，看起來才是圓的。
  * 用 ResizeObserver 量（不在每一格裡讀版面，不會逼瀏覽器重排）；藏起來的時候（手機直拿）不畫
  */
+import { RELICS } from '../core/level/den'
 import { HOME_MID } from '../core/level/home'
 import { BODY_MID } from '../core/level/plan'
+import { CIRCLE_R, REL } from '../core/level/yiwen'
 import { hash2 } from '../core/noise'
 import { BINS, ORE_FADE, RANGE, SPEED, type Ping } from '../core/sonar'
 import { DOME_U, toWorld } from '../core/sub'
@@ -90,6 +93,7 @@ export class Scope {
   private readonly echo = new Layer('echo')
   private readonly fish = new Layer('fish')
   private readonly loot = new Layer('loot')
+  private readonly alien = new Layer('alien')
   private readonly goal = new Layer('goal')
   private readonly codes: number[] = new Array<number>(COLS * ROWS + ROWS - 1).fill(0x2800)
   /** 外圈的半徑（橫的、直的各幾個點）；0 = 還沒量到（還沒顯示、藏起來了） */
@@ -107,7 +111,7 @@ export class Scope {
     this.el.setAttribute('aria-hidden', 'true')
     for (let j = 0; j < ROWS - 1; j++) this.codes[j * (COLS + 1) + COLS] = 10
     // 先放空白的點字（量大小用；空白的點字跟其他點字一樣寬）
-    for (const l of [this.base, this.sub, this.wave, this.echo, this.fish, this.loot, this.goal]) {
+    for (const l of [this.base, this.sub, this.wave, this.echo, this.fish, this.loot, this.alien, this.goal]) {
       this.el.append(l.el)
       l.el.textContent = String.fromCharCode(...this.codes)
     }
@@ -230,6 +234,36 @@ export class Scope {
         plot(lo, CX + dx * kx + 1, CY - dy * ky)
       }
     }
+    // 異文圈出來的遺物、牠自己（一閃一閃的菱形）
+    const al = this.alien.dots
+    al.fill(0)
+    const Y = w.level?.yiwen
+    if (Y && !w.level!.done) {
+      for (let i = 0; i < RELICS; i++) {
+        const o = Y.relics[i]
+        if (o.st !== REL.HOME || !(o.found || Y.told(i))) continue
+        const dx = (o.found ? o.x : o.cx) - at.x
+        const dy = (o.found ? o.y : o.cy) - at.y
+        const r = o.found ? 5 : CIRCLE_R
+        for (let a = 0; a < 20; a++) {
+          const th = (a / 20) * Math.PI * 2
+          const ex = dx + Math.cos(th) * r
+          const ey = dy + Math.sin(th) * r
+          if (Math.hypot(ex, ey) < RANGE * 0.95) plot(al, CX + ex * kx, CY - ey * ky)
+        }
+      }
+      const { home } = Y
+      const dx = home.x - at.x
+      const dy = home.y - at.y
+      if (Y.seen && t % 1.2 < 0.85 && Math.hypot(dx, dy) < RANGE * 0.95) {
+        const x = Math.floor(CX + dx * kx)
+        const y = Math.floor(CY - dy * ky)
+        for (let a = -2; a <= 2; a++) {
+          plot(al, x + a, y + 2 - Math.abs(a))
+          plot(al, x + a, y - 2 + Math.abs(a))
+        }
+      }
+    }
     // 關卡的據點：近的畫一扇閘門，遠的畫在外圈上（指方向）；信標只畫附近的
     const g = this.goal.dots
     g.fill(0)
@@ -266,6 +300,7 @@ export class Scope {
     this.echo.flush(this.codes)
     this.fish.flush(this.codes)
     this.loot.flush(this.codes)
+    this.alien.flush(this.codes)
     this.goal.flush(this.codes)
   }
 

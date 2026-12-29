@@ -1,0 +1,522 @@
+/**
+ * 異文（yiwen.ts）的大廳：住在哪一個超大洞窟、牠和船停在哪裡、三件遺物在哪裡、最後的激光打在哪一面牆上。
+ * 藍圖整張排好以後才挑，只用雜湊、不用亂數：地形不會因為多了牠而改變（跟千眼的窩一樣，lair.ts）。
+ *
+ * 稀有（使用者決定的：一半的機會或更少）：大約三成的關卡遇得到（YIWEN_P）。解謎不難、又有好處，太常出現的話太輕鬆；
+ * 以後怪物多了再調高。
+ * 放在哪裡：普通的超大洞窟。冰洞、火山旁邊不行（冰牆擋住視線、一直過熱）；井也不行（留給更大的東西，見 lair.ts）。
+ * 大廳裡只有牠：熱泉、海流、濁水、帶電的礦石都清掉（跟千眼的地盤一樣）。清了以後整關就沒有濁水、礦石的話不放在那裡。
+ * 千眼不會進來：追到大廳前面就停（lair.ts 把這一格當成去不了的地方），所以跟異文說話的時候不會被咬。
+ *
+ * 三件遺物都在大廳裡（使用者要的：不要整張地圖找），離牠、離路線都有一段距離，要自己繞過去找。
+ *
+ * 激光（只有牠打得穿岩石）：交齊三件以後牠移到牆邊，從身上直直打出去。兩種：
+ *   捷徑  通到後面的路上，省幾百公尺。要剛好有一段路離大廳夠近、中間是一整塊岩石
+ *   密室  其他的打開一間封在岩石裡的小房間，裡面有一箱鋼板
+ * 兩種都不是過關一定要走的：不理牠也到得了終點
+ */
+import { hash1 } from '../noise'
+import { HITBOX } from '../sub'
+import type { Bore } from './bore'
+import { CaveShape } from './cave'
+import { type Lair, lairAlone, placeLairs, WELL_H, without } from './lair'
+import { BODY_MID, type Box, boxOf, EL, EU, isMurk, type LevelPlan } from './plan'
+
+/** 遺物怎麼找：聲納掃得到、關燈看得到微光、探照燈照到才反光 */
+export const RELIC = { SONAR: 0, DARK: 1, LAMP: 2 } as const
+export const RELICS = 3
+
+export interface Relic {
+  /** 在哪裡（中心） */
+  x: number
+  y: number
+  kind: number
+  /** 插在地板上（1）、倒掛在洞頂（-1） */
+  up: number
+}
+
+/** 牠在哪裡（身體的中間）、船（原點）停在牠面前的哪裡 */
+export interface Stand {
+  x: number
+  y: number
+  ax: number
+  ay: number
+}
+
+export interface Den {
+  /** 路線的第幾格（plan.legs）、大廳的範圍、路線上從幾公尺到幾公尺 */
+  leg: number
+  box: Box
+  s0: number
+  s1: number
+  /** 平常在哪裡（說話、交遺物）、開砲的時候在哪裡 */
+  talk: Stand
+  shot: Stand
+  relics: Relic[]
+  bore: Bore
+  seed: number
+}
+
+/** 放得下的關卡裡幾成真的有（放得下的大約三成五，所以整體大約三成）；要更稀有就調小 */
+export const YIWEN_P = 0.85
+/** 說話的時候牠在船的前面多遠、多高（公尺） */
+export const AHEAD = 42
+export const ABOVE = 4
+
+/** 離起點、終點至少幾公尺（路線上） */
+const CALM_S = 250
+const END_S = 250
+/** 量地形的格子多大（公尺）、大廳外面多量幾公尺（激光最遠打到那裡） */
+const G = 8
+const FAR = 240
+/** 船放得下：碰撞框裡每一格離岩壁至少幾公尺 */
+const SLACK = 5
+/** 牠的四周至少幾公尺是空的、船從入口開幾公尺到牠面前 */
+const ROOMY = 19
+const WALK_IN = [60, 260]
+/** 船停的地方離路線最多幾公尺：照路線開就會經過，念力直直拉得過去 */
+const OFF_ROUTE = 40
+/** 遺物離牠、離路線、彼此至少幾公尺；離地板（洞頂）幾公尺（字的一半高） */
+const RELIC_HIM = 58
+const RELIC_WAY = 24
+const RELIC_APART = 58
+const RELIC_UP = 2.9
+/**
+ * 船停得到才算數：遺物附近再量細一點（FINE 公尺一格），船身中間要停在 PICK_R 公尺以內（loot.ts 的 LOOT_R 再緊一點）、
+ * 碰撞框四周留 PICK_GAP 公尺，至少 PICK_N 個地方停得到。左右 PLANT 公尺裡挑最好停的
+ */
+const FINE = 2
+const PICK_R = 10
+const PICK_GAP = 0.7
+const PICK_N = 6
+const PLANT = [0, 4, -4, 8, -8, 12, -12]
+/** 開砲的時候：牠離洞口幾公尺（照順序試）、四周至少幾公尺是空的 */
+const AIM = [28, 36, 44, 20, 52, 60]
+const AIM_ROOMY = 14
+/**
+ * 洞的兩邊至少留幾公尺岩石（不要打通隔壁的洞）。兩頭從岩壁往裡面 LIP 公尺以內不看：牆是斜的，旁邊本來就是大廳、就是路。
+ * 洞口離岩壁最多幾公尺（船很長，放得下的地方離牆二十幾公尺）
+ */
+const WALL = 8
+const LIP = 22
+const NEAR_WALL = 64
+/** 捷徑：洞最長幾公尺、省幾公尺到幾公尺才算（太多的話等於跳過半關）、最想要省幾公尺；岩石至少幾公尺厚 */
+const CUT = 230
+const SAVE = [160, 1050]
+const SAVE_BEST = 520
+const THICK = 14
+/** 後面的每一個地方試幾個起點、每一個比上一個遠幾公尺 */
+const FROMS = 4
+const FROM_STEP = 9
+/** 捷徑的出口離千眼的地盤至少幾公尺（路線上） */
+const LAIR_GAP = 60
+/** 密室：半徑（公尺）、洞口離說話的地方最好幾公尺 */
+const ROOM_X = 34
+const ROOM_Y = 19
+const VAULT_BEST = 130
+
+interface Pt {
+  x: number
+  y: number
+}
+
+/** 大廳和四周的地形量成一格一格：離岩壁幾公尺（岩石裡是負的），之後找地方都查這張表（測試也用它找路） */
+export class Cells {
+  readonly nx: number
+  readonly ny: number
+  readonly x0: number
+  readonly y0: number
+  readonly gap: Float32Array
+  /** 船（原點在格子中間）放得下 */
+  readonly free: Uint8Array
+
+  constructor(cave: CaveShape, b: Box) {
+    this.x0 = b.x0
+    this.y0 = b.y0
+    const nx = (this.nx = Math.ceil((b.x1 - b.x0) / G))
+    const ny = (this.ny = Math.ceil((b.y1 - b.y0) / G))
+    const gap = (this.gap = new Float32Array(nx * ny).fill(-DEEP))
+    for (let i = 0; i < nx; i++) {
+      if (cave.column(this.x0 + (i + 0.5) * G)) continue
+      for (let j = 0; j < ny; j++) gap[j * nx + i] = Math.max(-DEEP, -cave.density(this.x0 + (i + 0.5) * G, this.y0 + (j + 0.5) * G))
+    }
+    this.free = new Uint8Array(nx * ny)
+    for (let j = 1; j < ny - 1; j++) {
+      for (let i = 2; i < nx - 2; i++) {
+        let ok = 1
+        for (let b = -1; b <= 1 && ok; b++) for (let a = -2; a <= 2; a++) if (gap[(j + b) * nx + i + a] < SLACK) ok = 0
+        this.free[j * nx + i] = ok
+      }
+    }
+  }
+
+  /** (x, y) 在第幾格（外面是 -1） */
+  cell(x: number, y: number): number {
+    const i = Math.floor((x - this.x0) / G)
+    const j = Math.floor((y - this.y0) / G)
+    return i < 0 || j < 0 || i >= this.nx || j >= this.ny ? -1 : j * this.nx + i
+  }
+
+  /** (x, y) 離岩壁幾公尺（外面當成岩石） */
+  at(x: number, y: number): number {
+    const k = this.cell(x, y)
+    return k < 0 ? -DEEP : this.gap[k]
+  }
+
+  fits(x: number, y: number): boolean {
+    const k = this.cell(x, y)
+    return k >= 0 && this.free[k] === 1
+  }
+
+  /** 船直直開得過去 */
+  clear(a: Pt, b: Pt): boolean {
+    const n = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 4) + 1
+    for (let k = 0; k <= n; k++) if (!this.fits(a.x + ((b.x - a.x) * k) / n, a.y + ((b.y - a.y) * k) / n)) return false
+    return true
+  }
+
+  /** 船從 p 開到每一格要幾公尺（到不了是 Infinity）；p 剛好放不下的話從旁邊最近的格子開始 */
+  flood(p: Pt): Float32Array {
+    const { nx, ny, free } = this
+    const d = new Float32Array(nx * ny).fill(Infinity)
+    let from = -1
+    let best = 60
+    for (let k = 0; k < free.length; k++) {
+      if (!free[k]) continue
+      const e = Math.hypot(this.x0 + ((k % nx) + 0.5) * G - p.x, this.y0 + (Math.floor(k / nx) + 0.5) * G - p.y)
+      if (e < best) {
+        best = e
+        from = k
+      }
+    }
+    if (from < 0) return d
+    const q = [from]
+    d[from] = 0
+    for (let at = 0; at < q.length; at++) {
+      const k = q[at]
+      const i = k % nx
+      const j = (k - i) / nx
+      for (let b = -1; b <= 1; b++) {
+        for (let a = -1; a <= 1; a++) {
+          if (i + a < 0 || j + b < 0 || i + a >= nx || j + b >= ny) continue
+          const m = k + b * nx + a
+          const e = d[k] + G * (a !== 0 && b !== 0 ? Math.SQRT2 : 1)
+          if (!free[m] || e >= d[m] - 1e-3) continue
+          d[m] = e
+          q.push(m)
+        }
+      }
+    }
+    return d
+  }
+}
+/** 岩石裡再深都當成這麼深 */
+const DEEP = 9
+
+/**
+ * 遺物插在船（原點）p 下面的地板上（up = -1：上面的洞頂）的哪裡：左右看一看，挑船最好停的地方；都停不到是 null。
+ * 大廳的格子一格 8 公尺，地板高高低低、兩邊的石頭擋著都看不出來，以前有的遺物船怎麼停都差幾公尺
+ */
+function plant(cave: CaveShape, p: Pt, up: number): Pt | null {
+  if (cave.column(p.x)) return null
+  const cy = p.y + BODY_MID
+  let u = 0
+  while (u < 30 && cave.density(p.x, cy - up * u) < 0) u += 0.5
+  if (u >= 30) return null
+  // 往上看到船停著的時候碰撞框的頂
+  const NX = 37
+  const NY = 20
+  const x0 = p.x - ((NX - 1) / 2) * FINE
+  const base = cy - up * (u + 6)
+  const gap = new Float32Array(NX * NY)
+  for (let i = 0; i < NX; i++) {
+    const rock = cave.column(x0 + i * FINE)
+    for (let j = 0; j < NY; j++) gap[j * NX + i] = rock ? -DEEP : -cave.density(x0 + i * FINE, base + up * j * FINE)
+  }
+  /** 離岩壁幾公尺（格子之間內插；v：從 base 往外幾公尺） */
+  const at = (x: number, v: number): number => {
+    const a = Math.max(0, Math.min(NX - 1.001, (x - x0) / FINE))
+    const b = Math.max(0, Math.min(NY - 1.001, v / FINE))
+    const i = Math.floor(a)
+    const j = Math.floor(b)
+    const g = (n: number): number => gap[(j + n) * NX + i] * (i + 1 - a) + gap[(j + n) * NX + i + 1] * (a - i)
+    return g(0) * (j + 1 - b) + g(1) * (b - j)
+  }
+  /** 船身中間在 (x, v) 放得下（朝左朝右都要） */
+  const fits = (x: number, v: number): boolean => {
+    for (const [a, b, r] of HITBOX) for (const k of [-1, 1]) if (at(x + 1.6 + k * a, v + up * (b - BODY_MID)) < r + PICK_GAP) return false
+    return true
+  }
+  const v0 = up * (cy - base)
+  let out: Pt | null = null
+  let most = PICK_N - 1
+  for (const d of PLANT) {
+    const x = p.x + d
+    let v = u + 6
+    while (v > 0 && at(x, v) > 0) v -= 0.25
+    if (v <= 0) continue
+    let n = 0
+    for (let b = 2; b <= PICK_R; b += 2) {
+      for (let a = -8; a <= 8; a += 4) {
+        if (a * a + b * b > PICK_R * PICK_R) continue
+        const sx = x + a
+        const sv = v + RELIC_UP + b
+        // 從大廳直直開得下來
+        let ok = fits(sx, sv)
+        for (let q = 0.25; ok && q < 1; q += 0.25) ok = fits(sx + (p.x - sx) * q, sv + (v0 - sv) * q)
+        if (ok) n++
+      }
+    }
+    if (n <= most) continue
+    most = n
+    out = { x, y: base + up * (v + RELIC_UP) }
+  }
+  return out
+}
+
+/**
+ * 放得下的話，回傳多了牠的藍圖（千眼換地方住、大廳清乾淨）；放不下是 null。原來的 plan 不動，
+ * 所以沒有牠的關卡跟以前一模一樣。ok：清完以後，一關一定要有的東西都還在（plan.ts 的 whole、兩座信標）
+ */
+export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelPlan | null {
+  const rnd = (n: number): number => hash1(n, plan.seed + 9241)
+  if (rnd(0) >= YIWEN_P) return null
+  const R = plan.route
+  const cum = [0]
+  for (let k = 1; k < R.length; k++) cum.push(cum[k - 1] + Math.hypot(R[k].x - R[k - 1].x, R[k].y - R[k - 1].y))
+  const total = cum[cum.length - 1]
+  const at = (s: number): Pt => {
+    let k = 1
+    while (k < R.length - 1 && cum[k] < s) k++
+    const t = cum[k] > cum[k - 1] ? Math.max(0, Math.min(1, (s - cum[k - 1]) / (cum[k] - cum[k - 1]))) : 0
+    return { x: R[k - 1].x + (R[k].x - R[k - 1].x) * t, y: R[k - 1].y + (R[k].y - R[k - 1].y) * t }
+  }
+  /** 火山噴得到、熱得到的地方（跟 lair.ts 一樣） */
+  const hot = plan.volcanoes.map((v): Box => {
+    const r = 14 + 34 * v.s ** 0.6
+    return { x0: v.x - r, x1: v.x + r, y0: v.floor - 6, y1: v.top + 6 }
+  })
+  const hits = (a: Box, b: Box, g = 0): boolean => a.x0 < b.x1 + g && a.x1 > b.x0 - g && a.y0 < b.y1 + g && a.y1 > b.y0 - g
+  /** 隔壁冰洞的冰水會滲進大廳的角落（清不掉：冰的形狀照它）。船要停下來的地方都避開，不然撿到一半螺旋槳結冰 */
+  const icy = (x: number, y: number): boolean => plan.zones.some((z) => (z.cold > 0 || z.ice > 0) && hits({ x0: x, x1: x, y0: y, y1: y }, z, 16))
+
+  /** 清掉一個大廳會少掉幾塊礦脈、帶電的礦石、斷崖：少的先挑，那些東西才不會越來越少見 */
+  const lost: number[] = []
+  const count = (p: Pick<LevelPlan, 'ores' | 'charges' | 'cliffs'>): number => p.ores.length + p.charges.length + p.cliffs.length
+  const halls = plan.legs.map((_, i) => i).filter((i) => {
+    const l = plan.legs[i]
+    if (l.kind !== 'vast' || l.biome === 'ice' || l.biome === 'volcano' || cum[l.seg0] < CALM_S || cum[l.seg1] > total - END_S) return false
+    const b = l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1))
+    if (b.y1 - b.y0 >= WELL_H || hot.some((h) => hits(h, b))) return false
+    // 清掉這個大廳裡的特殊地形以後，每一關一定要有的還要在（plan.ts 的 whole）
+    const rest = without(plan, [b])
+    lost[i] = count(plan) - count(rest)
+    return rest.ores.length > 0 && rest.charges.length > 0 && rest.zones.some(isMurk)
+  }).sort((a, b) => lost[a] - lost[b] || rnd(a + 10) - rnd(b + 10))
+  if (halls.length === 0) return null
+  const cave = new CaveShape(plan)
+
+  const inHall = (n: number, lairs: Lair[]): Den | null => {
+    const l = plan.legs[n]
+    const b = l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1))
+    const s0 = cum[l.seg0]
+    const s1 = cum[l.seg1]
+    const C = new Cells(cave, { x0: b.x0 - FAR, x1: b.x1 + FAR, y0: b.y0 - FAR, y1: b.y1 + FAR })
+    const inside = (k: number): boolean => {
+      const x = C.x0 + ((k % C.nx) + 0.5) * G
+      const y = C.y0 + (Math.floor(k / C.nx) + 0.5) * G
+      return x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1
+    }
+    const mid = (k: number): Pt => ({ x: C.x0 + ((k % C.nx) + 0.5) * G, y: C.y0 + (Math.floor(k / C.nx) + 0.5) * G })
+    /** 這一段路線 */
+    const way: Pt[] = []
+    for (let s = s0; s <= s1; s += 8) way.push(at(s))
+    const toWay = (x: number, y: number): number => {
+      let d = Infinity
+      for (let k = 0; k < way.length; k++) d = Math.min(d, (way[k].x - x) ** 2 + (way[k].y - y) ** 2)
+      return Math.sqrt(d)
+    }
+    /** 照路線開過來的船，念力直直拉得到 p */
+    const pullable = (p: Pt): boolean => way.some((q) => Math.hypot(q.x - p.x, q.y - p.y) <= OFF_ROUTE && C.clear(q, p))
+    const dIn = C.flood(at(s0 + 20))
+    const ahead = Math.sign(l.bx - l.ax) || 1
+
+    // ── 牠在哪裡：從入口開一下就到，船停的地方在路線旁邊，牠自己盡量不要擋在路線上 ──
+    let talk: Stand | null = null
+    let high = -Infinity
+    for (let k = 0; k < C.free.length; k++) {
+      if (!C.free[k] || !(dIn[k] > WALK_IN[0] && dIn[k] < WALK_IN[1]) || !inside(k)) continue
+      const p = mid(k)
+      const near = toWay(p.x, p.y)
+      if (near > OFF_ROUTE || icy(p.x, p.y) || !pullable(p)) continue
+      for (const dir of [1, -1]) {
+        const x = p.x + dir * AHEAD
+        const y = p.y + ABOVE
+        if (C.at(x, y) < ROOMY) continue
+        const q = Math.min(38, toWay(x, y - BODY_MID)) - 0.6 * near + (dir === ahead ? 12 : 0) - 0.05 * Math.abs(dIn[k] - 130) + 14 * rnd(k * 2 + dir + 1000)
+        if (q <= high) continue
+        high = q
+        talk = { x, y, ax: p.x, ay: p.y }
+      }
+    }
+    if (!talk) return null
+    const here: Stand = talk
+    const dHim = C.flood({ x: here.ax, y: here.ay })
+
+    // ── 激光打哪裡 ──
+    /** 洞口在 g、往 (ux, uy) 打：牠退到洞口前面幾公尺、船停在牠後面。放不下是 null */
+    const aim = (g: Pt, ux: number, uy: number): Stand | null => {
+      for (const t of AIM) {
+        const x = g.x - ux * t
+        const y = g.y + BODY_MID - uy * t
+        if (C.at(x, y) < AIM_ROOMY) continue
+        let open = true
+        for (let u = 6; open && u < t; u += 6) open = C.at(x + ux * u, y + uy * u) > 3
+        if (!open) continue
+        // 激光不會掃到船
+        for (const dir of ux < 0 ? [-1, 1] : [1, -1]) {
+          const s: Stand = { x, y, ax: x - dir * AHEAD, ay: y - ABOVE }
+          const k = C.cell(s.ax, s.ay)
+          if (ux * dir > -0.5 && k >= 0 && dHim[k] < Infinity && !icy(s.ax, s.ay) && C.clear({ x: s.ax, y: s.ay }, { x: x - dir * 24, y: s.ay })) return s
+        }
+      }
+      return null
+    }
+    /** 從 g 往 (ux, uy) 看，幾公尺的地方碰到岩壁；太遠是 0 */
+    const wall = (g: Pt, ux: number, uy: number): number => {
+      for (let t = 8; t < NEAR_WALL; t += 4) if (C.at(g.x + ux * t, g.y + BODY_MID + uy * t) < 0) return t
+      return 0
+    }
+    /** 洞從 t0 到 t1 公尺，中間、兩邊都是岩石（不會打通隔壁的洞） */
+    const solid = (g: Pt, ux: number, uy: number, t0: number, t1: number): boolean => {
+      const half = Math.abs(ux) * (EU + WALL) + Math.abs(uy) * (EL + WALL)
+      for (let t = t0; t <= t1; t += 6) for (let v = -1; v <= 1; v += 0.5) if (C.at(g.x + ux * t - uy * half * v, g.y + BODY_MID + uy * t + ux * half * v) > -0.5) return false
+      return true
+    }
+    /** 船開得到的格子 */
+    const cells: (Pt & { k: number })[] = []
+    for (let k = 0; k < C.free.length; k++) if (dHim[k] < Infinity && inside(k)) cells.push({ ...mid(k), k })
+    let shot: Stand | null = null
+    let bore: Bore | null = null
+
+    // 捷徑：後面的路上每 12 公尺看一次，從大廳裡離那裡近的幾個地方直直打過去
+    let low = Infinity
+    for (let s = s1 + SAVE[0]; s < total - END_S; s += 12) {
+      if (lairs.some((o) => s > o.s0 - LAIR_GAP && s < o.s1 + LAIR_GAP)) continue
+      const p = at(s)
+      if (C.cell(p.x, p.y) < 0) continue
+      const leg = plan.legs.find((q) => s < cum[q.seg1]) ?? plan.legs[plan.legs.length - 1]
+      if (leg.biome === 'ice' || leg.biome === 'volcano' || hot.some((h) => hits({ x0: p.x, x1: p.x, y0: p.y, y1: p.y }, h, 20))) continue
+      /** 上一次試的地方離那裡多遠：每次換遠 FROM_STEP 公尺以上的 */
+      let from = 0
+      for (let n = 0; n < FROMS; n++) {
+        let g: Pt | null = null
+        let T = CUT
+        for (const c of cells) {
+          const e = Math.hypot(c.x - p.x, c.y - p.y)
+          if (e >= T || e < from) continue
+          T = e
+          g = c
+        }
+        if (!g) break
+        from = T + FROM_STEP
+        const save = s - s1 - T
+        const q = Math.abs(save - SAVE_BEST) + 0.5 * T
+        if (save < SAVE[0] || save > SAVE[1] || q >= low) continue
+        const ux = (p.x - g.x) / T
+        const uy = (p.y - g.y) / T
+        const t0 = wall(g, ux, uy)
+        const t1 = T - wall(p, -ux, -uy)
+        // 兩頭都要碰得到岩壁，中間從頭到尾是岩石（只看中間那一條，旁邊的在 LIP 以後才看）
+        let rock = t0 > 0 && t1 < T && t1 - t0 >= THICK
+        for (let t = t0; rock && t < t1; t += 4) rock = C.at(g.x + ux * t, g.y + BODY_MID + uy * t) < 0
+        if (!rock || !solid(g, ux, uy, t0 + LIP, t1 - LIP)) continue
+        const a = aim(g, ux, uy)
+        if (!a) continue
+        low = q
+        shot = a
+        bore = { ax: g.x, ay: g.y, bx: p.x, by: p.y, room: null, to: s, seed: plan.seed * 31 + 17 }
+      }
+    }
+    // 密室：大廳的牆邊，往外打
+    if (!bore) {
+      const tries: { g: Pt; ux: number; uy: number; q: number }[] = []
+      for (const c of cells) {
+        for (let n = 0; n < 6; n++) {
+          const ux = (n < 3 ? 1 : -1) * (n % 3 === 0 ? 1 : 0.94)
+          const uy = n % 3 === 0 ? 0 : n % 3 === 1 ? 0.34 : -0.34
+          if (C.fits(c.x + ux * 1.5 * G, c.y + uy * 1.5 * G)) continue
+          tries.push({ g: c, ux, uy, q: Math.abs(dHim[c.k] - VAULT_BEST) + 60 * rnd(c.k * 6 + n + 5000) })
+        }
+      }
+      tries.sort((p, q) => p.q - q.q)
+      for (const { g, ux, uy } of tries) {
+        const w = wall(g, ux, uy)
+        if (w === 0) continue
+        const t = w + THICK + ROOM_X
+        const x = g.x + ux * t
+        const y = g.y + uy * t + BODY_MID
+        let rock = solid(g, ux, uy, w + LIP, t)
+        for (let u = -ROOM_X - WALL; rock && u <= ROOM_X + WALL; u += 6) for (let v = -ROOM_Y - WALL; v <= ROOM_Y + WALL; v += 6) if (C.at(x + u, y + v) > -0.5) rock = false
+        shot = rock ? aim(g, ux, uy) : null
+        if (!shot) continue
+        bore = { ax: g.x, ay: g.y, bx: x, by: y - BODY_MID, room: { x, y, rx: ROOM_X, ry: ROOM_Y }, to: -1, seed: plan.seed * 31 + 17 }
+        break
+      }
+    }
+    if (!bore || !shot) return null
+
+    // ── 三件遺物：插在船開得到的地板上，或倒掛在洞頂，散開 ──
+    const spots: (Pt & { d: number; up: number })[] = []
+    for (const { x, y, k } of cells) {
+      // 船再下去（上去）一格就放不下了：那裡就是地板、洞頂、大石頭
+      const up = C.free[k - C.nx] ? (C.free[k + C.nx] ? 0 : -1) : 1
+      if (up === 0 || Math.hypot(x - here.x, y + BODY_MID - here.y) < RELIC_HIM || toWay(x, y) < RELIC_WAY || icy(x, y)) continue
+      // 不要剛好在洞口前面（激光會掃過去）
+      if (Math.hypot(x - bore.ax, y - bore.ay) < RELIC_WAY) continue
+      spots.push({ x, y, d: dHim[k], up })
+    }
+    const relics: Relic[] = []
+    const kinds = [0, 1, 2].sort((p, q) => rnd(p + 700) - rnd(q + 700))
+    const used: Pt[] = []
+    while (relics.length < RELICS) {
+      let best = -1
+      let top = -Infinity
+      spots.forEach((p, k) => {
+        let near = Math.min(170, p.d)
+        for (const u of used) {
+          const e = Math.hypot(u.x - p.x, u.y - p.y)
+          if (e < RELIC_APART) return
+          near = Math.min(near, e)
+        }
+        // 洞頂的比較少（船要從下面頂上去）
+        const q = near + 60 * rnd(k + 300 + 1000 * relics.length) - (p.up < 0 ? 25 : 0)
+        if (q > top) {
+          top = q
+          best = k
+        }
+      })
+      if (best < 0) return null
+      const [p] = spots.splice(best, 1)
+      const r = plant(cave, p, p.up)
+      if (!r) continue
+      used.push(p)
+      relics.push({ ...r, kind: kinds[relics.length], up: p.up })
+    }
+    return { leg: n, box: { ...b }, s0, s1, talk: here, shot, relics, bore, seed: plan.seed * 37 + 5 }
+  }
+
+  for (const n of halls) {
+    const lairs = placeLairs(plan, n)
+    if (lairs.length === 0) continue
+    const den = inHall(n, lairs)
+    if (!den) continue
+    const p: LevelPlan = { ...plan, lairs, den }
+    lairAlone(p)
+    // 大廳裡只有牠：特殊地形清掉（最後才做，不用亂數）
+    Object.assign(p, without(p, [den.box]))
+    // 本來有斷崖的，千眼搬家以後（牠的地盤裡也不能有）也要留至少一塊
+    if (ok(p) && (plan.cliffs.length === 0 || p.cliffs.length > 0)) return p
+  }
+  return null
+}

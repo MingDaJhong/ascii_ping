@@ -128,6 +128,23 @@ export function flatOf(kind: number): ChunkData {
   return d
 }
 
+/**
+ * 玩到一半才打出來的洞（異文的激光，level/bore.ts）。背景執行緒照藍圖算，不知道有洞；所以洞是疊上去的：
+ * 塊算好、存起來的時候再挖一次（Terrain.dig）
+ */
+export interface Hole {
+  /** 碰得到的範圍（含洞壁往岩石裡 DMAX 公尺） */
+  readonly x0: number
+  readonly x1: number
+  readonly y0: number
+  readonly y1: number
+  /** 洞口：離這裡近的塊先打開 */
+  readonly ox: number
+  readonly oy: number
+  /** 在洞裡面、離洞壁幾公尺（洞外面是負的） */
+  depth(x: number, y: number): number
+}
+
 /** 還沒有回波記憶的塊共用的空陣列 */
 const NO_ECHO = new Float32Array(0)
 
@@ -151,6 +168,8 @@ export class Chunk implements ChunkData {
   /** 第幾欄（x 從 k × 32 公尺開始）、第幾排（y 從 Y0 + j × 64 公尺開始） */
   readonly k: number
   readonly j: number
+  /** 洞挖過了（Terrain.dig） */
+  dug = false
 
   /** d：別的執行緒算好的資料（直接拿來用，不用再配置）；flat：整塊都一樣（用共用的陣列） */
   constructor(k: number, j: number, d?: ChunkData | null, flat: number = FLAT.NO) {
@@ -240,6 +259,9 @@ export class Terrain {
   farm: ChunkFarm | null = null
   /** 交出去、還沒收到的塊（鑰匙：keyOf） */
   private asked = new Set<number>()
+  /** 玩到一半打出來的洞、已經打到離洞口幾公尺 */
+  private hole: Hole | null = null
+  private reach = 0
   readonly shape: Shape
   readonly seed: number
   readonly coarse: boolean
@@ -297,7 +319,7 @@ export class Terrain {
         ch = job.ch!
       } else ch = this.build(k, j)
       this.syncBuilds++
-      this.chunks.set(keyOf(k, j), ch)
+      this.chunks.set(keyOf(k, j), (ch = this.keep(ch)))
     }
     this.lastK = k
     this.lastJ = j
@@ -321,7 +343,81 @@ export class Terrain {
   adopt(k: number, j: number, d: ChunkData | null, flat: number = FLAT.NO): void {
     const id = keyOf(k, j)
     this.asked.delete(id)
-    if (!this.chunks.has(id)) this.chunks.set(id, new Chunk(k, j, d, flat))
+    if (!this.chunks.has(id)) this.chunks.set(id, this.keep(new Chunk(k, j, d, flat)))
+  }
+
+  /**
+   * 打洞：離洞口 reach 公尺以內的塊打開，一次最多挖 max 塊（一塊幾毫秒，分好幾格畫面挖才不會卡一下）；
+   * 都挖好了回傳 true。之後才算好的塊存起來的時候照樣挖（keep）。挖過的塊是新的一個，GPU 版看到換了就會重新上傳
+   */
+  dig(h: Hole, reach: number, max = Infinity): boolean {
+    this.hole = h
+    this.reach = Math.max(this.reach, reach)
+    for (const [id, ch] of this.chunks) {
+      if (ch.dug || !this.near(ch, h)) continue
+      if (max-- <= 0) return false
+      this.chunks.set(id, this.carve(ch, h))
+      this.lastK = NaN
+      this.lastC = null
+    }
+    return true
+  }
+
+  /** 要存起來的塊：碰得到打出來的洞就挖 */
+  private keep(ch: Chunk): Chunk {
+    return this.hole && this.near(ch, this.hole) ? this.carve(ch, this.hole) : ch
+  }
+
+  /** 這一塊碰得到洞，而且已經打到這裡了 */
+  private near(ch: Chunk, h: Hole): boolean {
+    const x0 = ch.k * CHUNK_M
+    const y0 = Y0 + ch.j * CHUNK_HM
+    if (x0 > h.x1 || x0 + CHUNK_M < h.x0 || y0 > h.y1 || y0 + CHUNK_HM < h.y0) return false
+    return Math.hypot(Math.max(x0 - h.ox, 0, h.ox - x0 - CHUNK_M), Math.max(y0 - h.oy, 0, h.oy - y0 - CHUNK_HM)) <= this.reach
+  }
+
+  /**
+   * 把洞挖進一塊：離洞壁的距離比原來離岩壁的遠（本來是岩石、或洞口旁邊的水）就換掉。
+   * 回傳新的一塊，原來的陣列不動（整塊都一樣的塊陣列是共用的）；完全碰不到的話原來那塊直接用
+   */
+  private carve(ch: Chunk, h: Hole): Chunk {
+    ch.dug = true
+    const FW = CHUNK + 3
+    const D = this.F
+    const gx = ch.k * CHUNK_M + 0.5 * TEX
+    const gy = Y0 + ch.j * CHUNK_HM + 0.5 * TEX
+    // 只看洞的範圍；多算一圈，方向用旁邊兩格的差
+    const a0 = Math.max(0, Math.ceil((h.x0 - gx) / TEX))
+    const a1 = Math.min(CHUNK, Math.floor((h.x1 - gx) / TEX))
+    const b0 = Math.max(0, Math.ceil((h.y0 - gy) / TEX))
+    const b1 = Math.min(CHUNK_H, Math.floor((h.y1 - gy) / TEX))
+    let hit = false
+    for (let b = b0 - 1; b <= b1 + 1; b++) {
+      for (let a = a0 - 1; a <= a1 + 1; a++) {
+        const d = h.depth(gx + a * TEX, gy + b * TEX)
+        D[(b + 1) * FW + a + 1] = d
+        if (!hit && a >= a0 && a <= a1 && b >= b0 && b <= b1 && d > ch.sdf[b * STRIDE + a]) hit = true
+      }
+    }
+    if (!hit) return ch
+    const out = new Chunk(ch.k, ch.j, { sdf: ch.sdf.slice(), mat: ch.mat.slice(), nx: ch.nx.slice(), ny: ch.ny.slice() })
+    out.dug = true
+    out.echoT = ch.echoT
+    out.echoA = ch.echoA
+    for (let b = b0; b <= b1; b++) {
+      for (let a = a0; a <= a1; a++) {
+        const q = (b + 1) * FW + a + 1
+        const o = b * STRIDE + a
+        if (D[q] <= out.sdf[o]) continue
+        out.sdf[o] = Math.min(DMAX, D[q])
+        const u = D[q + 1] - D[q - 1]
+        const v = D[q + FW] - D[q - FW]
+        const g = Math.hypot(u, v)
+        out.nx[o] = g > 1e-6 ? u / g : 0
+        out.ny[o] = g > 1e-6 ? v / g : 1
+      }
+    }
+    return out
   }
 
   /** 換回自己算（別的執行緒壞了、換了一個世界）：交出去還沒收到的忘掉，之後照常自己慢慢算 */
@@ -390,7 +486,7 @@ export class Terrain {
       }
       const job = this.bg
       if (this.work(job)) {
-        this.chunks.set(keyOf(job.k, job.j), job.ch!)
+        this.chunks.set(keyOf(job.k, job.j), this.keep(job.ch!))
         this.bg = null
       }
       if (now() - t0 > budget) return

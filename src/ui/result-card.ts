@@ -1,11 +1,13 @@
 /**
  * 過關的成績（抵達據點的時候，畫面中間一張卡片）：三顆星各看一件事（core/level/score.ts），
  * 每一顆寫清楚差在哪裡，才知道下一次要改什麼；底下是最佳紀錄、接下來要做什麼。
+ * 幫過異文的話多一個牠的字（不是第四顆星：沒遇到牠的關卡不會少一顆）。
  * 過關那一刻建一次，之後不動
  */
 import { type Result, STAR_NAME, starCount } from '../core/level/score'
 import type { Best } from '../platform/records'
 import { bindTap } from '../platform/input'
+import { RuneEl } from './rune'
 import { h, setText } from './stage'
 
 /** 秒 → 分:秒 */
@@ -23,6 +25,8 @@ export class ResultCard {
   private readonly title = h('div', { class: 'mtitle' })
   private readonly stars = h('div', { class: 'rstars' })
   private readonly rows: { row: HTMLElement; star: HTMLElement; val: HTMLElement }[] = []
+  private readonly rune = new RuneEl()
+  private readonly stamp = h('div', { class: 'rstamp empty' }, this.rune.el, h('span', {}, '異文記得你'))
   private readonly foot = h('div', { class: 'rfoot' })
   private readonly nextBtn = h('button', { class: 'mbtn main' })
   private readonly againBtn = h('button', { class: 'mbtn' })
@@ -38,7 +42,7 @@ export class ResultCard {
       this.rows.push({ row, star, val })
     }
     this.el = h('div', { class: 'result empty', 'aria-live': 'polite' },
-      this.title, this.stars, list, this.foot, h('div', { class: 'mbtns' }, this.nextBtn, this.againBtn, this.pickBtn))
+      this.title, this.stars, list, this.stamp, this.foot, h('div', { class: 'mbtns' }, this.nextBtn, this.againBtn, this.pickBtn))
     bindTap(this.nextBtn, act.next)
     bindTap(this.againBtn, act.again)
     bindTap(this.pickBtn, act.pick)
@@ -59,6 +63,8 @@ export class ResultCard {
       setText(o.star, r.stars[i] ? '★' : '☆')
       setText(o.val, vals[i])
     })
+    this.stamp.classList.toggle('empty', r.stamp < 0)
+    this.rune.set(r.stamp)
     const parts = [`故障 ${r.faults} 次`]
     if (fresh.time) parts.push('最快紀錄！')
     if (fresh.stars) parts.push('最多星紀錄！')

@@ -1,12 +1,13 @@
 /**
  * 關卡玩到一半的進度：開進沿路的信標（marks.ts）那一刻記下來，之後從那裡接著開（存在哪裡是 platform/save.ts 的事）。
  *
- * 只記「再開一次不能還原的」：開到哪一座信標、花了多久、損傷、撿到什麼、壞過幾次（過關的成績要算）、千眼咬了幾口。
+ * 只記「再開一次不能還原的」：開到哪一座信標、花了多久、損傷、撿到什麼、壞過幾次（過關的成績要算）、千眼咬了幾口、幫異文幫到哪裡。
  * 地形、熱泉和火山什麼時候噴都是種子和時間算出來的，時間接上了就一樣。
  * 正在修的故障、進水、船溫、電壓不記：接著開的時候船是停好的，不要一打開就在搶修
  */
 import type { World } from '../world'
 import { GOAL_R } from './plan'
+import type { YiwenSave } from './yiwen'
 
 export interface Progress {
   /** 第幾座信標、它在哪裡（新版本的地形可能不一樣：對不起來就不能用） */
@@ -33,6 +34,8 @@ export interface Progress {
   shocks: number
   /** 每一隻千眼咬了幾口 */
   bites: number[]
+  /** 異文（這一關沒有、舊的存檔沒有這一項） */
+  yiwen?: YiwenSave
   light: boolean
   autoPing: boolean
 }
@@ -53,7 +56,7 @@ export function snapshot(w: World): Progress | null {
     taken: idx((i) => items[i].taken), found: idx((i) => items[i].found), plates: lv.salvage.plates,
     total: w.faults.total, repaired: w.faults.repaired, seen: [...w.faults.seen],
     blackouts: w.blackouts, shutdowns: w.shutdowns, wrecks: w.wrecks, mauls: w.mauls, shocks: w.shocks,
-    bites: lv.eyes.map((e) => e.bites), light: w.sub.light, autoPing: w.autoPing,
+    bites: lv.eyes.map((e) => e.bites), ...(lv.yiwen ? { yiwen: lv.yiwen.save() } : {}), light: w.sub.light, autoPing: w.autoPing,
   }
 }
 
@@ -74,7 +77,7 @@ export function resume(w: World, p: Progress): boolean {
   for (const i of p.taken) {
     if (!S.items[i] || S.items[i].taken) continue
     S.items[i].taken = true
-    S.taken++
+    if (!S.items[i].bonus) S.taken++
   }
   S.plates = p.plates
   w.faults.total = p.total
@@ -90,6 +93,7 @@ export function resume(w: World, p: Progress): boolean {
   p.bites.forEach((n, i) => {
     if (lv.eyes[i]) lv.eyes[i].bites = n
   })
+  if (p.yiwen) lv.yiwen?.load(w, p.yiwen)
   w.sub.light = p.light
   w.autoPing = p.autoPing
   return true

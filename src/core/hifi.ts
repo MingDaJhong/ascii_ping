@@ -469,7 +469,8 @@ export class HiStyle {
   /** 點字、方塊：圖樣 → 字 */
   private readonly altPat: Uint16Array[] = []
   /** 異文：照量到的墨水量由淡到濃排好的字 */
-  private readonly altRune = new Uint16Array(RUNES)
+  /** 外星字從淡到濃（GPU 版的 cell 也查） */
+  readonly altRune = new Uint16Array(RUNES)
 
   private altTables(covers: Covers): void {
     for (const key of [brailleChar, (p: number) => `oct${p}`]) {

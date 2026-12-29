@@ -12,6 +12,7 @@
 import { FAULT, NFAULT } from '../core/fault'
 import { newVentNow, newVolcNow, ventNow, volcNow } from '../core/level/env'
 import { BODY_MID } from '../core/level/plan'
+import { YW, type Yiwen } from '../core/level/yiwen'
 import type { World } from '../core/world'
 import { BED, NBED, type Sound } from '../platform/audio'
 
@@ -34,6 +35,9 @@ const PRESS_D0 = 400
 const PRESS_D1 = 1700
 /** 船底被燙一直一點一點扣：聲音至少隔幾秒 */
 const GROAN_GAP = 1.1
+/** 被異文的念力拖慢多少（Yiwen.slow）開始有聲音、至少隔幾秒 */
+const DRAG_K = 0.2
+const DRAG_GAP = 5
 
 /** 過關以後不響的底 */
 const DANGER_BEDS = [BED.RUMBLE, BED.HISS, BED.LEAK, BED.PUMP] as const
@@ -60,6 +64,14 @@ export class WorldSound {
   private off = false
   private done = false
   private gateDir = 0
+  // 異文：嗡了幾聲、撿到、收到、甩船、開砲（對話、抓船的聲音在 talk-scene.ts）
+  private calls = 0
+  private relicT = 0
+  private giveT = 0
+  private tossed = 0
+  private fireT = 0
+  private dragT = 0
+  private charging = false
   /** 下一次無線電、悶響是什麼時候（世界時間） */
   private radioAt = 0
   private farAt = 0
@@ -77,6 +89,10 @@ export class WorldSound {
     this.note(w)
     this.done = w.level?.done ?? false
     this.gateDir = w.level?.gateDir ?? 0
+    const Y = w.level?.yiwen
+    this.calls = Y?.calls ?? 0
+    this.tossed = Y?.tossed ?? 0
+    this.relicT = this.giveT = this.fireT = this.dragT = w.t
     this.radioAt = w.t + 9
     this.farAt = w.t + 20
     this.quiet()
@@ -94,6 +110,13 @@ export class WorldSound {
   /** 一直響著的底全部收掉 */
   private quiet(): void {
     for (let k = 0; k < NBED; k++) this.sound.bed(k, 0)
+    this.hold(0)
+  }
+
+  /** 異文蓄力的嗡聲：k 是 0 的時候只停一次（跟對頻同一個音，不要把別人的關掉） */
+  private hold(k: number): void {
+    if (k > 0 || this.charging) this.sound.charge(k)
+    this.charging = k > 0
   }
 
   /** 每一格；live：世界在走（沒暫停）；near：路線走了幾成（0～1，開放海域沒有據點：0）；depth：畫面上的深度（公尺） */
@@ -240,6 +263,7 @@ export class WorldSound {
       this.markT = lv.markT
       S.mark()
     }
+    if (lv.yiwen) this.alien(w, lv.yiwen)
     // 終點：基地應答、閘門開關、鎖上
     if (lv.done && !this.done) S.mark()
     this.done = lv.done
@@ -247,6 +271,36 @@ export class WorldSound {
       if (lv.gateDir !== 0) S.gate(lv.gateDir > 0)
       else S.slam(lv.gate < 0.5, lv.berthed)
       this.gateDir = lv.gateDir
+    }
+  }
+
+  /** 異文：等人的時候叫、遺物、甩船、蓄力和開砲 */
+  private alien(w: World, Y: Yiwen): void {
+    const S = this.sound
+    if (Y.calls !== this.calls) {
+      this.calls = Y.calls
+      S.hum(Y.callLen, Math.hypot(Y.home.x - w.sub.x, Y.home.y - w.sub.y))
+    }
+    if (Y.pickT > this.relicT) {
+      this.relicT = Y.pickT
+      S.relic()
+    }
+    if (Y.giveT > this.giveT) {
+      this.giveT = Y.giveT
+      S.give(Y.given)
+    }
+    if (Y.tossed !== this.tossed) {
+      this.tossed = Y.tossed
+      this.dragT = w.t
+      S.fling()
+    } else if (Y.slow > DRAG_K && w.t - this.dragT > DRAG_GAP) {
+      this.dragT = w.t
+      S.seize()
+    }
+    this.hold(Y.state === YW.CHARGE ? Y.charge : 0)
+    if (Y.fireT > this.fireT) {
+      this.fireT = Y.fireT
+      S.beam()
     }
   }
 }

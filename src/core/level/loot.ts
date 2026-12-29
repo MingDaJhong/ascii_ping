@@ -49,11 +49,16 @@ export interface Loot {
   seed: number
   found: boolean
   taken: boolean
+  /** 異文的密室裡那一箱：不算進打撈的箱數（不是每一關都有）；洞還沒打開（locked）以前不算在那裡 */
+  bonus: boolean
+  locked: boolean
 }
 
 export class Salvage {
   readonly items: Loot[]
+  /** 打撈幾箱、一共幾箱（都不算密室的那一箱） */
   taken = 0
+  readonly all: number
   /** 船上還有幾片鋼板 */
   plates = 0
   /** 正在撿的是哪一箱（-1 = 附近沒有）、撿了幾成、是不是開太快 */
@@ -68,9 +73,13 @@ export class Salvage {
   constructor(plan: LevelPlan) {
     this.items = plan.caches.map((c, i) => ({
       x: c.x, y: c.y + BODY_MID, by: NaN, kind: hash1(i * 7 + 3, plan.seed + 6151) < PLATE_P ? LOOT.PLATE : LOOT.CORE,
-      seed: i * 0.63, found: false, taken: false,
+      seed: i * 0.63, found: false, taken: false, bonus: false, locked: false,
     }))
     if (this.items.length > 0 && !this.items.some((l) => l.kind === LOOT.PLATE)) this.items[0].kind = LOOT.PLATE
+    this.all = this.items.length
+    // 異文的激光打開的密室：裡面一箱鋼板（一定在最後面，存檔照號碼記）
+    const room = plan.den?.bore.room
+    if (room) this.items.push({ x: room.x, y: room.y, by: NaN, kind: LOOT.PLATE, seed: 0.4, found: false, taken: false, bonus: true, locked: true })
   }
 
   /** 發現了幾箱（撿走的也算） */
@@ -80,6 +89,11 @@ export class Salvage {
     return n
   }
 
+  /** 密室打開了 */
+  unlock(): void {
+    if (this.items.length > this.all) this.items[this.all].locked = false
+  }
+
   /** 每一步：找地板、看到了沒、撿 */
   step(w: World, dt: number): void {
     const s = w.sub
@@ -87,7 +101,7 @@ export class Salvage {
     let near = -1
     for (let i = 0; i < this.items.length; i++) {
       const l = this.items[i]
-      if (l.taken) continue
+      if (l.taken || l.locked) continue
       const dx = l.x - s.x
       if (Math.abs(dx) > SETTLE_X) continue
       if (Number.isNaN(l.by)) this.settle(w, l)
@@ -109,7 +123,7 @@ export class Salvage {
     if (this.prog < 1) return
     const l = this.items[near]
     l.taken = true
-    this.taken++
+    if (!l.bonus) this.taken++
     if (l.kind === LOOT.PLATE) this.plates++
     this.gotT = w.t
     this.gotKind = l.kind
@@ -133,7 +147,7 @@ export class Salvage {
   pinged(p: Ping, r0: number, r1: number, blips: Blips): void {
     for (let i = 0; i < this.items.length; i++) {
       const l = this.items[i]
-      if (l.taken) continue
+      if (l.taken || l.locked) continue
       const y = Number.isNaN(l.by) ? l.y : l.by + 1
       const dx = l.x - p.ox
       const dy = y - p.oy

@@ -340,6 +340,103 @@ html[data-input="touch"] .menu-btn {
 }
 
 /*
+ * 異文的三件遺物（ui/yiwen-mark.ts）：一件一格，牠的字加上怎麼找的圖標（跟旁邊 P、L 的開關同一種：聲波、關著的燈、亮著的燈）。
+ * 還不知道的是問號，帶在船上的亮起來，還牠了的變綠
+ */
+.gauge.relics .v {
+  display: flex;
+  gap: 0.75em;
+}
+
+.gauge.relics .ri {
+  display: flex;
+  align-items: center;
+  gap: 0.25em;
+  color: var(--dim);
+}
+
+.gauge.relics svg {
+  width: 0.62em;
+  height: 1.24em;
+  fill: #ff60d6;
+}
+
+.gauge.relics .ri.hid svg {
+  display: none;
+}
+
+.gauge.relics i {
+  font: 0.72em/1 Menlo, 'DejaVu Sans Mono', Consolas, 'Liberation Mono', monospace;
+  letter-spacing: -0.06em;
+}
+
+.gauge.relics .rh.dark {
+  opacity: 0.7;
+}
+
+.gauge.relics .rh.lamp {
+  color: #ffe2a0;
+}
+
+.gauge.relics .rh.sonar {
+  color: var(--accent);
+}
+
+.gauge.relics .ri.got {
+  color: #ff9be6;
+  text-shadow: 0 0 6px rgba(255, 96, 214, 0.9);
+}
+
+.gauge.relics .ri.got svg {
+  filter: drop-shadow(0 0 3px rgba(255, 96, 214, 0.9));
+}
+
+.gauge.relics .ri.back {
+  color: #6fdca8;
+}
+
+.gauge.relics .ri.back svg {
+  fill: #6fdca8;
+}
+
+/* 異文在畫面外面、該去找牠的時候：畫面邊上的箭頭和牠的字（ui/yiwen-mark.ts） */
+.ywm {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+.ywm.off {
+  display: none;
+}
+
+.ywm > span {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 0.25em;
+  transform: translate(-50%, -50%);
+  padding: 0.1em 0.4em;
+  border-radius: 0.6em;
+  background: rgba(14, 0, 12, 0.6);
+  color: #ff9be6;
+  animation: ywm-in 0.9s ease-in-out infinite alternate;
+}
+
+.ywm svg {
+  width: 0.7em;
+  height: 1.4em;
+  fill: #ff60d6;
+}
+
+@keyframes ywm-in {
+  to {
+    opacity: 0.55;
+  }
+}
+
+/*
  * 小聲納螢幕（點字畫的圓形顯示，ui/scope.ts）：好幾層一樣大的 <pre> 疊在一起，每層一種顏色。
  * 寬度跟著字走（max-content），才量得到點的大小。底下墊一個淡淡的黑（亮的岩石上也看得到點）
  */
@@ -387,6 +484,11 @@ html[data-input="touch"] .menu-btn {
 .scope .fish {
   color: #ffc850;
   text-shadow: 0 0 5px rgba(255, 200, 80, 0.6);
+}
+
+.scope .alien {
+  color: #b78bff;
+  text-shadow: 0 0 6px rgba(168, 130, 255, 0.8);
 }
 
 .scope .goal {
@@ -591,7 +693,7 @@ html[data-input="touch"] .menu-btn {
 }
 
 /*
- * 跟異文用燈對話的試玩（ui/talk-scene.ts）：跟鍵帽同一個位置、同一套樣子，一個字一格。
+ * 被異文抓著的時候：用燈對話、開砲（ui/talk-scene.ts）。跟鍵帽同一個位置、同一套樣子，一個字一格。
  * 粉紅色只給異文的東西用（牠的波、牠的字、牠身體中間浮出來的大字都是這個顏色），綠色是你的
  */
 .keys.talk {
@@ -744,7 +846,7 @@ html[data-input="touch"] .menu-btn {
   transform: translate(-50%, -50%);
 }
 
-/* 試玩的面板：跳句子、開聲音，看花了多久、錯幾次 */
+/* 練習場（?talk）的面板：跳句子、開聲音，看花了多久、錯幾次 */
 .tpanel {
   position: absolute;
   left: 50%;
@@ -2345,6 +2447,23 @@ html[data-input="touch"] .perf {
   text-align: right;
 }
 
+/* 幫過異文：牠的字 */
+.result .rstamp {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.6em;
+  margin-bottom: 0.5em;
+  color: #ff9be6;
+}
+
+.result .rstamp svg {
+  width: 1.05em;
+  height: 2.1em;
+  fill: #ff60d6;
+  filter: drop-shadow(0 0 5px rgba(255, 96, 214, 0.8));
+}
+
 .result .rfoot {
   margin-bottom: 0.8em;
   color: var(--dim);
@@ -2466,6 +2585,8 @@ html[data-input="touch"] .perf {
 @media (max-width: 639px) {
   .mn-body { --cards: 2; --tiles: 2; --col: 0.8em; }
   .mn-body .mn-three { grid-template-columns: 1fr; }
+  /* 海怪旁邊的圖標說的是前面那一隻：自己佔一整排，不要跑到下一隻的前面 */
+  .mn-body .mn-grid > .mn-tile { grid-column: 1 / -1; }
 }
 
 .mn-sec {
@@ -2724,6 +2845,7 @@ html[data-input="touch"] .perf {
 .mn-t-flow { color: #82b9ff; }
 .mn-t-charge { color: #8498ff; }
 .mn-t-eyes { color: #ecde60; }
+.mn-t-alien { color: #b78bff; }
 .mn-t-warm { color: var(--warm); }
 
 .manual kbd {
@@ -2839,6 +2961,12 @@ html[data-input="touch"] .perf {
   text-shadow: 0 0 6px rgba(255, 232, 74, 0.8);
 }
 
+/* 異文的紫色：跟據點、信標的粉紅分得出來（遺物的字還是粉紅的，跟畫面上看到的一樣） */
+.chart .c-alien {
+  color: #b78bff;
+  text-shadow: 0 0 6px rgba(168, 130, 255, 0.8);
+}
+
 .chart .c-sub {
   color: #fff;
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.8);
@@ -2866,6 +2994,40 @@ html[data-input="touch"] .perf {
 
 .chart .tag.c-sub {
   text-shadow: none;
+}
+
+.chart .tag.c-alien {
+  border: 1px solid rgba(168, 130, 255, 0.6);
+  text-shadow: none;
+}
+
+/* 遺物：還沒看到的字在圈的中間、暗暗的；看到了就亮起來，標在那一點的上面 */
+.chart .tag.c-rune {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  transform: translate(-50%, -50%);
+  background: rgba(0, 4, 6, 0.6);
+  color: #cdb2ff;
+}
+
+.chart .tag.c-rune.at {
+  transform: translate(-50%, calc(-100% - 12px));
+}
+
+.chart .tag.c-rune > svg {
+  width: 0.62em;
+  height: 1.24em;
+  fill: #ff60d6;
+  opacity: 0.65;
+}
+
+.chart .tag.c-rune.at > svg {
+  opacity: 1;
+}
+
+.chart .tag.c-rune > i {
+  font-style: normal;
 }
 
 .chart .tag.edge {

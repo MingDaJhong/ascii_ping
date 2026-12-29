@@ -1,8 +1,10 @@
 /**
  * 過關的評分：三顆星，各看一件事，互相拉扯（繞路打撈就慢、趕時間就容易撞破），不用一次全拿。
- * - 準時：照路線的長度，平均每秒走 LevelDef.pace 公尺以上（危險的空檔要停下來等，5 m/s 大約是照路線小心開、不繞路）
+ * - 準時：照路線的長度，平均每秒走 LevelDef.pace 公尺以上（危險的空檔要停下來等，5 m/s 大約是照路線小心開、不繞路）。
+ *   被異文的念力抓著的時間不算：那段時間玩家動不了
  * - 船殼完好：船殼、船底一次都沒破（鋼板補上的不算）
  * - 打撈：撿到一半以上的箱子
+ * 幫了異文的話多一個牠的字（stamp）：不算星星，沒遇到的關卡才不會少一顆
  */
 import { FAULT } from '../fault'
 import type { World } from '../world'
@@ -25,19 +27,21 @@ export interface Result {
   lootNeed: number
   /** 三顆星（STAR_NAME 的順序） */
   stars: [boolean, boolean, boolean]
+  /** 幫異文把東西都找回來了：牠的字（異文的第幾個字；沒有是 -1） */
+  stamp: number
 }
 
 export function resultOf(w: World): Result {
   const lv = w.level!
-  const time = w.t
+  const time = w.t - (lv.yiwen?.heldT ?? 0)
   const par = lv.length / lv.def.pace
   const breaches = w.faults.seen[FAULT.BREACH]
   const loot = lv.salvage.taken
-  const lootAll = lv.salvage.items.length
+  const lootAll = lv.salvage.all
   const lootNeed = Math.max(1, Math.ceil(lootAll / 2))
   return {
     id: lv.def.id, seed: lv.plan.seed, time, par, faults: w.faults.total - (lv.coach?.drills ?? 0), breaches, loot, lootAll, lootNeed,
-    stars: [time <= par, breaches === 0, loot >= lootNeed],
+    stars: [time <= par, breaches === 0, loot >= lootNeed], stamp: lv.yiwen?.stamp ?? -1,
   }
 }
 

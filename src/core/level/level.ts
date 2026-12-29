@@ -14,6 +14,7 @@ import type { Blips } from '../ocean'
 import type { Ping } from '../sonar'
 import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
 import { type Result, resultOf } from './score'
+import { Yiwen } from './yiwen'
 
 /** 過載斷電開機以後聲納重新啟動的倒數（「聲納重新啟動 12」）：每一秒的字串第一次用到才做，之後重複用 */
 const SONAR_WAIT: string[] = []
@@ -35,9 +36,14 @@ const GATE_FAR = 110
 const GATE_OPEN = 5
 const GATE_SHUT = 3.2
 
+/** RouteBot 經過異文的大廳：進去以前、出來以後幾公尺關著燈（牠看不到就不會抓） */
+const HUSH = [120, 60]
+
 /** ?eyes= 放在哪裡：離千眼的窩這麼近（公尺）、直直看得到牠的第一個地方，再往回退一點 */
 const MEET_R = 105
 const MEET_BACK = 15
+/** ?yiwen= 放在大廳前面幾公尺 */
+const DEN_BACK = 30
 
 export class Level {
   readonly shape: CaveShape
@@ -64,6 +70,8 @@ export class Level {
   readonly coach: Coach | null
   /** 千眼（一個窩一隻） */
   readonly eyes: Eyes[]
+  /** 異文（大部分的關卡沒有） */
+  readonly yiwen: Yiwen | null
 
   readonly plan: LevelPlan
   /** 這是哪一種關卡 */
@@ -83,6 +91,7 @@ export class Level {
       const b = plan.route[k]
       this.cum[k] = this.cum[k - 1] + Math.hypot(b.x - a.x, b.y - a.y)
     }
+    this.yiwen = plan.den ? new Yiwen(plan.den, this) : null
   }
 
   static generate(seed: number, def: LevelDef = LEVEL_1): Level {
@@ -125,6 +134,19 @@ export class Level {
     let s = this.progress(x, y, from)
     for (let k = 1; k < this.cum.length; k++) {
       if (this.cum[k] > s && this.near(k, x, y) < ON_ROUTE) s = Math.max(s, this.nearS)
+    }
+    return s
+  }
+
+  /** (x, y) 離路線上 a～b 公尺那一段不到 r 公尺的話，最近的是第幾公尺；不然是 NaN */
+  within(x: number, y: number, a: number, b: number, r: number): number {
+    let s = NaN
+    for (let k = 1; k < this.cum.length; k++) {
+      if (this.cum[k] < a || this.cum[k - 1] > b) continue
+      const d = this.near(k, x, y)
+      if (d > r || this.nearS < a || this.nearS > b) continue
+      r = d
+      s = this.nearS
     }
     return s
   }
@@ -178,9 +200,10 @@ export class Level {
     return Math.hypot(x - g.x, y + BODY_MID - (g.y + BODY_MID))
   }
 
-  /** 聲納的波前從 r0 掃到 r1：打撈箱、千眼留下回波（千眼也聽到了） */
+  /** 聲納的波前從 r0 掃到 r1：打撈箱、異文的遺物、千眼留下回波（千眼也聽到了） */
   pinged(p: Ping, r0: number, r1: number, blips: Blips): void {
     this.salvage.pinged(p, r0, r1, blips)
+    this.yiwen?.pinged(p, r0, r1, blips)
     for (let k = 0; k < this.eyes.length; k++) this.eyes[k].pinged(p, r0, r1, blips)
   }
 
@@ -224,6 +247,12 @@ export class Level {
       if (open) return Math.max(l.s0, s - MEET_BACK)
     }
     return Math.max(l.s0, at - MEET_BACK)
+  }
+
+  /** 異文的大廳前面一點點，路線上幾公尺（?yiwen= 用；這一關沒有的話是 NaN） */
+  yiwenAt(): number {
+    const { den } = this.plan
+    return den ? Math.max(0, den.s0 - DEN_BACK) : NaN
   }
 
   /** 給畫面的：門開多少，船進去了加 GATE_IN（home.ts 的 g） */
@@ -322,6 +351,7 @@ export class Level {
  * （離得遠、可是一直在靠近的不算卡住：超大洞窟裡被撞開、沉下去的話，光是開回來就要好幾秒）。
  * 螺旋槳結冰超過 45%、旁邊沒有危險的時候，全速前進接全速倒車把冰震掉（4 秒一次）。
  * 船頭朝路線往的那一邊（input.face；往回退、等的時候不轉）。
+ * 經過異文的大廳關著燈溜過去（牠只看得到光；跟牠說話不是過關一定要的），出來再打開。
  * 故障跟玩家一樣用按鍵修（World.press）：抓時機的（破洞、冰封、系統當機）游標到了就按空白鍵，邊修邊開；
  * 要用方向鍵的（纏住 ↑ ↓ 連按、舵卡死照順序）每 0.14 秒按一下（人大概一秒按七下），
  * 修的時候方向鍵被拿去按了，船不太能開（放開就煞車），修好才繼續開
@@ -329,6 +359,8 @@ export class Level {
 export class RouteBot {
   /** 走到路線的哪裡了（公尺） */
   s = 0
+  /** 正關著燈經過異文的大廳 */
+  private hush = false
   /** 現在是不是在等危險過去、總共等了幾秒 */
   waiting = false
   waited = 0
@@ -445,12 +477,22 @@ export class RouteBot {
   drive(w: World, dt = 0): void {
     const L = this.level
     const r = L.plan.route
+    const { den } = L.plan
+    const hush = den !== null && this.s > den.s0 - HUSH[0] && this.s < den.s1 + HUSH[1]
+    if (hush || this.hush) w.sub.light = !hush
+    this.hush = hush
     if (this.repair(w, dt)) {
       this.waiting = true
       this.bestT = w.t
       return
     }
     const { x, y, vx, vy } = w.sub
+    // 被異文甩回大廳裡：從那裡重新找路（不然以為自己還在出口，一直倒車）
+    if (L.yiwen?.thrown) {
+      this.s = this.bestS = L.progress(x, y)
+      this.bestT = w.t
+      return
+    }
     const here = L.progress(x, y, this.s)
     this.s = Math.max(this.s, here)
     // 下一個轉角（方向變超過 15°；route[j] 是 segs[j - 1] 跟 segs[j] 接的地方）

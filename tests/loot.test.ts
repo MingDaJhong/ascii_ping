@@ -39,10 +39,12 @@ describe('打撈箱', () => {
       const p = planLevel(seed, LEVEL_1)
       const a = new Salvage(p)
       const b = new Salvage(planLevel(seed, LEVEL_1))
-      expect(a.items.length).toBe(p.caches.length)
+      // 異文的密室裡另外有一箱（level/yiwen.test.ts），不算在這裡
+      const own = a.items.filter((l) => !l.bonus)
+      expect(own.length).toBe(p.caches.length)
       expect(b.items.map((l) => l.kind)).toEqual(a.items.map((l) => l.kind))
-      if (a.items.length > 0) expect(a.items.some((l) => l.kind === LOOT.PLATE), `種子 ${seed}`).toBe(true)
-      boxes += a.items.length
+      if (own.length > 0) expect(own.some((l) => l.kind === LOOT.PLATE), `種子 ${seed}`).toBe(true)
+      boxes += own.length
     }
     expect(boxes).toBeGreaterThan(12)
     expect(new Salvage(planLevel(TRAIN_SEED, TRAINING)).items.length).toBeGreaterThan(0)
@@ -175,7 +177,7 @@ describe('新手關', () => {
 describe('最佳紀錄', () => {
   const store = new Map<string, string>()
   const result = (time: number, stars: [boolean, boolean, boolean]): Result => ({
-    id: 'main', seed: 1, time, par: 700, faults: 0, breaches: 0, loot: 0, lootAll: 4, lootNeed: 2, stars,
+    id: 'main', seed: 1, time, par: 700, faults: 0, breaches: 0, loot: 0, lootAll: 4, lootNeed: 2, stars, stamp: -1,
   })
 
   beforeEach(() => {

@@ -29,8 +29,9 @@
  */
 import { hash1 } from '../noise'
 import { hitEnvelope } from '../sub'
+import { type Den, placeDen } from './den'
 import { type Lair, lairAlone, placeLairs } from './lair'
-import { digHome, type Mark, placeMarks, settleHome } from './marks'
+import { digHome, type Mark, MARK_MIN, placeMarks, settleHome } from './marks'
 import { meltIce } from './melt'
 import { settle } from './settle'
 
@@ -387,6 +388,8 @@ export interface LevelPlan {
   melts: Box[]
   /** 千眼的窩、地盤（lair.ts） */
   lairs: Lair[]
+  /** 異文的大廳（den.ts）；大約三分之一的關卡有 */
+  den: Den | null
 }
 
 /** 一種關卡的配方：路線大約多長、會出現哪些環境 */
@@ -473,7 +476,7 @@ class Builder {
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
       veils: [], ores: [], charges: [], cliffs: [], marks: [], home: { x: 0, y: 0, dir: 1, s: 1 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [], melts: [],
-      lumes: [], lairs: [],
+      lumes: [], lairs: [], den: null,
     }
   }
 
@@ -1863,10 +1866,14 @@ function finish(p: LevelPlan, def: LevelDef): LevelPlan {
   iceAlone(p)
   // 最後才算火山的熱傳得到哪裡、把那裡的冰退掉（冷泉、冷水的範圍都定案了）
   meltIce(p)
-  // 海怪的窩（新手關沒有）；地盤裡的特殊地形清掉
+  // 怪物住哪裡（新手關沒有）：異文先挑大廳，千眼住別的地方；地盤裡的特殊地形清掉
   if (def.vasts === 'many') {
-    p.lairs = placeLairs(p)
-    lairAlone(p)
+    const q = placeDen(p, (o) => whole(o, def) && placeMarks(o).length >= MARK_MIN)
+    if (q) p = q
+    else {
+      p.lairs = placeLairs(p)
+      lairAlone(p)
+    }
   }
   settleHome(p)
   // 新手關很短（五分鐘），不放紀錄點：教學的進度（coach.ts）從一半接不起來

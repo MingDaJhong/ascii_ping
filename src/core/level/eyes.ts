@@ -744,6 +744,11 @@ export class Eyes {
     this.go(EYE.BURST, t)
   }
 
+  /** 異文的念力抓住船的時候（yiwen.ts）：醒著的整團散掉，之後自己回窩裡聚起來 */
+  shoo(t: number): void {
+    if (this.state > EYE.SLEEP && this.state < EYE.BURST) this.melt(t)
+  }
+
   /** 散掉以後：船修好了才開始算時間，時間到了、船不在窩旁邊就回去聚起來 */
   private rested(w: World, dt: number): void {
     if (this.bites >= BITES) return

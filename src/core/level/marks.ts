@@ -24,14 +24,17 @@ export interface Mark {
 
 /** 大約每幾公尺一座；離起點、終點、別的信標（直線）至少幾公尺：同時只會看到一座 */
 const MARK_EVERY = 1000
+/** 一關至少幾座（異文的大廳裡不放：佔掉太多的話那一關就沒有牠，plan.ts 的 finish） */
+export const MARK_MIN = 2
 const MARK_APART = 220
 /** 圈底下幾公尺以內要有地板：再深就是豎井、大洞窟，桿子太長 */
 const MARK_DEEP = 24
-/** 離危險的水域、礦石、斷崖幾公尺以內算在裡面；離千眼的地盤幾公尺（路線上） */
+/** 離危險的水域、礦石、斷崖幾公尺以內算在裡面；離千眼的地盤、異文的大廳幾公尺（路線上） */
 const MARK_CLEAR = 22
 /** 放在危險的地方，等於多離想放的位置幾公尺：火山、熱泉噴得到；冰洞；濃煙、濁流、帶電的礦石、斷崖；海流、冷水 */
 const PENALTY = { THROW: 320, ICE: 200, HARSH: 240, FLOW: 90 }
 const LAIR_CLEAR = 60
+const DEN_CLEAR = 20
 
 /** 閘門（home.ts 的尺寸 × 幾倍，從大的試起；使用者要兩倍大）、門檻離地板多高、門的中間離終點多遠（公尺，照順序試；更裡面的最後才試，開進去要比較久） */
 const HOME_SIZE = [2, 1.75, 1.5, 1.25, 1]
@@ -174,6 +177,8 @@ export function placeMarks(plan: LevelPlan): Mark[] {
     if (!far(start) || !far(goal) || !out.every(far)) return null
     if (lairs.some((l) => s > l.s0 - LAIR_CLEAR && s < l.s1 + LAIR_CLEAR)) return null
     if (lairs.some((l) => l.turf.some((c) => inBox(c, x, y, 0)))) return null
+    // 異文的大廳裡也不放：接著開的時候牠還抓著船
+    if (plan.den && s > plan.den.s0 - DEN_CLEAR && s < plan.den.s1 + DEN_CLEAR) return null
     const floor = floorAt(cave, x, y + BODY_MID, MARK_DEEP)
     return Number.isNaN(floor) ? null : { x, y, floor, s }
   }

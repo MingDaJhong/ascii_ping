@@ -4,7 +4,7 @@
  *         綠的波峰在粉紅的外面 = 太寬，在裡面 = 太窄，一眼就知道要往哪邊調
  *   亂碼  牠的字拆成一點一點，沒調準的時候散在框裡飄，越準越聚攏，最後拼成那個字
  */
-import { letterOf, LH, LW } from '../core/beast'
+import { letterOf, LH, LW } from '../core/level/yiwenskin'
 import { IDLE_G, LOCK_T, type Talk, TALK } from '../core/talk'
 import { h } from './stage'
 

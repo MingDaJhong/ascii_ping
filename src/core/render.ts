@@ -44,6 +44,7 @@ import { newSmokeCell, smokeCover, smokeDim, smokeFill, smokeFrame, smokeOver, s
 import { newRock, type Puff, PUFF_BIG, puffAt, puffsFor, rockAt, type RockHit, rockOf } from './level/rock'
 import { BODY_MID } from './level/plan'
 import { EyeSkin } from './level/eyeskin'
+import { YiwenSkin } from './level/yiwenskin'
 import type { World } from './world'
 
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
@@ -332,10 +333,11 @@ function beamBox(aim: Aim, v: View, W: number, H: number, out: Float64Array): vo
 
 export class Renderer {
   field: Field = makeField(1, 1)
-  /** 試作的怪物：造型預覽（?beast）、跟異文對話（?talk）。只有 CPU 版畫得出來 */
+  /** 試作的怪物：造型預覽（?beast）。只有 CPU 版畫得出來 */
   show: { draw(f: Field, x0: number, y0: number, mps: number, beam: Float32Array, w: World): void } | null = null
   /** 千眼（level/eyeskin.ts） */
   private readonly eyes = new EyeSkin()
+  private readonly yiwen = new YiwenSkin()
   /** 探照燈每一格的光：照在海水裡的東西（海雪、魚、氣泡）、照在岩石上（照得進去一點）、水裡看得到的光柱 */
   private beam = new Float32Array(1)
   private beamRock = new Float32Array(1)
@@ -446,8 +448,8 @@ export class Renderer {
     this.bubbles(w)
     if (E.frosty) this.frost(snowK)
     this.snow(w, 2, snowK)
-    // 千眼：蓋住所有的小東西（魚、氣泡、前面的海雪），船、岩石在牠前面
-    if (!this.show) this.eyes.draw(f, w, this.x0, this.y0, this.mps, this.beam)
+    // 千眼、異文：蓋住所有的小東西（魚、氣泡、前面的海雪），船、岩石在牠前面
+    if (!this.show) this.yiwen.draw(f, w, this.x0, this.y0, this.mps, this.beam, this.eyes.draw(f, w, this.x0, this.y0, this.mps, this.beam))
     if (E.smoky) this.smoke()
     if (E.on) this.overlay()
     if (E.walled) this.wall()

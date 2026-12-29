@@ -1,7 +1,7 @@
 /**
  * 海怪的造型預覽（試作：沒有行為、只有 CPU 版，只給 ?beast=1～4 看樣子、挑畫風用；平常不會載入）。
  * 挑定的千眼已經放進遊戲了，正式的在 level/eyes.ts、level/eyeskin.ts（GPU、CPU 兩版，會追人），跟這裡的樣子不完全一樣；
- * 錯字拿去做「異文」（talk.ts，用燈對話的試玩）；其他兩隻留著給之後的怪物參考。
+ * 錯字拿去做「異文」（level/yiwen.ts、level/yiwenskin.ts，互助的怪物）；其他兩隻留著給之後的怪物參考。
  *
  * 原形參考洛夫克拉夫特的小說（都是公版），換成外星球深海的樣子，名字用自己的：
  *   1 千眼：〈瘋狂山脈〉的修格斯。一大團擠在一起的泡泡、自己微微發光，表面一直冒出綠色的眼睛又消失；像一列塞滿整條隧道衝過來的地鐵
@@ -10,14 +10,13 @@
  *   4 錯字：〈克蘇魯的呼喚〉的「不屬於這個世界的幾何」。看不懂的四維形狀一直翻轉，靠近牠的字全部壞掉、畫面撕開
  *
  * 畫風（SKINS）：場景照樣用 ASCII 70 階，怪物那幾格換成別的字（Field.alt，hifi.ts 的 paintAlt）：點字、圓點（網點印刷那種）、
- * 方塊、異文（自己畫的外星文字：場景是人的字，怪物是牠們的字拼成的）。
+ * 方塊、外星字（自己畫的：場景是人的字，怪物是牠們的字拼成的）。
  *
  * 看得到多少跟場景一樣：探照燈照到是本來的顏色；自己發的光很淡，關燈、眼睛適應黑暗以後才清楚（World.dark）；
  * 聲納掃過去留下琥珀色的回波（活的東西）。
  */
 import { type Field, OBJ, SKIN, SY } from './field'
 import { MAT } from './grid'
-import { GLYPH_INDEX, GLYPHS } from './hifi'
 import { hash1, hash2, smoothstep, vnoise2 } from './noise'
 import { type Ping, ringAmp, SPEED } from './sonar'
 import type { World } from './world'
@@ -26,7 +25,7 @@ export const SKINS: { skin: number; name: string }[] = [
   { skin: SKIN.DOTS, name: '點字' },
   { skin: SKIN.HALFTONE, name: '圓點' },
   { skin: SKIN.BLOCKS, name: '方塊' },
-  { skin: SKIN.RUNES, name: '異文' },
+  { skin: SKIN.RUNES, name: '外星字' },
   { skin: SKIN.NONE, name: '跟場景一樣' },
 ]
 
@@ -721,60 +720,12 @@ CELL24.forEach((p, i) => CELL24.forEach((q, j) => {
   if (j > i && Math.abs(p.reduce((s, v, k) => s + (v - q[k]) ** 2, 0) - 2) < 1e-6) EDGES24.push([i, j])
 }))
 
-/** 身體中間的大字：多寬（公尺，高是兩倍）；先畫成一張小圖（LW × LH），照取樣點查 */
-const LETTER_W = 11
-export const LW = 48
-export const LH = 96
-const letters = new Map<number, Uint8Array>()
-/** 異文的第 n 個字的小圖：2 = 筆畫、1 = 筆畫旁邊一圈（塗黑，疊在亮的邊上字才看得清楚）、0 = 外面 */
-export function letterOf(n: number): Uint8Array {
-  const had = letters.get(n)
-  if (had) return had
-  const { polys = [], dots = [] } = GLYPHS[GLYPH_INDEX.get(`rune${n}`)!].proc!
-  const m = new Uint8Array(LW * LH)
-  const inside = (p: number[], x: number, y: number): boolean => {
-    let s = 0
-    for (let k = 0; k < p.length; k += 2) {
-      const a = (k + 2) % p.length
-      const c = (p[a] - p[k]) * (y - p[k + 1]) - (p[a + 1] - p[k + 1]) * (x - p[k])
-      if (c !== 0 && s !== 0 && c > 0 !== s > 0) return false
-      if (c !== 0) s = c
-    }
-    return true
-  }
-  const RIM = 4
-  for (let j = 0; j < LH; j++) {
-    for (let i = 0; i < LW; i++) {
-      const x = (i + 0.5) / LW
-      const y = (j + 0.5) / LH
-      // 圓點的半徑以格寬為單位，格子高是寬的兩倍
-      if (!polys.some((p) => inside(p, x, y)) && !dots.some(([cx, cy, r]) => Math.hypot(x - cx, 2 * (y - cy)) < r * 1.25)) continue
-      for (let b = -RIM; b <= RIM; b++) {
-        for (let a = -RIM; a <= RIM; a++) {
-          const u = i + a
-          const v = j + b
-          if (u >= 0 && u < LW && v >= 0 && v < LH && a * a + b * b <= RIM * RIM) m[v * LW + u] = Math.max(m[v * LW + u], a === 0 && b === 0 ? 2 : 1)
-        }
-      }
-    }
-  }
-  letters.set(n, m)
-  return m
-}
-
 export class WrongLetters implements Beast {
   readonly key = 'wrong'
   readonly name = '錯字'
   readonly skin = SKIN.RUNES
   readonly dx = 34
   readonly dy = 2
-  // 對話的試玩（talk.ts）用的；預覽照預設的
-  /** 身體多亮（0～1）；四周的畫面一秒換幾次（對話的時候牠自己會閃，換太快看不出長短） */
-  lit = 1
-  churn = 9
-  /** 身體中間浮出異文的第幾個字（-1 = 沒有）、多亮 */
-  rune = -1
-  runeK = 0
   private readonly vx = new Float64Array(24)
   private readonly vy = new Float64Array(24)
   private readonly vz = new Float64Array(24)
@@ -807,7 +758,7 @@ export class WrongLetters implements Beast {
     for (const k of order) {
       const [i, j] = EDGES24[k]
       const z = clamp01(((vz[i] + vz[j]) / 2 - 0.5) / 1.2)
-      const beat = (0.7 + 0.3 * Math.sin(t * 3 + k * 0.7)) * this.lit
+      const beat = 0.7 + 0.3 * Math.sin(t * 3 + k * 0.7)
       b.capsule(vx[i], vy[i], 0.2 + 0.55 * z, vx[j], vy[j], 0.2 + 0.55 * z, () => {
         b.a = 0.2 + 0.6 * z
         b.m = MAT.ZAP
@@ -823,33 +774,16 @@ export class WrongLetters implements Beast {
       b.ellipse(vx[k], vy[k], 0.35 + 0.8 * z, 0.35 + 0.8 * z, (_u, _v, q) => {
         b.a = 0.8
         b.m = b.gm = MAT.BEACON
-        b.g = (0.35 + 0.85 * z) * (1 - 0.4 * q) * (0.3 + 0.7 * this.lit)
+        b.g = (0.35 + 0.85 * z) * (1 - 0.4 * q)
         b.e = 0
         return true
       })
     }
-    if (this.rune >= 0) this.letter(b, cx, cy)
-  }
-
-  /** 身體中間浮出一個大字（對話的時候說到哪個字就是哪個）：整個身體只有它是粉紅色，跟船上方要解的那個字同一個顏色 */
-  private letter(b: Brush, cx: number, cy: number): void {
-    const m = letterOf(this.rune)
-    b.region(cx - LETTER_W / 2, cx + LETTER_W / 2, cy - LETTER_W, cy + LETTER_W, (x, y) => {
-      const i = Math.floor(((x - cx) / LETTER_W + 0.5) * LW)
-      const j = Math.floor((0.5 - (y - cy) / (2 * LETTER_W)) * LH)
-      const v = i >= 0 && i < LW && j >= 0 && j < LH ? m[j * LW + i] : 0
-      if (v === 0) return false
-      b.a = 0
-      b.m = b.gm = MAT.BEACON
-      b.g = v === 2 ? 1.5 * this.runeK : 0
-      b.e = 0
-      return true
-    })
   }
 
   /** 牠附近的畫面：一條一條往旁邊錯開，字換成看不懂的字，閃來閃去；聲納掃過去沒有回波（把聲音吃掉） */
   private tear(b: Brush, t: number, cx: number, cy: number): void {
-    const step = Math.floor(t * this.churn)
+    const step = Math.floor(t * 9)
     const R = 21 + 1.5 * Math.sin(t * 0.9)
     let last = NaN
     let off = 0

@@ -1,5 +1,6 @@
 /**
- * 跟「異文」用燈對話的試玩（?talk；規則、牠的樣子在 core/talk.ts）：按鍵、船正上方的提示、聲音，還有畫面下面的試玩面板。
+ * 被「異文」抓著的時候（core/level/yiwen.ts；?talk 的練習場是 core/talk.ts 的 Solo）：船正上方的提示、按鍵、聲音。
+ * 一種是用燈對話，一種是開砲：按住燈幫牠蓄力（L 的鍵帽加一條量表，滿了鍵帽反白 = 放開）。
  *
  * 船的正上方（跟搶修的鍵帽同一個位置、同一套樣子）：
  *
@@ -9,18 +10,20 @@
  *          └───┘ └───┘ └───┘
  *            ▪    ▬▬ ▪   ▬▬              解開以後才出現：怎麼閃
  *
- * 解開的字變綠，底下出現怎麼閃：▪ 短、▬▬ 長。照著用探照燈打回去，按著的時候格子從左邊填滿，填滿了 = 夠長了
+ * 解開的字變綠，底下出現怎麼閃：▪ 短、▬▬ 長。照著用探照燈打回去，按著的時候格子從左邊填滿，填滿了 = 夠長了。
+ * 練習場的畫面下面另外有一塊面板（跳句子、開聲音，看花了多久）
  *
  * 提示是疊在畫面上的 DOM，不是畫進 Field 的東西（跟 keys.ts 一樣：它是操作提示，不屬於世界）。
  * 每一格都會呼叫 update()：元素先建好重複用，值變了才碰 DOM
  */
-import { GLYPH_INDEX, GLYPHS } from '../core/hifi'
-import { LINES, Talk, TALK, TalkShow } from '../core/talk'
+import { type Yiwen, YW } from '../core/level/yiwen'
+import { type Grab, LINES, Solo, type Talk, TALK } from '../core/talk'
 import type { World } from '../core/world'
 import type { Sound } from '../platform/audio'
 import { bindTap, inputMode } from '../platform/input'
-import { anchorAbove } from './keys'
+import { anchorAbove, belowOf } from './keys'
 import type { Box } from './marks'
+import { RuneEl, State } from './rune'
 import { h, setText } from './stage'
 import { FLASH, NoiseView, WaveView } from './tune-view'
 
@@ -44,65 +47,20 @@ const cap = (label: string, f: string): string => {
 }
 const THIN = '┌─┐│└┘'
 const BOLD = '┏━┓┃┗┛'
-/** 字的框（中間空一格放字）；鍵帽平常細框、按著的時候粗框：先排好 */
+/** 字的框（中間空一格放字）；鍵帽平常細框、按著的時候粗框、該放開的時候雙線：先排好 */
 const BOX = cap(' ', THIN)
-const KEY: Record<string, { thin: string; bold: string }> = {}
-for (const k of ['L', '◀', '▶', '▲', '▼']) KEY[k] = { thin: cap(k, THIN), bold: cap(k, BOLD) }
-
-/** 異文的字 → SVG 的線條（寬 1、高 2） */
-const paths = new Map<number, string>()
-function pathOf(n: number): string {
-  let d = paths.get(n)
-  if (d !== undefined) return d
-  d = ''
-  const { polys = [], dots = [] } = GLYPHS[GLYPH_INDEX.get(`rune${n}`)!].proc!
-  const f = (v: number): string => v.toFixed(3)
-  for (const p of polys) {
-    for (let k = 0; k < p.length; k += 2) d += `${k ? 'L' : 'M'}${f(p[k])} ${f(2 * p[k + 1])}`
-    d += 'Z'
-  }
-  for (const [x, y, r] of dots) d += `M${f(x - r)} ${f(2 * y)}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`
-  paths.set(n, d)
-  return d
+const KEY: Record<string, { thin: string; bold: string; dbl: string }> = {}
+for (const k of ['L', '◀', '▶', '▲', '▼']) KEY[k] = { thin: cap(k, THIN), bold: cap(k, BOLD), dbl: cap(k, '╔═╗║╚╝') }
+/** 蓄力的量表：填滿的、還沒的兩段（照格數先排好） */
+const BAR_N = 12
+const FILL: string[] = []
+const REST: string[] = []
+for (let k = 0; k <= BAR_N; k++) {
+  FILL.push('█'.repeat(k))
+  REST.push('·'.repeat(BAR_N - k))
 }
-
-const NS = 'http://www.w3.org/2000/svg'
-/** 一個外星字（字型沒有，用 SVG 畫）；換字才碰 DOM */
-class RuneEl {
-  readonly el = document.createElementNS(NS, 'svg')
-  private readonly path = document.createElementNS(NS, 'path')
-  private n = -1
-
-  constructor() {
-    this.el.setAttribute('viewBox', '0 0 1 2')
-    this.el.append(this.path)
-  }
-
-  /** n < 0：不畫 */
-  set(n: number): void {
-    if (n === this.n) return
-    this.n = n
-    this.path.setAttribute('d', n < 0 ? '' : pathOf(n))
-  }
-}
-
-/** 記著上一次寫的 class：沒變就不碰 DOM */
-class State {
-  private was = ''
-  private readonly el: Element
-  private readonly base: string
-
-  constructor(el: Element, base: string) {
-    this.el = el
-    this.base = base
-  }
-
-  set(s: string): void {
-    if (s === this.was) return
-    this.was = s
-    this.el.setAttribute('class', s ? `${this.base} ${s}` : this.base)
-  }
-}
+/** 開砲的說明：鍵盤、觸控 */
+const SHOT_HOW = ['按住 L 幫牠蓄力，滿了就放開', '按住「燈」幫牠蓄力，滿了就放開']
 
 interface Pip {
   st: State
@@ -122,11 +80,12 @@ const scr = { x: 0, y: 0 }
 
 export class TalkScene {
   readonly el: HTMLElement
-  /** 畫面下面的試玩面板 */
+  /** 練習場的面板（?talk 才放進畫面） */
   readonly panel: HTMLElement
-  readonly show = new TalkShow()
-  private talk: Talk | null = null
   private world!: World
+  /** 上一格正在說的話、抓著船的念力：換了一個就從頭數 */
+  private talk: Talk | null = null
+  private grab: Grab | null = null
   /** 停著（選單、暫停）：對頻的音不要一直響 */
   private halted = false
   private readonly wave = new WaveView()
@@ -136,10 +95,17 @@ export class TalkScene {
   private readonly cols: Col[] = []
   private readonly key = h('span', { class: 'cap' })
   private readonly keySt = new State(this.key, 'cap')
+  // 蓄力的量表
+  private readonly fill = h('span', { class: 'f' })
+  private readonly rest = h('span', { class: 'r' })
+  private readonly bar = h('span', { class: 'kbar empty' }, '[', this.fill, this.rest, ']')
   private readonly inner: HTMLElement
   private readonly stats = h('span', { class: 'tstat' })
   private readonly soundBtn = h('button', { type: 'button' })
   private readonly sound: Sound
+  /** 不能蓋到的東西（據點那一行，sonar-scene.ts 設定）、它的下緣（跟 hPx 一起量） */
+  avoid: HTMLElement | null = null
+  private topPx = -Infinity
   // 上一格的樣子：換句、換階段才重排
   private serial = -1
   private form = -1
@@ -173,7 +139,7 @@ export class TalkScene {
       row.append(el)
       this.cols.push({ st: new State(el, 'tcol'), rune, pips, noise, noisy: false })
     }
-    row.append(this.key)
+    row.append(this.key, this.bar)
     for (const label of ['◀', '▶', '▲', '▼']) {
       const el = h('span', { class: 'cap' }, KEY[label].thin)
       this.arrows.push({ el, st: new State(el, 'cap'), label })
@@ -192,59 +158,66 @@ export class TalkScene {
         el.blur()
       })
     }
-    on(next, () => this.talk?.skip(this.world.t))
+    on(next, () => {
+      const A = this.world.alien
+      if (A instanceof Solo) A.skip(this.world.t)
+    })
     on(this.soundBtn, toggleSound)
   }
 
-  /** 換了世界（打開、重來）：從頭開始。切到關卡的話沒有對話（只在自由探索的峽谷裡試） */
+  /** 換了世界（打開、重來）：從頭開始 */
   begin(w: World): void {
     this.world = w
-    const T = (this.talk = w.level ? null : new Talk(w))
-    this.show.talk = T
+    this.talk = null
+    this.grab = null
     this.sound.duet(0)
-    this.hums = this.grabs = this.nods = 0
-    this.okT = this.badT = -Infinity
     this.serial = this.form = -1
     this.el.classList.add('empty')
-    this.panel.classList.toggle('empty', !T)
+    this.panel.classList.toggle('empty', !(w.alien instanceof Solo))
   }
 
-  /** 正在對話嗎：空白鍵不發聲納、L 按住燈才亮 */
+  /** 被牠抓著嗎：空白鍵不發聲納、L 按住燈才亮 */
   get on(): boolean {
-    return this.talk !== null
+    return this.world.alien?.busy === true
   }
 
   /** 空白鍵、觸控的 PING */
   press(): void {
-    this.talk?.press(this.world.t)
+    this.world.alien?.press(this.world.t)
   }
 
   /** L、觸控的燈按鈕：按下去、放開 */
   lamp(on: boolean): void {
-    this.talk?.lamp(on, this.world.t)
+    this.world.alien?.lamp(on, this.world.t)
   }
 
   /** 暫停、切到別的視窗：放開燈，不是玩家自己放的不算 */
   drop(): void {
-    this.talk?.drop()
+    if (!this.on) return
+    this.world.alien?.drop()
     this.halted = true
     this.sound.duet(0)
   }
 
-  /** 世界走一步之前、之後 */
-  drive(w: World): void {
-    this.talk?.drive(w)
-  }
-  step(w: World, dt: number): void {
-    this.halted = false
-    this.talk?.step(w, dt)
-  }
-
   /** 跟上一格比，多了的就響 */
-  private listen(T: Talk): void {
+  private listen(T: Talk | null, G: Grab | null): void {
     const S = this.sound
+    if (G !== this.grab) this.grabs = 0
+    this.grab = G
+    if (G && G.grabs !== this.grabs) {
+      this.grabs = G.grabs
+      S.seize()
+    }
+    if (T !== this.talk) {
+      // 剛開始、說完了、（練習場）再來一輪
+      this.talk = T
+      this.serial = this.form = -1
+      this.hums = this.nods = 0
+      this.okT = this.badT = -Infinity
+      S.duet(0)
+    }
+    if (!T) return
     if (T.hums !== this.hums) S.hum(T.humLen)
-    if (T.grabs !== this.grabs) S.seize()
     if (T.nods !== this.nods) S.heed()
     // 最後一下打對的時候響的是「聽懂了」，不要疊在一起
     else if (T.okT > this.okT) S.good()
@@ -252,34 +225,87 @@ export class TalkScene {
     if (T.phase === TALK.DECODE && !this.halted) S.duet(pitch(T.its.f), pitch(T.mine.f), T.its.a, T.mine.a, T.lineT)
     else S.duet(0)
     this.hums = T.hums
-    this.grabs = T.grabs
     this.nods = T.nods
     this.okT = T.okT
     this.badT = T.badT
   }
 
-  /** 每一格：聲音、提示、面板 */
-  update(w: World, box: Box): void {
-    const T = this.talk
-    if (!T || box.w <= 0) return
-    const t = w.t
-    this.listen(T)
+  /** 每一格：聲音、提示、面板。live：世界在走（沒暫停） */
+  update(w: World, box: Box, live: boolean): void {
+    const A = w.alien
+    if (live) this.halted = false
+    this.listen(A?.talk ?? null, A?.grab ?? null)
+    if (!A || box.w <= 0) return
+    const kb = inputMode() === 'keyboard'
+    const T = A.talk
+    if (A instanceof Solo) this.stat(A.talk, w.t)
+    if (T && T.phase !== TALK.PULL) {
+      this.converse(T, w, kb)
+      this.place(w, box)
+      return
+    }
+    const Y = w.level?.yiwen
+    if (Y && Y.state === YW.CHARGE && Y.grab?.there) {
+      this.arm(Y, kb)
+      this.place(w, box)
+      return
+    }
+    this.el.classList.add('empty')
+    this.form = -1
+  }
+
+  /** 練習場的面板：花了多久、錯幾次 */
+  private stat(T: Talk, t: number): void {
     setText(this.soundBtn, `聲音：${this.sound.on ? '開' : '關'} ▸`)
     setText(this.stats, T.phase === TALK.PULL ? '' :
       `第 ${T.line + 1}／${LINES.length} 句　${T.took(t).toFixed(0)} 秒　解碼 ${T.decodeT.toFixed(1)} 秒　燈打錯 ${T.wrongs}`)
+  }
 
-    this.el.classList.toggle('empty', T.phase === TALK.PULL)
-    if (T.phase === TALK.PULL) return
+  /** 換了一種樣子（階段、波在不在）：大小變了，要重量 */
+  private shape(form: number, waving: boolean): void {
+    if (form === this.form) return
+    this.form = form
+    this.waveRow.classList.toggle('empty', !waving)
+    this.el.classList.remove('empty')
+    this.boxH = 0
+  }
+
+  /** 開砲：按住燈蓄力，滿了鍵帽反白 = 放開 */
+  private arm(Y: Yiwen, kb: boolean): void {
+    for (const c of this.cols) c.st.set('empty')
+    this.serial = -1
+    const full = Y.charge >= 1
+    setText(this.how, SHOT_HOW[kb ? 0 : 1])
+    setText(this.key, !kb ? null : full ? KEY.L.dbl : Y.held ? KEY.L.bold : KEY.L.thin)
+    this.keySt.set(!kb ? 'empty' : full ? 'hot' : Y.held ? 'held' : 'next')
+    this.gauge(Y.charge)
+    this.el.classList.toggle('good', full)
+    this.el.classList.remove('bad')
+    this.shape(-2, false)
+  }
+
+  /** 蓄力的量表（k < 0：不要） */
+  private gauge(k: number): void {
+    this.bar.classList.toggle('empty', k < 0)
+    if (k < 0) return
+    const n = Math.min(BAR_N, Math.floor(k * BAR_N + 1e-6))
+    setText(this.fill, FILL[n])
+    setText(this.rest, REST[n])
+  }
+
+  /** 對話：這一句的字、怎麼閃、波 */
+  private converse(T: Talk, w: World, kb: boolean): void {
+    const t = w.t
     if (T.key !== this.serial) {
       // 換了一句：用不到的格子收起來
       this.serial = T.key
       this.form = -1
       for (let i = T.runes.length; i < COLS; i++) this.cols[i].st.set('empty')
     }
-    const kb = inputMode() === 'keyboard'
     // 牠說話的時候波就在了（跟著牠一鼓一鼓），疊準以後閃一下才收起來
     const garbled = T.phase === TALK.SAY || T.phase === TALK.DECODE
     const waving = garbled || (T.phase === TALK.REPLY && t - T.lockT < FLASH)
+    this.gauge(-1)
     this.guide(T, t, kb, waving)
     if (waving) {
       this.wave.draw(T, t)
@@ -324,7 +350,6 @@ export class TalkScene {
     }
     this.el.classList.toggle('good', t - T.okT < FB)
     this.el.classList.toggle('bad', t - T.badT < FB)
-    this.place(w, box)
   }
 
   /** 方向鍵：按著的那一顆粗框；第一、二句不用調高低（▲ ▼ 留著位置，波才會一直在正中間）。觸控用搖桿，不畫 */
@@ -336,7 +361,8 @@ export class TalkScene {
       const a = this.arrows[k]
       const held = tuning && on[k]
       a.st.set(!kb ? 'empty' : !tuning || (k > 1 && T.line !== 2) ? 'gone' : held ? 'held' : 'wait')
-      setText(a.el, held ? KEY[a.label].bold : KEY[a.label].thin)
+      // setText() 有字就會把 .empty 拿掉：觸控的時候不要寫
+      if (kb) setText(a.el, held ? KEY[a.label].bold : KEY[a.label].thin)
     }
     this.wave.el.classList.toggle('hot', tuning && T.near)
   }
@@ -344,30 +370,20 @@ export class TalkScene {
   /** 最上面一行說明、右邊的鍵帽：要按的時候才出現 */
   private guide(T: Talk, t: number, kb: boolean, waving: boolean): void {
     const P = T.phase
-    if (P === TALK.DECODE) {
-      setText(this.how, TUNE_HOW[kb ? 0 : 1][T.line])
-      setText(this.key, null)
-    } else if (P === TALK.REPLY && waving) {
-      // 剛疊準、波還在閃：等它收起來再換說明，字才不會跳兩次
-      setText(this.how, null)
-      setText(this.key, null)
-    } else if (P === TALK.REPLY) {
-      setText(this.how, kb ? '回話：照著開關探照燈。L 點一下是短，按住到填滿是長' : '回話：照著開關探照燈。「燈」點一下是短，按住到填滿是長')
-      setText(this.key, kb ? (T.held ? KEY.L.bold : KEY.L.thin) : null)
-      this.keySt.set(!kb ? 'empty' : T.held ? 'held' : 'next')
-    } else if (P === TALK.END) {
-      setText(this.how, `說完了：${T.took(t).toFixed(0)} 秒，解碼佔 ${T.decodeT.toFixed(1)} 秒。${kb ? '空白鍵' : 'PING'}再來一輪`)
-      setText(this.key, null)
-    } else {
-      setText(this.how, null)
-      setText(this.key, null)
+    let how: string | null = null
+    let key: string | null = null
+    if (P === TALK.DECODE) how = TUNE_HOW[kb ? 0 : 1][T.line]
+    // 剛疊準、波還在閃：等它收起來再換說明，字才不會跳兩次
+    else if (P === TALK.REPLY && !waving) {
+      how = kb ? '回話：照著開關探照燈。L 點一下是短，按住到填滿是長' : '回話：照著開關探照燈。「燈」點一下是短，按住到填滿是長'
+      if (kb) key = T.held ? KEY.L.bold : KEY.L.thin
+    } else if (P === TALK.END && this.world.alien instanceof Solo) {
+      how = `說完了：${T.took(t).toFixed(0)} 秒，解碼佔 ${T.decodeT.toFixed(1)} 秒。${kb ? '空白鍵' : 'PING'}再來一輪`
     }
-    const form = P * 2 + (waving ? 1 : 0)
-    if (form !== this.form) {
-      this.form = form
-      this.waveRow.classList.toggle('empty', !waving)
-      this.boxH = 0
-    }
+    setText(this.how, how)
+    this.keySt.set(key === null ? 'empty' : T.held ? 'held' : 'next')
+    if (key !== null) setText(this.key, key)
+    this.shape(P * 2 + (waving ? 1 : 0), waving)
   }
 
   /** 放在船的正上方；上面放不下就往下移（跟 keys.ts 一樣）。高度換階段、畫面大小變了才重量 */
@@ -375,36 +391,36 @@ export class TalkScene {
     if (this.boxH !== box.h) {
       this.boxH = box.h
       this.hPx = this.inner.offsetHeight
+      this.topPx = belowOf(this.avoid, this.el)
       this.wave.fit()
       for (const c of this.cols) if (c.noisy) c.noise.fit()
     }
     anchorAbove(w, box, scr)
-    scr.y = Math.max(scr.y, box.y + this.hPx + 4)
+    scr.y = Math.max(scr.y, Math.max(box.y, this.topPx) + this.hPx + 4)
     if (scr.x === this.px && scr.y === this.py) return
     this.px = scr.x
     this.py = scr.y
     this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
   }
 
-  /** 觸控的燈按鈕：手指按著才亮（平常的燈按鈕是點一下開、再點一下關） */
+  /** 觸控的燈按鈕：被牠抓著的時候手指按著才亮（平常是點一下開、再點一下關） */
   bindLamp(btn: HTMLElement): void {
+    let down = false
     const off = (): void => {
-      if (!this.talk) return
-      this.lamp(false)
-      btn.classList.remove('on')
+      if (down) this.lamp(false)
+      down = false
     }
     btn.addEventListener('pointerdown', (e) => {
-      if (!this.talk || e.button !== 0) return
+      if (!this.on || e.button !== 0) return
       // 手指滑出按鈕也收得到放開
       btn.setPointerCapture(e.pointerId)
+      down = true
       this.lamp(true)
-      btn.classList.add('on')
     })
     btn.addEventListener('pointerup', off)
     btn.addEventListener('pointercancel', () => {
-      this.drop()
-      btn.classList.remove('on')
+      if (down) this.drop()
+      down = false
     })
   }
 }
-

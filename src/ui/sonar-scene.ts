@@ -14,7 +14,8 @@
  *             重新整理、手機把網頁收掉以後從那裡接著開；切到別的分頁會先暫停。路上有熱泉、火山、冰層、混濁的水；
  *             上面中間多一行據點（方向、還有多遠、進度）。危險不寫警告：看畫面、船旁邊的圖標。R 重來、N 換一個地形。
  *             出故障（core/fault.ts）的時候船上壞掉的地方閃 /!\（marks.ts）、船的正上方出現按鍵提示（keys.ts），
- *             方向鍵、空白鍵剛按下去的那一下拿去修（World.press）
+ *             方向鍵、空白鍵剛按下去的那一下拿去修（World.press）。
+ *             有的關卡有「異文」（core/level/yiwen.ts）：被牠抓著的時候空白鍵、L 拿去跟牠說話（talk-scene.ts）
  *
  *   鍵盤  空白鍵 發聲納（ping）、WASD 或方向鍵 駕駛（自由探索放開 8 秒回到自動駕駛）、P 自動聲納 開／關、L 探照燈 開／關、
  *         M 聲音 開／關（預設關，platform/audio.ts）、Tab 海圖、Esc 選單、H 說明（manual.ts：地形、修船，電腦和手機各一份）、
@@ -39,8 +40,9 @@
  * ?help 一打開就是說明、?sounds 一排按鈕試聽每一種聲音。關卡：?train 新手關、?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
  * &save 有這些參數的時候也存進度（?level=3&at=900&save 開進信標，再開 ?level=3 看它接不接得起來）、
  * ?level=3&eyes=1 直接放到第 1 隻千眼的地盤前面（有兩、三隻的話 eyes=2、3 是第二、三隻；core/level/eyes.ts），&bites=2 牠已經咬過兩口，
+ * ?level=3&yiwen=1 直接放到異文的大廳前面（這一關沒有的話不動）；yiwen=2 話說完了、3 三件遺物都帶在船上、4 都還牠了等著開砲、5 洞打開了，
  * ?beast=1（1～4，&skin=1～5）海怪的造型預覽（試作，core/beast.ts；只有 CPU 版畫得出來），
- * ?talk 跟異文用探照燈對話的試玩（試作，talk-scene.ts、core/talk.ts；還沒放進關卡，只有 CPU 版畫得出來），
+ * ?talk 跟異文對話的練習場（自由探索的峽谷裡只有對話，說完了再來一輪；core/talk.ts 的 Solo），
  * ?fault=tangle,breach,ice=0.6（&sev=3）直接讓它故障（heat：過熱停機，看重新啟動以後的引擎餘熱；maul：被千眼咬壞，要補兩輪）。?lite=1 簡化的地形（手機預設開；?lite=0 關）
  */
 import { Classic } from '../core/classic'
@@ -55,10 +57,12 @@ import { RouteBot } from '../core/level/level'
 import { BODY_MID, LAYER_H, LEVEL_1, planLevel, TRAIN_SEED, TRAINING } from '../core/level/plan'
 import { TIP } from '../core/level/coach'
 import { BITES, EYE } from '../core/level/eyes'
+import { REL, YW } from '../core/level/yiwen'
 import { Chart } from '../core/chart'
 import { MID_U, MID_V } from '../core/camera'
 import { HOME_MID } from '../core/level/home'
 import { toWorld } from '../core/sub'
+import { Solo } from '../core/talk'
 import { Sound } from '../platform/audio'
 import { getGpu, prepareGpu } from '../platform/gpu/renderer'
 import { glyphCovers } from '../platform/hifi-atlas'
@@ -75,7 +79,7 @@ import { ChartView, type ChartInfo } from './chart-view'
 import { KeyPrompt } from './keys'
 import { GesturePrompt } from './gesture-prompt'
 import { browserOf, HomeGuide } from './home-guide'
-import { COACH_KEYS, COACH_TOUCH, EYES_KEYS, EYES_QUIET, EYES_TOUCH, packLine, TAIL_KEYS, TAIL_QUIET, TAIL_TOUCH, TAIL_WAIT } from './coach-text'
+import { COACH_KEYS, COACH_TOUCH, EYES_KEYS, EYES_QUIET, EYES_TOUCH, packLine, SEEK_KEYS, SEEK_TOUCH, STAY, TAIL_KEYS, TAIL_QUIET, TAIL_TOUCH, TAIL_WAIT } from './coach-text'
 import { LevelPick, MODE_NAME } from './level-pick'
 import { LootMark } from './loot-mark'
 import { SwitchMark } from './switch-mark'
@@ -90,9 +94,10 @@ import { HullMark } from './hull-mark'
 import { FaultMarks } from './marks'
 import { Scope } from './scope'
 import { h, setText, Stage } from './stage'
-import type { TalkScene } from './talk-scene'
+import { TalkScene } from './talk-scene'
 import { TouchControls } from './touch-ui'
 import { WorldSound } from './world-sound'
+import { RelicRow, YiwenMark } from './yiwen-mark'
 
 /** 材質的名字（除錯用） */
 const MAT_NAME: string[] = []
@@ -132,13 +137,15 @@ const PACK_R = 200
 const MEET_T = 9
 /** 小眼睛跟丟了、牠游回去離船這麼遠（公尺）：可以走了，不用再講 */
 const FREE_R = 40
+/** 怎麼幫異文找東西的那幾句最多寫幾秒（撿到第一件就收起來） */
+const SEEK_T = 16
 /** 千眼離船幾公尺以內聽得到牠的脈動 */
 const BEAT_R = 90
 /**
  * 除錯、截圖用的網址參數：有其中一個的話不看、也不改記住的設定（畫質、密度、聲音、模式），
  * 不然同一個網址在不同的人、不同的時候打開會不一樣，沒辦法比
  */
-const TEST_PARAMS = ['seed', 'x', 't', 'at', 'eyes', 'bites', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite', 'beast', 'skin', 'talk']
+const TEST_PARAMS = ['seed', 'x', 't', 'at', 'eyes', 'bites', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite', 'beast', 'skin', 'talk', 'yiwen']
 /** ?talk 從哪裡開始（公尺，種子 1）：前面是峽谷最寬的一段，船和異文四周都是空的 */
 const TALK_X = 738
 /** 閘門鎖好以後幾秒才出現結算的卡片 */
@@ -410,6 +417,9 @@ export class SonarScene {
   /** 被咬了以後怎麼甩掉小眼睛教過了沒、這一局是不是正在教 */
   private tailed = false
   private tailing = false
+  /** 怎麼幫異文找東西教過了沒、這一局什麼時候開始教的（世界時間；NaN = 還沒） */
+  private helped = false
+  private helpT = NaN
   /** 船殼：撞到的時候船的左邊（電壓的下面）一條血條；進水、抽水的時候變成水位表（hull-mark.ts） */
   private hullMark = new HullMark()
   /** 分段載入（startLoading()）：做到哪一段（0 字型、1 GPU、2 字的表、3 地形）、那一段做了幾成；null = 好了 */
@@ -421,8 +431,12 @@ export class SonarScene {
   private loadTip = h('div', { class: 'ltip empty' }, '加到主畫面就能全螢幕玩：步驟在左上的選單 ≡ 裡')
   private loadEl = h('div', { class: 'loading', 'aria-live': 'polite' },
     h('div', { class: 'lbox' }, this.loadTitle, this.loadBar, this.loadWhat, this.loadTip))
-  /** 跟異文對話的試玩（?talk，用到才下載） */
-  private talk: TalkScene | null = null
+  /** 被異文抓著的時候：對話、開砲的提示和聲音；?talk 是練習場（solo） */
+  private talk = new TalkScene(this.sound, () => this.toggleSound())
+  private solo = false
+  /** 異文的三件遺物：左上的一行；牠在畫面外面的時候指著牠 */
+  private relics = new RelicRow()
+  private yiwenMark = new YiwenMark()
   private banner = h('div', { class: 'banner' })
   private perf = h('div', { class: 'perf' })
   private offFs: () => void
@@ -444,8 +458,8 @@ export class SonarScene {
     const hq = q.get('hi') as Quality | null
     if (hq && QUALITIES.includes(hq)) this.quality = hq
     this.gpuOn = q.get('gpu') !== '0'
-    // 海怪的造型預覽（preview()）、跟異文對話：只有 CPU 版、精緻模式畫得出來
-    if (q.has('beast') || q.has('talk')) {
+    // 海怪的造型預覽（preview()）：只有 CPU 版、精緻模式畫得出來
+    if (q.has('beast')) {
       this.gpuOn = false
       if (this.quality === 'orig') this.quality = 'ascii'
       // CPU 畫 2.5× 只有十幾格，看不出動起來的樣子
@@ -478,11 +492,13 @@ export class SonarScene {
     // 上次正式關卡玩到一半：開那一個地形（newWorld() 從記住的信標接著開）
     if (this.remember && !(kept && kept.seed >= 1) && !(Number(lv) >= 1)) this.lastLevel = loadSave()?.seed ?? this.lastLevel
     this.botOn = q.has('bot')
+    this.solo = q.has('talk')
     this.lite = q.has('lite') ? q.get('lite') !== '0' : isHandheld()
     this.world = this.newWorld()
     const lvl = this.world.level
-    // 這一關沒有千眼的話 eyesAt 是 NaN：當成沒寫
-    const at = !lvl ? NaN : q.has('eyes') ? lvl.eyesAt((Number(q.get('eyes')) || 1) - 1) : q.has('at') ? Math.max(0, Number(q.get('at')) || 0) : NaN
+    // 這一關沒有千眼、異文的話 eyesAt、yiwenAt 是 NaN：當成沒寫
+    const at = !lvl ? NaN : q.has('eyes') ? lvl.eyesAt((Number(q.get('eyes')) || 1) - 1) :
+      q.has('yiwen') ? lvl.yiwenAt() : q.has('at') ? Math.max(0, Number(q.get('at')) || 0) : NaN
     if (lvl && !Number.isNaN(at)) {
       const p = { x: 0, y: 0 }
       lvl.pointAt(at, p)
@@ -491,6 +507,7 @@ export class SonarScene {
       if (this.bot) this.bot.s = at
     }
     // 除錯：?eyes=1&bites=2 千眼已經咬了兩口（再一口船就壞掉）
+    if (lvl && q.has('yiwen')) lvl.yiwen?.debug(this.world, Number(q.get('yiwen')) || 1)
     if (lvl && q.has('bites')) for (const e of lvl.eyes) e.bites = Math.max(0, Math.min(BITES - 1, Math.floor(Number(q.get('bites'))) || 0))
     if (q.has('noping')) this.world.autoPing = false
     if (q.has('dark')) this.world.sub.light = false
@@ -520,6 +537,7 @@ export class SonarScene {
     this.fromT = this.world.t
     this.met = this.remember && prefs.met === true
     this.tailed = this.remember && prefs.tailed === true
+    this.helped = this.remember && prefs.helped === true
     this.newEars()
 
     // 上面一排：左上選單鈕 + 船況、中間據點、右上小地圖。疊在觸控層上面（按鈕要按得到），按鈕以外的地方手指穿過去（搖桿、手勢照常）
@@ -533,12 +551,12 @@ export class SonarScene {
     const top = h('div', { class: 'topbar' },
       h('div', { class: 'tl' }, this.menuBtn,
         h('div', { class: 'vitals' }, row('深度', this.depth), motorRow, (this.helmRow = row('駕駛', this.helm)),
-          (this.hullRow = row('船殼', this.hull)), (this.bellyRow = row('船底', this.belly)), (this.lootRow = row('打撈', this.loot))), this.switches.el),
+          (this.hullRow = row('船殼', this.hull)), (this.bellyRow = row('船底', this.belly)), (this.lootRow = row('打撈', this.loot)), this.relics.el), this.switches.el),
       this.goalEl, this.mapBtn)
     // 搶修的提示放不下船上面的時候往下移，不要疊在據點那一行上（手機橫拿很矮，電擊的卡片很高）
-    this.keys.avoid = this.gest.avoid = this.goalEl
+    this.keys.avoid = this.gest.avoid = this.talk.avoid = this.goalEl
     const hud = h('div', { class: 'hud' },
-      this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.ear.el, this.hullMark.el, this.lootMark.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.banner, this.hint, this.perf)
+      this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.ear.el, this.hullMark.el, this.lootMark.el, this.yiwenMark.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.talk.el, this.banner, this.hint, this.perf)
     // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
     this.mbox = h('div', { class: 'mbox' },
       h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
@@ -557,13 +575,15 @@ export class SonarScene {
       // 觸控的 PING 只發聲納：要抓時機的故障在觸控板上用手勢修（載入中不發：聲納會一下子把沒算的地形全算完）
       ping: () => {
         if (this.loading) return
-        if (this.talk?.on) this.talk.press()
+        if (this.talk.on) this.talk.press()
         else this.world.pingNow()
       },
       light: () => {
-        if (!this.talk?.on) this.toggleLight()
+        if (!this.talk.on) this.toggleLight()
       },
-      auto: () => this.toggleAuto(),
+      auto: () => {
+        if (!this.talk.on) this.toggleAuto()
+      },
       idle: () => this.toggleMenu(false),
       onSub: (x, y) => this.onSub(x, y),
     })
@@ -573,15 +593,9 @@ export class SonarScene {
       h('div', {}, '橫著拿'))
     // 平常用不到，網址寫了才下載
     if (q.has('beast')) void import('../core/beast').then((m) => hud.append(this.preview(m, Number(q.get('beast')) || 1, Number(q.get('skin')) || 0)))
-    if (q.has('talk')) {
-      void import('./talk-scene').then((m) => {
-        const T = (this.talk = new m.TalkScene(this.sound, () => this.toggleSound()))
-        this.renderer.show = T.show
-        hud.append(T.el, T.panel)
-        T.bindLamp(this.touch.lightBtn)
-        T.begin(this.world)
-      })
-    }
+    if (this.solo) hud.append(this.talk.panel)
+    this.talk.bindLamp(this.touch.lightBtn)
+    this.talk.begin(this.world)
     if (q.has('sounds')) {
       void import('./sound-test').then((m) => this.root.append(m.soundTest(this.sound, () => this.toggleSound())))
     }
@@ -665,6 +679,7 @@ export class SonarScene {
     if (this.levelSeed === null) {
       this.bot = null
       const w = new World(this.seed, this.startX, undefined, true, this.lite)
+      if (this.solo) w.alien = new Solo(w)
       farmTerrain(w.terrain, this.seed, null)
       return w
     }
@@ -713,12 +728,13 @@ export class SonarScene {
       return
     }
     const old = this.world
+    old.alien?.leave(old)
     const w = this.newWorld()
     w.autoPing = old.autoPing
     w.sub.light = old.sub.light
     this.world = w
     this.fromT = w.t
-    this.talk?.begin(w)
+    this.talk.begin(w)
     this.markTicks()
     this.heard = w.pingCount
     this.notes.length = 0
@@ -1006,6 +1022,8 @@ export class SonarScene {
     this.meetT = NaN
     if (this.tailing) this.tailed = true
     this.tailing = false
+    if (!Number.isNaN(this.helpT)) this.helped = true
+    this.helpT = NaN
     this.ear.reset()
     this.noises.reset(this.world)
   }
@@ -1091,6 +1109,24 @@ export class SonarScene {
       return null
     }
     return !w.autoPing ? EYES_QUIET : kb ? EYES_KEYS : EYES_TOUCH
+  }
+
+  /** 第一次幫異文找東西：海圖上的圈、三種找法（只教一次）；被念力甩回來的時候說為什麼。現在不用講的話是 null */
+  private relicTip(kb: boolean): string | null {
+    const Y = this.world.level!.yiwen
+    if (!Y) return null
+    if (Y.thrown) return STAY
+    if (this.helped) return null
+    const { t } = this.world
+    if (Number.isNaN(this.helpT)) {
+      if (Y.state !== YW.SEEK) return null
+      this.helpT = t
+      this.keep({ helped: true })
+    } else if (t - this.helpT > SEEK_T || Y.near >= 0 || Y.relics.some((r) => r.st !== REL.HOME)) {
+      this.helped = true
+      return null
+    }
+    return kb ? SEEK_KEYS : SEEK_TOUCH
   }
 
   /** 換畫質：原本 → 精緻模式的幾種字（core/hifi.ts） */
@@ -1181,11 +1217,11 @@ export class SonarScene {
     else if (name === 'tab') this.toggleChart(true)
     // 選單開著（暫停）：開船、發聲納的鍵不算（擋掉捲動就好）
     else if (this.menuOpen && (name in STEER || name === 'space')) return true
-    // 跟異文對話：空白鍵不發聲納（說完了才用來再來一輪）、L 按住燈才亮（停著的時候不算）
-    else if (this.talk?.on && (name === 'space' || name === 'l')) {
+    // 被異文抓著：空白鍵不發聲納、L 按住燈才亮、自動聲納開不了（停著的時候不算）
+    else if (this.talk.on && (name === 'space' || name === 'l' || name === 'p')) {
       if (!this.live()) return true
       if (name === 'l') this.talk.lamp(true)
-      else this.talk.press()
+      else if (name === 'space') this.talk.press()
     }
     else if (name in STEER) {
       this.held.add(name)
@@ -1224,7 +1260,7 @@ export class SonarScene {
     this.manual.keyUp(name)
     // 螺旋槳試轉：放開空白鍵的那一下（轉速在綠色那一段的話校正一次）
     if (name === 'space') this.world.release('space')
-    if (name === 'l') this.talk?.lamp(false)
+    if (name === 'l' && this.talk.on) this.talk.lamp(false)
     if (!this.held.delete(name)) return
     this.steer()
   }
@@ -1233,7 +1269,7 @@ export class SonarScene {
   releaseAll(): void {
     // 螺旋槳試轉到一半：不是玩家放開的，不算（不然切出去一下就失敗）
     this.world.faults.spinStop()
-    this.talk?.drop()
+    this.talk.drop()
     this.held.clear()
     this.touch.releaseAll()
     this.steer()
@@ -1352,7 +1388,7 @@ export class SonarScene {
     const line = Math.hypot(b.x - w.sub.x, b.y + HOME_MID * b.s - (w.sub.y + BODY_MID))
     return {
       title: '海圖',
-      foot: lv.done ? '已經抵達據點' : `打撈 ${lv.salvage.taken}／${lv.salvage.items.length}　據點還有 ${Math.max(0, lv.length - this.prog).toFixed(0)} m（直線 ${line.toFixed(0)} m）`,
+      foot: lv.done ? '已經抵達據點' : `打撈 ${lv.salvage.taken}／${lv.salvage.all}　${lv.yiwen && lv.yiwen.lines > 0 ? `遺物 ${lv.yiwen.given}／${lv.yiwen.relics.length}　` : ''}據點還有 ${Math.max(0, lv.length - this.prog).toFixed(0)} m（直線 ${line.toFixed(0)} m）`,
     }
   }
 
@@ -1390,12 +1426,10 @@ export class SonarScene {
       while (dt > 1e-6) {
         const s = Math.min(dt, 1 / 30)
         this.bot?.drive(w)
-        this.talk?.drive(w)
         w.step(s)
-        this.talk?.step(w, s)
         dt -= s
       }
-    } else if (!this.live()) this.talk?.drop()
+    } else if (!this.live()) this.talk.drop()
     this.last = now
     this.saveMark()
     // 觸控的搶修：冰的裂痕癒合、按住重新開機充電（照世界走了多久：暫停的時候不動）；搖桿旁邊的提示、震動
@@ -1597,7 +1631,8 @@ export class SonarScene {
     // 鍵盤：要按的鍵、規則（keys.ts）；觸控：要做的手勢、在哪裡做（gesture-prompt.ts）。另一種的 CSS 藏起來
     if (inputMode() === 'keyboard') this.keys.update(w, this.stage.box, false)
     else this.gest.update(w, this.stage.box, this.touch.repair)
-    this.talk?.update(w, this.stage.box)
+    this.talk.update(w, this.stage.box, this.live())
+    this.yiwenMark.update(w, this.stage.box)
   }
 
   /**
@@ -1640,10 +1675,13 @@ export class SonarScene {
     const S = w.level?.salvage
     const seen = S !== undefined && (S.taken > 0 || S.found > 0)
     this.lootRow.classList.toggle('hidden', !seen)
-    if (seen) setText(this.loot, `${S.taken}／${S.items.length}` + (S.plates > 0 ? `　鋼板 ${S.plates}` : ''))
+    if (seen) setText(this.loot, `${S.taken}／${S.all}` + (S.plates > 0 ? `　鋼板 ${S.plates}` : ''))
+    this.relics.update(w)
     // 當機、斷電、電壓太高：小地圖整個暗掉，海圖也叫不出來（World.mapDown；電壓退到 VOLT_NOMAP 以下先恢復，比 ping 早）
     this.mapBtn.classList.toggle('dead', w.mapDown)
     this.switches.update(w)
+    // 觸控的燈按鈕：被異文抓住、放開的時候燈會自己關、自己開
+    this.touch.lightBtn.classList.toggle('on', s.light)
     // 自由探索、鍵盤：一開始的幾秒左下角提示按鍵（關卡的開場說明裡有）
     setText(this.hint, inputMode() === 'keyboard' && !w.level && w.t < HINT_T ? HINT : null)
     this.levelHud()
@@ -1702,7 +1740,7 @@ export class SonarScene {
     } else if (lv.coach) {
       // 新手關：現在該講的那一句（按著選單、還沒輪到的時候是空的）
       setText(this.banner, lv.coach.tip === TIP.NONE ? null : (kb ? COACH_KEYS : COACH_TOUCH)[lv.coach.tip])
-    } else if ((tip = this.eyesTip(kb)) !== null) {
+    } else if ((tip = this.eyesTip(kb) ?? this.relicTip(kb)) !== null) {
       setText(this.banner, tip)
     } else if (lv.eyes.length > 1 ? w.t < PACK_T && this.prog < PACK_R : w.t < INTRO_T && this.prog < INTRO_R) {
       // 開場只講要去哪裡，一行、開一下就收起來：按鍵在選單裡（鍵盤 Esc），危險、故障遇到的時候船上的圖標、按鍵提示（手勢）會教。

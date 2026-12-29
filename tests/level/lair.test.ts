@@ -26,7 +26,7 @@ function* along(L: Level, s0: number, s1: number, step: number): Generator<{ x: 
 }
 
 /** 有兩、三隻的關卡 */
-const PACKS = [7, 13, 15, 69]
+const PACKS = [13, 15, 35, 90]
 
 describe('千眼的窩：放在哪裡', () => {
   it('一關通常一隻，有時候兩隻（使用者決定的）；每一關都有，新手關沒有；同一個種子每次一樣', () => {

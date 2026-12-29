@@ -100,12 +100,20 @@ const PLACES: readonly Place[] = [
   { name: '帶電的礦石', pic: 'charge', key: '不要碰', note: '碰兩下就斷電。離遠一點，電會慢慢放掉' },
 ]
 
-/** 海怪（core/level/eyes.ts）：醒著的、咬過一口以後剩一隻小眼睛的各一張，要做的事剛好相反（慢慢離開、停下來） */
+/**
+ * 海怪。千眼（core/level/eyes.ts）：醒著的、咬過一口以後剩一隻小眼睛的各一張，要做的事剛好相反（慢慢離開、停下來）。
+ * 異文（core/level/yiwen.ts）：互助的，不咬人；怎麼說話遊戲裡一步一步都有提示，這裡只說幫牠做什麼、有什麼好處、不想幫怎麼辦
+ */
 const BEASTS: readonly Place[] = [
   {
     name: '千眼', pic: [['eyes', '聽到你了'], ['eyes-tail', '咬過以後']],
     key: ['按〔P〕關掉自動聲納，慢慢開過去', '點〔自動〕關掉自動聲納，慢慢開過去'],
     note: '聲納會吵醒牠。被咬了就停下來、不要發聲納，小眼睛就會跟丟；咬滿三口船就壞了',
+  },
+  {
+    name: '異文', pic: [['yiwen', '跟你說話'], ['yiwen-fire', '幫你打洞']],
+    key: '聽懂牠的話，幫牠找回三件東西',
+    note: '牠不咬人，看到你的燈就把船拉過去。找齊了給你一塊鋼板，還會打穿岩石開路。不想幫：關燈溜過去，或硬闖兩次就放你走',
   },
 ]
 
@@ -160,6 +168,12 @@ const ICONS: readonly Icon[] = [
 const EAR: Icon = {
   sign: ['◎', '━━━', '┃────'], tone: 'eyes', name: '船旁邊的眼睛', key: '不要超過 ┃，牠會聽到',
   note: '━ 是你現在多吵。眼睛綠的在睡，黃的在找，紅的來了',
+}
+
+/** 異文的東西怎麼找：圖標跟左上「遺物」那一行一樣（ui/yiwen-mark.ts） */
+const RELIC_ROW: Icon = {
+  sign: ['●))　▬◗　▬◗≡'], tone: 'alien', name: '左上的「遺物」', key: '發聲納、關燈、開燈，三種找法',
+  note: '大概在哪裡：看海圖上的圈。停在旁邊 2 秒撿起來，帶回去給牠',
 }
 
 const SCORE: readonly Icon[] = [
@@ -294,7 +308,8 @@ export class Manual {
       keys('mn-main only-kb', MAIN_KB), keys('mn-more only-kb', MORE_KB),
       keys('mn-main only-touch', MAIN_TOUCH), keys('mn-more only-touch', MORE_TOUCH))
     sec('地形', h('div', { class: 'mn-grid' }, ...PLACES.map(place)))
-    sec('海怪', h('div', { class: 'mn-grid' }, ...BEASTS.map(place), tile(EAR, EAR)))
+    const [eyes, yiwen] = BEASTS
+    sec('海怪', h('div', { class: 'mn-grid' }, place(eyes), tile(EAR, EAR), place(yiwen), tile(RELIC_ROW, RELIC_ROW)))
     sec('修船',
       h('div', { class: 'mn-grid mn-fixes' }, ...TROUBLES.map(trouble)),
       h('div', { class: 'mn-tiles mn-three' }, ...OTHERS.map((t) => tile(t))))

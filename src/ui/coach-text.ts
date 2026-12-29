@@ -40,6 +40,16 @@ export const TAIL_TOUCH = `停下來，點右下的「自動」關掉自動聲�
 export const TAIL_QUIET = `停下來、別發聲納，牠就找不到你${TAIL_WHY}`
 export const TAIL_WAIT = '牠跟丟了：先不要動\n等牠游遠、回去睡了再走'
 
+/**
+ * 第一次聽懂異文要什麼（core/level/yiwen.ts）：東西在哪裡、怎麼找、撿了以後怎麼辦，只教一次。
+ * 三種找法各是哪一件，看左上「遺物」那一行的圖標
+ */
+const SEEK_WHY = '\n聲納掃、關燈看、開燈照（左上的圖標），停 2 秒撿起來還牠'
+export const SEEK_KEYS = `牠弄丟了三件東西，都在這個大洞裡：按 Tab 看圈${SEEK_WHY}`
+export const SEEK_TOUCH = `牠弄丟了三件東西，都在這個大洞裡：點小地圖看圈${SEEK_WHY}`
+/** 東西還沒找齊就想走，被念力甩回來的時候（甩過兩次就不擋了，yiwen.ts 的 TOSS_MAX） */
+export const STAY = '牠不讓你走：牠弄丟的東西還沒找齊'
+
 export const COACH_TOUCH: Record<number, string> = {
   [TIP.MOVE]: '左手拖搖桿開船，往上面粉紅色箭頭的方向走\n玩過了：左上 ≡ → 選關',
   [TIP.PING]: '點右下的 PING 發聲納：聲波碰到岩壁會亮起來\n發完要充電 3 秒',

@@ -2,6 +2,7 @@
  * 試聽（?sounds）：每一種聲音一顆按鈕，不用真的開去火山、把船撞破才聽得到。按了沒開聲音的話會先打開。
  * 一直響著的底（火山、熱泉、進水、抽水機、馬達、閘門）按一下響三秒，這時候附近真的在響的先讓開
  */
+import { CHARGE_T } from '../core/level/yiwen'
 import { BED, type Sound } from '../platform/audio'
 import { bindTap } from '../platform/input'
 import { h } from './stage'
@@ -20,6 +21,19 @@ const tuneIn = (len: number) => (s: Sound): void => {
       s.good()
       window.clearInterval(tuning)
     }
+  }, 30)
+}
+
+/** 開砲蓄力：兩秒多蓄滿，接著開砲 */
+const chargeUp = (s: Sound): void => {
+  const t0 = performance.now()
+  window.clearInterval(tuning)
+  tuning = window.setInterval(() => {
+    const k = (performance.now() - t0) / 1000 / CHARGE_T
+    s.charge(k < 1 ? Math.max(0.01, k) : 0)
+    if (k < 1) return
+    s.beam()
+    window.clearInterval(tuning)
   }, 30)
 }
 
@@ -97,6 +111,13 @@ const SOUNDS: readonly [string, readonly [string, (s: Sound) => void][]][] = [
     ['對頻：調很久', tuneIn(8)],
     ['念力抓住船', (s) => s.seize()],
     ['聽懂了', (s) => s.heed()],
+    ['遠遠叫一聲', (s) => s.hum(0.54, 100)],
+    ['撿到遺物', (s) => s.relic()],
+    ['還牠第一件', (s) => s.give(1)],
+    ['還牠最後一件', (s) => s.give(3)],
+    ['甩回入口', (s) => s.fling()],
+    ['蓄力、開砲', chargeUp],
+    ['開砲', (s) => s.beam()],
   ]],
 ]
 

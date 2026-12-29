@@ -4,7 +4,7 @@
  *   echo   每個地形格（25 公分）的回波記憶：從最近幾個 ping 直接算出來（core/sonar.ts 的 updateEcho，CPU 版是一格一格累積的）
  *   light  每一格的探照燈：照在水裡的東西、照在岩石上、水裡看得到的光柱（core/render.ts 的 lightBeam）
  *   field  每個取樣點：海水、岩石（回波 + 探照燈）、聲納的波前、潛水艇（render.ts 的 base、ring、sub；core/sub.ts）
- *   sprite 海雪、魚的回波、魚、氣泡疊上去：只有比底下亮才蓋過去（用深度測試留下最亮的那個）
+ *   sprite 海雪、魚的回波、魚、氣泡疊上去：只有比底下亮才蓋過去（用深度測試留下最亮的那個）；千眼、異文最後，一定蓋過去
  *   codes  指定的字（魚 < >、小氣泡 o .）：每格一個，用 MAX 混色留下優先的那個
  *   cell   每一格：平均亮度、最亮的材質、要不要細分（core/field.ts 的 resolve），再挑字、上色（core/hifi.ts 的 paint）
  *   blur   光暈：每格發多少光，橫的、直的各模糊幾次（platform/calibrate.ts 的 boxBlur，邊緣外面當成 0）
@@ -21,7 +21,7 @@
 import { EDGE_REL, EDGE_T, OBJ, SX, SY } from '../../core/field'
 import { MAT, MAT_COUNT } from '../../core/grid'
 import { TILE } from '../../core/ocean'
-import { BAYER, CONTRAST, DOT_GAIN, DOT_ROUND, DOTS, DUO_BG, DUO_BG_MAX, PATTERN_GAIN, RES, VMAX } from '../../core/hifi'
+import { BAYER, CONTRAST, DOT_GAIN, DOT_ROUND, DOTS, DUO_BG, DUO_BG_MAX, PATTERN_GAIN, RES, RUNES, VMAX } from '../../core/hifi'
 import {
   BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
   CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, PL_BASE, PL_FAT, PL_FLICK, PL_HOT, PL_K,
@@ -43,6 +43,7 @@ import {
 } from '../../core/level/env'
 import { NBUB, NEYE } from '../../core/level/eyes'
 import { EYES_ECHO, EYES_ECHO_MAX, EYES_ECHO_T, EYES_GRAIN, EYES_MAT, EYES_REACH, EYES_SEED, EYES_SOFT, EYES_TEX, RIM_W } from '../../core/level/eyeskin'
+import { DASH, LH, LW, PART_Q, RING_X, RING_Y, RUNE_ROW, RUNE_TEX, YW_AT } from '../../core/level/yiwenskin'
 import { FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_SEED, FROST_TILE, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from '../../core/level/ice'
 import { RELIEF_M } from '../../core/level/relief'
 import { ICE_THRU, ICICLE, SHEET_M, WALL, WALL_CAP } from '../../core/level/icewall'
@@ -76,6 +77,7 @@ const int OBJ_ROCK = ${OBJ.ROCK};
 const int OBJ_SUB = ${OBJ.SUB};
 const int OBJ_BOMB = ${OBJ.BOMB};
 const int OBJ_BEAST = ${OBJ.BEAST};
+const int OBJ_ALIEN = ${OBJ.ALIEN};
 const int SX = ${SX};
 const int SY = ${SY};
 const float TEX = ${f(TEX)};
@@ -2737,7 +2739,7 @@ vec2 rockAt(vec2 P, float mps, float beam) {
 /**
  * 一個 shader 畫好幾種東西（u_kind）：0 海雪（一個點）、1 魚的回波（一個圓）、2 魚（一個點）、3 氣泡（小的一個點、大的一圈）、
  * 4 熔岩碎塊（一個點）、5 火山彈（一塊石頭）、6 冰晶（一個點）、7 火山彈後面的氣泡（一個點，或 2 × 2）、
- * 8 千眼的身體（一隻一塊）、9 千眼的眼睛（一隻眼睛一塊）。
+ * 8 千眼的身體（一隻一塊）、9 千眼的眼睛（一隻眼睛一塊）、10～15 異文（ALIEN_QUAD）。
  * 位置、亮度在這裡（頂點）算；每個取樣點要看的條件（是不是海水、在不在圓裡）、石頭的表面在 SPRITE_FRAG
  */
 const SPRITE_COMMON = HEAD + consts() + NOISE + PINGS + ENV_U + `
@@ -3186,11 +3188,184 @@ vec2 eyesEye(float x, float y, float lit) {
 }
 `
 
+/**
+ * 異文（level/yiwenskin.ts 的 packYiwen）的第 id 塊：中間在哪裡、往兩個方向各伸出多遠（公尺，x 離畫面左邊；邊、激光是斜的長方形）。
+ * u_kind：10 念力那一圈、11 壞掉的畫面、12 邊（一條一塊）、13 頂點（一顆一塊）、14 字（身體中間的大字、三件遺物）、15 激光。
+ * v_v 是深度：CPU 版後畫的蓋住先畫的，這裡照那個順序一個比一個近，全部都比千眼以外的小東西近
+ */
+const ALIEN_QUAD = `
+bool alienQuad(int id, out vec2 C, out vec2 A, out vec2 B) {
+  v_v = 0.0;
+  v_m = 0;
+  v_s = vec4(0.0, 0.0, 0.0, float(u_kind));
+  v_code = 0;
+  v_r0 = v_r1 = v_r2 = v_r3 = vec4(0.0);
+  v_rn = 0;
+  C = A = B = vec2(0.0);
+  float pad = 0.5 * u_mps;
+  vec4 T = dataAt(${YW_AT.HEAD + 1}); // 光多亮、t × 1.4、t × 0.35、出現了幾成
+  if (u_kind == 10) {
+    vec4 G = dataAt(${YW_AT.RING});
+    v_r0 = G;
+    v_r1 = T;
+    v_v = 0.505;
+    C = G.xy;
+    A.x = ${f(RING_X)};
+    B.y = ${f(RING_Y)};
+    return true;
+  }
+  if (u_kind == 11) {
+    vec4 H = dataAt(${YW_AT.HEAD});
+    v_r0 = H;
+    v_r1 = T;
+    v_v = 0.5;
+    C = H.xy;
+    A.x = B.y = H.z;
+    return true;
+  }
+  if (u_kind == 12) {
+    vec4 E = dataAt(${YW_AT.EDGE} + 2 * id);
+    vec4 Q = dataAt(${YW_AT.EDGE + 1} + 2 * id);
+    int iq = int(Q.w);
+    vec2 d = E.zw - E.xy;
+    float L2 = max(1e-6, dot(d, d));
+    float len = sqrt(L2);
+    v_m = iq & 63;
+    v_s.xyz = Q.yzx;
+    v_r0 = vec4(E.xy, d);
+    v_r1 = vec4(L2, float(id) * 0.381, fract(Q.w) / ${f(PART_Q)}, 0.0);
+    v_v = 0.498 - 0.0005 * float(iq >> 6);
+    C = 0.5 * (E.xy + E.zw);
+    A = d / len * (0.5 * len + Q.x + pad);
+    B = vec2(-d.y, d.x) / len * (Q.x + pad);
+    return true;
+  }
+  if (u_kind == 13) {
+    vec4 P = dataAt(${YW_AT.VERT} + id);
+    v_r0 = P;
+    v_s.x = 0.8 * T.w;
+    v_v = 0.44 - 0.0002 * float(id);
+    C = P.xy;
+    A.x = B.y = P.z + pad;
+    return true;
+  }
+  if (u_kind == 14) {
+    vec4 R = dataAt(${YW_AT.RUNE} + 2 * id);
+    vec4 Q = dataAt(${YW_AT.RUNE + 1} + 2 * id);
+    if (R.w < 0.0 || (Q.x <= 0.01 && Q.y <= 0.01)) return false;
+    v_r0 = R;
+    v_r1 = Q;
+    v_v = 0.42 - 0.002 * float(id);
+    C = R.xy;
+    A.x = 0.5 * R.z + pad;
+    B.y = R.z + pad;
+    return true;
+  }
+  vec4 S = dataAt(${YW_AT.BEAM});
+  vec4 Q = dataAt(${YW_AT.BEAM + 1}); // 多亮、一半多寬、流到哪裡、最外面離中間多遠
+  vec2 d = S.zw - S.xy;
+  float len = length(d);
+  if (len < 0.5) return false;
+  d /= len;
+  v_r0 = vec4(S.xy, d);
+  v_r1 = vec4(Q.xyz, len);
+  v_v = 0.4;
+  C = 0.5 * (S.xy + S.zw);
+  A = d * (0.5 * len + pad);
+  B = vec2(-d.y, d.x) * (Q.w + pad);
+  return true;
+}
+`
+
+/** 異文的一個取樣點（level/yiwenskin.ts 的 ring、tear、edges、verts、letter、shine，公式要一樣）：回傳亮度、材質 + 64 × 是什麼（亮度是負的 = 這裡沒有） */
+const ALIEN_AT = `
+vec2 alienPut(float lit, float a, int m, float g, int gm, int o) {
+  float v = a * lit;
+  return vec2(v + g, float((g > v ? gm : m) + 64 * o));
+}
+vec2 alienAt(vec2 P, float lit) {
+  const vec2 NO = vec2(-1.0, 0.0);
+  int kind = int(v_s.w + 0.5);
+  vec2 d = P - v_r0.xy;
+  if (kind == 12) {
+    // 邊：缺的那一份斷成一截一截
+    float h = clamp(dot(d, v_r0.zw) / v_r1.x, 0.0, 1.0);
+    vec2 e = d - v_r0.zw * h;
+    if (dot(e, e) >= v_s.z * v_s.z) return NO;
+    float p = v_r1.z;
+    if (p < 0.99 && fract(h * ${f(DASH)} + v_r1.y) > 0.4 + 0.6 * p) return NO;
+    return alienPut(lit, v_s.x, M_ZAP, v_s.y, v_m, OBJ_ALIEN);
+  }
+  if (kind == 13) {
+    float q = length(d) / v_r0.z;
+    return q < 1.0 ? alienPut(lit, v_s.x, M_BEACON, v_r0.w * (1.0 - 0.4 * q), M_BEACON, OBJ_ALIEN) : NO;
+  }
+  if (kind == 11) {
+    float R = v_r0.z;
+    if (R * R - d.y * d.y <= 0.0) return NO;
+    int step = int(v_r0.w + 0.5);
+    float h = hash2(int(floor(d.y / (6.0 * u_mps))), step, 104);
+    float off = h > 0.8 ? (h - 0.9) * 60.0 * u_mps : 0.0;
+    float D = length(d);
+    float k = 1.0;
+    if (D > 0.72 * R - 5.0) {
+      if (D > R) return NO;
+      float edge = R * (0.72 + 0.28 * vnoise2(atan(d.y, d.x) * 2.4 + 9.0, v_r1.z, 103));
+      if (D > edge) return NO;
+      k = min(1.0, (edge - D) / 5.0);
+    }
+    float n = vnoise2((d.x + off) * 0.55, d.y * 0.55 - v_r1.y, 105);
+    bool spark = hash2(int(floor((d.x + off) / (2.0 * u_mps))), int(floor(d.y / (4.0 * u_mps))) * 31 + step, 106) > 0.99;
+    return alienPut(lit, k * 0.05 * n, M_PLASMA, k * (0.09 * n * n * n + (spark ? 0.4 : 0.0) + (h > 0.8 ? 0.05 : 0.0)) * v_r1.x,
+      spark ? M_BEACON : h > 0.8 ? M_LUME : M_PLASMA, OBJ_ALIEN);
+  }
+  if (kind == 10) {
+    float e = 1.0 - abs(length(d / vec2(${f(RING_X)}, ${f(RING_Y)})) - 0.82) / 0.18;
+    if (e <= 0.0) return NO;
+    float g = v_r0.z * e * (0.05 + 0.9 * max(0.0, vnoise2(d.x * 0.3 - v_r0.w, d.y * 0.45, 311) - 0.55));
+    return g < 0.03 ? NO : alienPut(lit, 0.0, M_PLASMA, g * v_r1.x, M_PLASMA, OBJ_ALIEN);
+  }
+  if (kind == 14) {
+    // 字的小圖（packRune）：一格 2 位元，一個 float 12 格、一個像素 48 格
+    int b = int(floor((0.5 - d.y / (2.0 * v_r0.z)) * ${f(LH)}));
+    int c = int(floor((d.x / v_r0.z + 0.5) * ${f(LW)}));
+    if (b < 0 || b >= ${LH} || c < 0 || c >= ${LW}) return NO;
+    int n = int(v_r0.w + 0.5);
+    int q = (b * ${LW} + c) / 12;
+    int bits = int(texelFetch(u_data, ivec2((n % ${RUNE_ROW}) * ${RUNE_TEX} + q / 4, textureSize(u_data, 0).y - 1 - n / ${RUNE_ROW}), 0)[q % 4]);
+    int v = (bits >> (2 * ((b * ${LW} + c) % 12))) & 3;
+    if (v == 0) return NO;
+    float k = v == 2 ? 1.0 : v_r1.w > 0.5 ? 0.7 : 0.0;
+    return alienPut(lit, v_r1.x * k, M_BEACON, v_r1.y * k, M_BEACON, int(v_r1.z + 0.5));
+  }
+  // 激光：中間很亮的一條，往外慢慢暗掉，光順著它往前流
+  float u = dot(d, v_r0.zw);
+  if (u < 0.0 || u > v_r1.w) return NO;
+  float s = d.y * v_r0.z - d.x * v_r0.w;
+  float e = abs(s) / v_r1.y;
+  float n = vnoise2(u * 0.13 - v_r1.z, s * 0.5 + 40.0, 131);
+  float g = v_r1.x * (e < 1.0 ? 1.35 + 0.9 * n : (0.5 + 0.9 * n) * exp(-1.5 * (e - 1.0)));
+  int m = e < 0.75 ? M_BEACON : n > 0.55 ? M_ZAP : M_PLASMA;
+  return g < 0.05 ? NO : alienPut(lit, 0.0, m, g, m, OBJ_ALIEN);
+}
+`
+
 /** 疊到取樣點上：點（海雪、魚）、方塊（魚的回波、氣泡；6 個頂點一個方塊） */
-export const SPRITE_VERT = SPRITE_COMMON + `
+export const SPRITE_VERT = SPRITE_COMMON + ALIEN_QUAD + `
 uniform bool u_quads;
 void main() {
   gl_PointSize = 1.0;
+  if (u_kind >= 10) {
+    int cn = gl_VertexID % 6;
+    vec2 C, A, B;
+    if (!alienQuad(gl_VertexID / 6, C, A, B)) {
+      gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
+      return;
+    }
+    vec2 at = C + A * (cn == 1 || cn == 2 || cn == 4 ? 1.0 : -1.0) + B * (cn == 2 || cn == 4 || cn == 5 ? 1.0 : -1.0);
+    gl_Position = vec4(vec2(at.x, u_y0 - at.y) / u_mps / vec2(u_sN) * 2.0 - 1.0, 0.0, 1.0);
+    return;
+  }
   int id = u_quads ? gl_VertexID / 6 : gl_VertexID;
   ivec2 k;
   int n;
@@ -3224,12 +3399,19 @@ flat in int v_m;
 flat in vec4 v_s;
 flat in int v_code;
 out vec4 o;
-` + ROCK_AT + EYES_AT + `
+` + ROCK_AT + EYES_AT + ALIEN_AT + `
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float v = v_v;
   if (v_s.w > 2.5) {
     if ((int(texelFetch(u_field, p, 0).g + 0.5) >> 6) != OBJ_WATER) discard;
+    if (v_s.w > 9.5) {
+      vec2 R = alienAt(vec2((float(p.x) + 0.5) * u_mps, u_y0 - (float(p.y) + 0.5) * u_mps), min(1.1, texelFetch(u_light, ivec2(p.x / SX, p.y / SY), 0).r * 3.2));
+      if (R.x < 0.0) discard;
+      gl_FragDepth = v_v;
+      o = vec4(R, 0.0, 0.0);
+      return;
+    }
     if (v_s.w < 3.5) {
       // 火山彈：實心的，再暗也蓋住後面的東西（材質多記一個 OBJ_BOMB）；比所有小東西都近，兩顆疊在一起的話號碼大的在前面
       vec2 at = vec2((float(p.x) + 0.5) * u_mps - v_s.x, u_y0 - (float(p.y) + 0.5) * u_mps - v_s.y);
@@ -3302,7 +3484,7 @@ uniform sampler2D u_codes;
 uniform sampler2D u_ramp;  // RES + 1：亮度字、亮度、墨水量曲線
 uniform sampler2D u_shape; // 形狀比對的字：第 0、1 列是 8 個區域的墨水，第 2 列是字的編號
 uniform sampler2D u_ink;   // 每個字的墨水量
-uniform sampler2D u_pat;   // 點字、方塊：圖樣 → 字；雙色字：哪幾個取樣點亮 → 字
+uniform sampler2D u_pat;   // 第 0 列：點字、方塊是圖樣 → 字，雙色字是哪幾個取樣點亮 → 字；第 1 列：外星字從淡到濃
 uniform int u_nShape;
 uniform bool u_pattern;
 uniform bool u_duo;        // 雙色字：每格多一個背景色（oBg）
@@ -3315,6 +3497,7 @@ uniform float u_emi;       // 過載斷電的電波紋（World.emi；0 = 沒有�
 uniform float u_emiT;      // 世界的時間（電波紋捲動）
 uniform ivec2 u_emiN;      // 取樣點有幾欄、幾列（電波紋照畫面的比例畫）
 uniform int u_dots;        // 圓點（千眼）的第一個字（core/hifi.ts 的 DOTS0）；0 = 畫面上沒有千眼
+uniform bool u_runes;      // 畫面上有異文（外星字）
 uniform int u_emiK;        // 雪花擲到第幾次（floor(t × EMI_HZ)，CPU 先算好：float 的 t 剛好在整數邊上的時候兩邊才會一樣）
 layout(location = 0) out vec4 oCell; // 字的編號（低、高 8 位元）、材質
 layout(location = 1) out vec4 oRgb;
@@ -3392,7 +3575,8 @@ void main() {
   bool mixed = false;
   bool solid = false;
   int o0 = 0;
-  int nBeast = 0; // 幾個取樣點是千眼、岩石
+  int nBeast = 0; // 幾個取樣點是千眼、異文、岩石
+  int nAlien = 0;
   int nRock = 0;
   vec4 EV = vec4(0.0);
   vec4 SK = vec4(0.0);
@@ -3508,14 +3692,15 @@ void main() {
     else if (ob != o0) mixed = true;
     if (ob == OBJ_SUB) solid = true;
     else if (ob == OBJ_BEAST) nBeast++;
+    else if (ob == OBJ_ALIEN) nAlien++;
     else if (ob == OBJ_ROCK) nRock++;
   }
   float vq = sum / 8.0;
   int mt = sm[best];
   vec3 pc = u_pal[mt];
   bool edge = hi > 0.05 && (mixed || hi - lo > max(${f(EDGE_T)}, ${f(EDGE_REL)} * hi));
-  if (u_dots > 0 && nBeast > 0 && nBeast >= nRock && !solid) {
-    // 千眼：上下兩個圓點，大小照亮度（level/eyeskin.ts 的 mark、hifi.ts 的 paintAlt，公式要一樣）
+  bool runes = u_runes && nAlien > 0 && nAlien >= nRock && !solid;
+  if (runes || (u_dots > 0 && nBeast > 0 && nBeast >= nRock && !solid)) {
     float top = 0.0;
     float bot = 0.0;
     float ws = 0.0;
@@ -3528,6 +3713,21 @@ void main() {
       if (s < 4) top += x * 0.25;
       else bot += x * 0.25;
     }
+    if (runes) {
+      // 異文：照亮度挑差不多濃的外星字，每一格各自慢慢換字（level/yiwenskin.ts 的 mark、hifi.ts 的 paintAlt，公式要一樣）
+      float v = 0.5 * (max(0.0, hi) + 0.5 * (top + bot));
+      if (v < 0.035) {
+        put(0, mt, vec3(0.0), 0.0);
+        return;
+      }
+      float h = hash2(c.x, c.y, 911);
+      int slot = int(floor(u_emiT * (0.35 + 0.9 * h) + 17.0 * h));
+      float r = pow(min(1.0, v), 0.8) * ${f(RUNES - 1)} + (hash2(c.x + 977 * slot, c.y, 912) - 0.5) * 11.0;
+      int g = clamp(int(floor(r + 0.5)), 0, ${RUNES - 1});
+      put(int(texelFetch(u_pat, ivec2(g, 1), 0).r + 0.5), mt, col / ws, edgeTone(min(1.1, v * 1.25)));
+      return;
+    }
+    // 千眼：上下兩個圓點，大小照亮度（level/eyeskin.ts 的 mark、hifi.ts 的 paintAlt，公式要一樣）
     int g = dotSize(top) * ${DOTS} + dotSize(bot);
     put(g == 0 ? 0 : u_dots + g, mt, col / ws, g == 0 ? 0.0 : 0.42 + 0.58 * pow(clamp(hi, 0.0, 1.0), 0.6));
     return;
