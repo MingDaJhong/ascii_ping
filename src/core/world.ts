@@ -286,6 +286,9 @@ const KICK_V = 56
 const KICK_W = 20
 const KICK_D = 4.5
 const BITE_V = 7
+/** 用船身撞井主一次：船殼少多少（被千眼咬一口的一半多一點）、被彈開多快（公尺／秒） */
+const RAM_DENT = 0.18
+const RAM_BACK = 9
 /**
  * 螺旋槳打到、磨到岩石（碰撞框船尾螺旋槳那幾個圓碰到岩壁的時候螺旋槳在轉）：磨損 propWear（0～1）滿了就壞（fault.ts 的 PROP）。
  * 一直磨：每秒 PROP_GRIND × 油門（全速大約 1 秒多就打壞）；油門 PROP_IDLE 以下（慢慢轉）不算。
@@ -415,6 +418,10 @@ export class World {
   alien: Alien | null = null
   /** 被牠的念力抓著：拖過岩壁不算撞到（不扣船殼、不磨螺旋槳，不是玩家開的） */
   held = false
+  /** 被井主拖進夢裡、用觸手送著走（level/lord.ts）：聲納發不出去、燈不亮，放開以後照玩家原來的設定 */
+  get muffled(): boolean {
+    return this.level?.lord?.busy ?? false
+  }
   /** 畫面晃動（公尺，加在鏡頭上；火山噴發） */
   readonly shake = { x: 0, y: 0 }
   /** 這一步環境對潛水艇做了什麼（level/env.ts 的 hazardAt；儀表、測試看） */
@@ -982,7 +989,7 @@ export class World {
 
   /** 發一個 ping（太密的話不發、系統當機、進水斷電的時候發不出去，回傳 false） */
   ping(): boolean {
-    if (this.level?.done || this.faults.has(FAULT.POWER) || this.powerless || this.jammed) return false
+    if (this.level?.done || this.faults.has(FAULT.POWER) || this.powerless || this.jammed || this.muffled) return false
     const wait = this.pingWait
     if (wait > 0) {
       if (wait <= PING_BUF) this.pingQ = true
@@ -1000,7 +1007,7 @@ export class World {
 
   /** 探照燈的燈頭現在亮不亮：引擎熄火的時候電壓不穩，一閃一閃（船頭轉向鏡頭的時候燈面整個亮在眼前） */
   get lampOn(): boolean {
-    if (!this.sub.light || this.powerless || this.faults.has(FAULT.POWER)) return false
+    if (!this.sub.light || this.powerless || this.faults.has(FAULT.POWER) || this.muffled) return false
     return this.stall <= 0 || hash1(Math.floor(this.t * 11), 977) > 0.45
   }
 
@@ -1120,11 +1127,12 @@ export class World {
     // 關卡沒有自動駕駛（manualUntil 一直是 Infinity）：放開就停在原地，不會被自由探索的自動駕駛接手開走
     if ((input.x !== 0 || input.y !== 0) && !this.level) this.manualUntil = t + World.MANUAL_HOLD
     this.alien?.drive(this)
+    this.level?.lord?.drive(this)
 
     const F = this.faults
     // 過關了：自動進港（不再受海流、碰撞、故障影響）
     if (this.level?.done) this.berth(dt)
-    else if (this.alien?.carry(this, dt)) this.adrift(dt)
+    else if (this.alien?.carry(this, dt) || this.level?.lord?.carry(this, dt)) this.adrift(dt)
     else {
       let throttle: number
       let lift: number
@@ -1264,6 +1272,12 @@ export class World {
         this.shake.y -= this.kickY * k
       }
     } else this.shake.x = this.shake.y = 0
+    // 井主：越瘋畫面越站不穩，慢慢晃（好幾秒一趟，不是抖）
+    const mad = this.level?.lord?.san ?? 0
+    if (mad > 0.1) {
+      this.shake.x += 2.6 * mad * mad * Math.sin(t * 0.83)
+      this.shake.y += 1.7 * mad * mad * Math.sin(t * 1.21 + 1)
+    }
     this.alien?.step(this, dt)
     // 地形：附近（含聲納的範圍）先算好，太遠的丟掉。一塊要算十幾毫秒，所以每一步只算一點（大約 1.5 毫秒）。
     // 有背景執行緒在算的話，開得快的時候往前多要幾塊（每秒幾公尺 × 5 秒，最多 120 公尺）：背景執行緒有更多時間算，
@@ -1672,6 +1686,24 @@ export class World {
     // 有鋼板的話擋下來，不算咬壞
     this.wreck(MAUL_ROUNDS)
     if (this.wrecked) this.mauls++
+  }
+
+  /** 用船身撞井主（level/lord.ts）：被彈回來，船殼少一截。nx：往哪邊彈；v：撞得多快 */
+  rammed(nx: number, v: number): void {
+    const s = this.sub
+    this.kickX = nx * KICK_R * 0.8
+    this.kickY = 0
+    this.kickT = this.t
+    s.vx = nx * RAM_BACK
+    s.throttle = 0
+    this.jolt = 1.3
+    this.burst(16, 1)
+    this.damage(RAM_DENT, v)
+  }
+
+  /** 被井主的觸手拍碎（解夢失敗）：跟被千眼咬滿三口一樣，要補兩輪；有鋼板的話擋下來 */
+  crushed(): void {
+    this.wreck(MAUL_ROUNDS)
   }
 
   /** 火山現在打不壞船嗎：噴穿的洞剛修好、水還沒抽完，或鋼板剛擋下來（見 WRECK_JET；撞岩壁照樣會壞） */

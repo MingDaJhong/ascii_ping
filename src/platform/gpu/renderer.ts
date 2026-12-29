@@ -27,6 +27,8 @@ import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NCRATE, NFLOE, NLUME, NVEIL, NV
 import { type Eyes, NEYE } from '../../core/level/eyes'
 import { EYES_MAX, EYES_TEX, eyesIn, eyesLum, packEyes } from '../../core/level/eyeskin'
 import { puffsFor, SITES } from '../../core/level/rock'
+import { FC, FR, HC, HR } from '../../core/level/lordcloth'
+import { LORD_TEX, LordPose, lordIn, NLOOK, NSEG, packLord } from '../../core/level/lordskin'
 import { type Look, NE, NV, packRune, packYiwen, PARTS, RUNE0, RUNE_N, RUNE_ROW, RUNE_TEX, YW_TEX, yiwenIn, yiwenLum } from '../../core/level/yiwenskin'
 import { FROST_N, FROST_TILE, ICE_Q } from '../../core/level/ice'
 import { iceTable, SHEET_N, type WallMap } from '../../core/level/icewall'
@@ -47,10 +49,13 @@ import {
 
 /** 沒有破洞的裂縫（SubPose.crack 沒寫的時候傳這個） */
 const NO_CRACK = new Float32Array(4 * CRACKS)
-/** u_data 一列幾個（魚的回波、魚、氣泡、千眼、異文排在一起） */
+/** u_data 一列幾個（魚的回波、魚、氣泡、千眼、異文、井主排在一起） */
 const DATA_W = 1024
 const DATA_N = Blips.MAX + FISH_MAX + Bubbles.MAX + EYES_MAX * EYES_TEX + YW_TEX
-const DATA_H = Math.ceil(DATA_N / DATA_W)
+/** 每一格都要傳的有幾列；井主的資料（一整件斗篷）另外從下一列開始，畫面上有牠才傳 */
+const DATA_H0 = Math.ceil(DATA_N / DATA_W)
+const DATA_H1 = Math.ceil(LORD_TEX / DATA_W)
+const DATA_H = DATA_H0 + DATA_H1
 /** 同一張貼圖的最後幾列放外星字的小圖（異文身體中間的字、遺物；貼圖的位置用滿了，不能再多一張），用到哪個字才傳哪個 */
 const RUNE_H = Math.ceil(RUNE_N / RUNE_ROW)
 const AT_BLIP = 0
@@ -58,6 +63,7 @@ const AT_FISH = Blips.MAX
 const AT_BUBBLE = Blips.MAX + FISH_MAX
 const AT_EYES = AT_BUBBLE + Bubbles.MAX
 const AT_ALIEN = AT_EYES + EYES_MAX * EYES_TEX
+const AT_LORD = DATA_H0 * DATA_W
 const MAX_PAL = MAT_COUNT // u_pal 的大小（跟 glsl.ts 一樣照 MAT 的種類數）
 /**
  * 地形塊一次傳給 GPU 幾列（一段；一塊 257 列，兩段）。一塊是 0.5 MB 的浮點數貼圖，手機上畫面邊上好幾塊同一格一起傳會卡
@@ -198,8 +204,10 @@ export class GpuRenderer {
   private readonly aim = makeAim()
   private beamBuf = new Float32Array(BEAM_RAYS)
   // 魚的回波、魚、氣泡、千眼、異文
-  private dataBuf = new Float32Array(DATA_W * DATA_H * 4)
+  private dataBuf = new Float32Array(DATA_W * DATA_H0 * 4)
+  private readonly lordBuf = new Float32Array(DATA_W * DATA_H1 * 4)
   private readonly eyes: Eyes[] = []
+  private readonly lordPose = new LordPose()
   /** 哪幾個外星字的小圖傳過了 */
   private readonly runeUp = new Uint8Array(RUNE_N)
   private readonly runeBuf = new Float32Array(RUNE_TEX * 4)
@@ -751,7 +759,12 @@ export class GpuRenderer {
       this.syncRune(alien.rune)
       for (let k = 0; k < PARTS; k++) this.syncRune(alien.relics[k].rune)
     }
-    this.upload('data', 0, 0, DATA_W, DATA_H, d)
+    const lord = lordIn(w, this.lordPose, x0, x0 + viewW, y0 - viewH, y0)
+    this.upload('data', 0, 0, DATA_W, DATA_H0, d)
+    if (lord) {
+      packLord(this.lordPose, x0, this.lordBuf, 0)
+      this.upload('data', 0, DATA_H0, DATA_W, DATA_H1, this.lordBuf)
+    }
 
     // ── 輸出的貼圖（大小跟著畫面） ──
     const EW = Math.ceil(viewW / TEX) + 4
@@ -896,6 +909,13 @@ export class GpuRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, 6 * nEyes * NEYE)
     }
     if (alien) this.alien(ps, alien)
+    if (lord) {
+      ps.i('u_quads', 1).i('u_dataAt', AT_LORD)
+      this.quads(ps, 20, HC * (HR - 1))
+      this.quads(ps, 18, FC * (FR - 1))
+      this.quads(ps, 17, NSEG)
+      this.quads(ps, 19, NLOOK)
+    }
     gl.disable(gl.DEPTH_TEST)
 
     // 5. 指定的字（魚、小氣泡）：每格留下最優先的

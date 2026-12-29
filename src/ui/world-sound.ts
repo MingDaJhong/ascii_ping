@@ -12,6 +12,7 @@
 import { FAULT, NFAULT } from '../core/fault'
 import { newVentNow, newVolcNow, ventNow, volcNow } from '../core/level/env'
 import { BODY_MID } from '../core/level/plan'
+import { LORD, type Lord } from '../core/level/lord'
 import { YW, type Yiwen } from '../core/level/yiwen'
 import type { World } from '../core/world'
 import { BED, NBED, type Sound } from '../platform/audio'
@@ -74,6 +75,12 @@ export class WorldSound {
   private crushT = 0
   private dragT = 0
   private charging = false
+  // 井主：現在在做什麼、硬灌、答對、答錯；下一次心跳
+  private lordS = 0
+  private gulpT = 0
+  private okT = 0
+  private wrongT = 0
+  private lordBeat = 0
   /** 下一次無線電、悶響是什麼時候（世界時間） */
   private radioAt = 0
   private farAt = 0
@@ -95,6 +102,9 @@ export class WorldSound {
     this.calls = Y?.calls ?? 0
     this.tossed = Y?.tossed ?? 0
     this.relicT = this.giveT = this.fireT = this.gripT = this.crushT = this.dragT = w.t
+    this.lordS = w.level?.lord?.state ?? 0
+    this.gulpT = this.okT = this.wrongT = w.t
+    this.lordBeat = w.level?.lord?.beats ?? 0
     this.radioAt = w.t + 9
     this.farAt = w.t + 20
     this.quiet()
@@ -266,6 +276,7 @@ export class WorldSound {
       S.mark()
     }
     if (lv.yiwen) this.alien(w, lv.yiwen)
+    if (lv.lord) this.lord(w, lv.lord)
     // 終點：基地應答、閘門開關、鎖上
     if (lv.done && !this.done) S.mark()
     this.done = lv.done
@@ -273,6 +284,37 @@ export class WorldSound {
       if (lv.gateDir !== 0) S.gate(lv.gateDir > 0)
       else S.slam(lv.gate < 0.5, lv.berthed)
       this.gateDir = lv.gateDir
+    }
+  }
+
+  /** 井主：越瘋心跳越快越大聲；硬灌、拖進夢裡、答對答錯、拍碎、送船（先借用別人的聲音，之後重做音效的時候再換） */
+  private lord(w: World, L: Lord): void {
+    const S = this.sound
+    const was = this.lordS
+    if (L.state !== was) {
+      this.lordS = L.state
+      if (L.state === LORD.STALK && was === LORD.AWAY) S.distant()
+      else if (L.state === LORD.DREAM) S.seize()
+      else if (L.state === LORD.CARRY) S.fling()
+      else if (was === LORD.CRUSH) S.bite()
+      else if (L.state === LORD.LEAVE && was === LORD.DREAM) S.heed()
+    }
+    if (L.gulpT > this.gulpT || L.pourT > this.gulpT) {
+      this.gulpT = w.t
+      S.stir(0)
+    }
+    if (L.okT > this.okT) {
+      this.okT = L.okT
+      S.good()
+    }
+    if (L.wrongT > this.wrongT) {
+      this.wrongT = L.wrongT
+      S.bad()
+    }
+    // 跟畫面四周的暗角同一下（ui/lord-mark.ts 的 MadView）
+    if (L.beats !== this.lordBeat) {
+      this.lordBeat = L.beats
+      if (L.san > 0) S.beat(0.3 + 0.7 * L.san)
     }
   }
 

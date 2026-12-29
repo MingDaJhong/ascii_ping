@@ -24,13 +24,20 @@ function validYiwen(v: unknown): boolean {
   return !!y && [y.lines, y.tossed, y.held].every(num) && [y.given, y.found].every(nums) && typeof y.open === 'boolean'
 }
 
+/** 井主（跟上面一樣，沒有也算對） */
+function validLord(v: unknown): boolean {
+  if (v === undefined) return true
+  const y = v as Partial<NonNullable<Progress['lord']>> | null
+  return !!y && [y.san, y.booze, y.grudge].every(num) && typeof y.over === 'boolean'
+}
+
 /** 存的東西看得懂嗎（別的版本、被改壞的都當成沒有） */
 function valid(v: unknown): v is Saved {
   const s = v as Partial<Saved> | null
   const p = s?.p as Partial<Progress> | undefined
   return !!s && !!p && num(s.seed) && s.seed >= 1 &&
     [p.k, p.x, p.y, p.t, p.dent, p.belly, p.wear, p.plates, p.total, p.repaired, p.blackouts, p.shutdowns, p.wrecks, p.mauls, p.shocks].every(num) &&
-    [p.taken, p.found, p.seen, p.bites, p.dead ?? []].every(nums) && typeof p.light === 'boolean' && typeof p.autoPing === 'boolean' && validYiwen(p.yiwen)
+    [p.taken, p.found, p.seen, p.bites, p.dead ?? []].every(nums) && typeof p.light === 'boolean' && typeof p.autoPing === 'boolean' && validYiwen(p.yiwen) && validLord(p.lord)
 }
 
 /** 上次的進度（沒有、看不懂是 null） */

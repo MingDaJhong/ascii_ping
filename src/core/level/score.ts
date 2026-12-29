@@ -33,7 +33,7 @@ export interface Result {
 
 export function resultOf(w: World): Result {
   const lv = w.level!
-  const time = w.t - (lv.yiwen?.heldT ?? 0)
+  const time = w.t - (lv.yiwen?.heldT ?? 0) - (lv.lord?.heldT ?? 0)
   const par = lv.length / lv.def.pace
   const breaches = w.faults.seen[FAULT.BREACH]
   const loot = lv.salvage.taken

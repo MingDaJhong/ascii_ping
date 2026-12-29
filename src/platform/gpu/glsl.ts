@@ -43,6 +43,8 @@ import {
 } from '../../core/level/env'
 import { NBUB, NEYE } from '../../core/level/eyes'
 import { EYES_ECHO, EYES_ECHO_MAX, EYES_ECHO_T, EYES_GRAIN, EYES_MAT, EYES_REACH, EYES_SEED, EYES_SOFT, EYES_TEX, RIM_W } from '../../core/level/eyeskin'
+import { FC, FOLD, FR, HC, HOOD0, LIP, WARP } from '../../core/level/lordcloth'
+import { CLOTH_SEED, DEPTH as LORD_Z, EYE as LORD_EYE, GAP, LID, LORD_AT as LD, WIDE } from '../../core/level/lordskin'
 import { CANNON, DASH, DUST, LH, LW, PART_Q, RUNE_ROW, RUNE_TEX, YW_AT } from '../../core/level/yiwenskin'
 import { FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_SEED, FROST_TILE, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from '../../core/level/ice'
 import { RELIEF_M } from '../../core/level/relief'
@@ -2780,7 +2782,7 @@ vec2 rockAt(vec2 P, float mps, float beam) {
 /**
  * 一個 shader 畫好幾種東西（u_kind）：0 海雪（一個點）、1 魚的回波（一個圓）、2 魚（一個點）、3 氣泡（小的一個點、大的一圈）、
  * 4 熔岩碎塊（一個點）、5 火山彈（一塊石頭）、6 冰晶（一個點）、7 火山彈後面的氣泡（一個點，或 2 × 2）、
- * 8 千眼的身體（一隻一塊）、9 千眼的眼睛（一隻眼睛一塊）、10～15 異文（ALIEN_QUAD）。
+ * 8 千眼的身體（一隻一塊）、9 千眼的眼睛（一隻眼睛一塊）、10～16 異文、17～20 井主（ALIEN_QUAD）。
  * 位置、亮度在這裡（頂點）算；每個取樣點要看的條件（是不是海水、在不在圓裡）、石頭的表面在 SPRITE_FRAG
  */
 const SPRITE_COMMON = HEAD + consts() + NOISE + PINGS + ENV_U + `
@@ -3232,9 +3234,33 @@ vec2 eyesEye(float x, float y, float lit) {
 /**
  * 異文（level/yiwenskin.ts 的 packYiwen）的第 id 塊：中間在哪裡、往兩個方向各伸出多遠（公尺，x 離畫面左邊；邊、激光是斜的長方形）。
  * u_kind：10 念力那一圈、11 壞掉的畫面、12 邊（一條一塊）、13 頂點（一顆一塊）、14 字（身體中間的大字、三件遺物）、15 激光和能量球、16 岩石的粉塵。
+ * 井主（level/lordskin.ts 的 packLord）：17 一截觸手、19 一隻眼睛；18 斗篷、20 兜帽是一片一片的三角形（lordMesh）。
  * v_v 是深度：CPU 版後畫的蓋住先畫的，這裡照那個順序一個比一個近，全部都比千眼以外的小東西近
  */
 const ALIEN_QUAD = `
+out vec4 v_a; // 井主的網子：往外的方向、z
+out vec3 v_b; // 第幾欄、第幾排、皺摺扭多少
+/** 井主的網子的第 vid 個頂點：一格兩個三角形，順序跟 lordskin.ts 的 mesh 一樣 */
+void lordMesh(int vid) {
+  bool hood = u_kind == 20;
+  int cols = hood ? ${HC} : ${FC};
+  int cell = vid / 6;
+  int cn = vid % 6;
+  int c = cell % cols + (cn & 1);
+  int m = cell / cols + (cn > 1 && cn < 5 ? 1 : 0);
+  int at = ${LD.MESH} + 2 * ((hood ? ${HOOD0} : 0) + m * cols + c % cols);
+  vec4 P = dataAt(at);
+  vec4 B = dataAt(${LD.BODY});
+  v_a = vec4(dataAt(at + 1).xyz, P.z);
+  v_b = vec3(float(c), float(m), P.w);
+  v_v = 0.0;
+  v_m = v_rn = 0;
+  v_code = u_dataAt;
+  v_s = vec4(0.0, 0.0, 0.0, float(u_kind));
+  v_r0 = vec4(B.zw, 0.0, 0.0);
+  v_r1 = v_r2 = v_r3 = vec4(0.0);
+  gl_Position = B.w < 0.0 ? vec4(-2.0, -2.0, 0.0, 1.0) : vec4(vec2(P.x, u_y0 - P.y) / u_mps / vec2(u_sN) * 2.0 - 1.0, 0.0, 1.0);
+}
 bool alienQuad(int id, out vec2 C, out vec2 A, out vec2 B) {
   v_v = 0.0;
   v_m = 0;
@@ -3314,6 +3340,40 @@ bool alienQuad(int id, out vec2 C, out vec2 A, out vec2 B) {
     C = v_r0.xy + v_r0.zw * 0.5 * (a0 + a1);
     A = v_r0.zw * (0.5 * (a1 - a0) + pad);
     B = vec2(-v_r0.w, v_r0.z) * (r + pad);
+    return true;
+  }
+  if (u_kind == 17) {
+    vec4 P = dataAt(${LD.SEG} + 4 * id);
+    vec4 Q = dataAt(${LD.SEG + 1} + 4 * id);
+    vec4 S = dataAt(${LD.SEG + 3} + 4 * id);
+    if (S.y < 0.0) return false;
+    float mn = 0.55 * u_mps;
+    v_code = u_dataAt;
+    v_s.x = S.x;
+    v_r0 = vec4(dataAt(${LD.BODY}).z, S.y, P.xy);
+    v_r1 = vec4(Q.xy - P.xy, max(P.w, mn), max(Q.w, mn));
+    v_r2 = dataAt(${LD.SEG + 2} + 4 * id);
+    v_r3 = vec4(P.z, Q.z - P.z, S.zw);
+    float L = length(v_r1.xy);
+    vec2 e = L > 1e-3 ? v_r1.xy / L : vec2(1.0, 0.0);
+    float r = max(v_r1.z, v_r1.w) + pad;
+    C = P.xy + 0.5 * v_r1.xy;
+    A = e * (0.5 * L + r);
+    B = vec2(-e.y, e.x) * r;
+    return true;
+  }
+  if (u_kind == 19) {
+    vec4 P = dataAt(${LD.LOOK} + 3 * id);
+    vec4 Q = dataAt(${LD.LOOK + 1} + 3 * id);
+    vec4 R = dataAt(${LD.LOOK + 2} + 3 * id);
+    if (R.y < 0.0) return false;
+    v_code = u_dataAt;
+    v_r0 = vec4(dataAt(${LD.BODY}).z, R.y, P.xy);
+    v_r1 = vec4(max(P.w, 0.6 * u_mps), max(0.02, 0.66 * Q.x), Q.yz);
+    v_r2 = vec4(Q.w, R.x, R.zw);
+    v_r3.x = P.z;
+    C = P.xy;
+    A.x = B.y = ${f(LORD_EYE.SX)} * v_r1.x + pad;
     return true;
   }
   v_r0 = dataAt(${YW_AT.BEAM});
@@ -3472,11 +3532,177 @@ vec2 alienAt(vec2 P, float lit) {
 }
 `
 
+/**
+ * 井主的一個取樣點（level/lordskin.ts 的 seg、clothAt、hoodAt、eye，公式要一樣）：回傳亮度、材質、z（亮度是負的 = 這裡沒有）。
+ * v_r0：自己發的光多亮、出現幾成、從哪裡算起；v_code：井主的資料從 u_data 的第幾個開始
+ */
+const LORD_AT = `
+in vec4 v_a;
+in vec3 v_b;
+vec4 lordData(int n) { int i = v_code + n; return texelFetch(u_data, ivec2(i & 1023, i >> 10), 0); }
+/** 這一面對著船（探照燈）多少 */
+float lordFace(vec2 P, vec3 n) {
+  vec2 l = lordData(${LD.BODY}).xy - P;
+  float d = length(l);
+  float lz = 6.0 + 0.5 * d;
+  return max(0.0, dot(n, vec3(l, lz)) / sqrt(d * d + lz * lz));
+}
+vec3 lordAt(vec2 P, float lit) {
+  const vec3 NO = vec3(-1.0, 0.0, 0.0);
+  int kind = int(v_s.w + 0.5);
+  vec2 d = P - v_r0.zw;
+  vec2 R;
+  float z;
+  vec4 K = lordData(${LD.BODY + 1});
+  if (kind == 17) {
+    vec2 D = v_r1.xy;
+    float L2 = max(1e-6, dot(D, D));
+    float L = sqrt(L2);
+    float h0 = dot(d, D) / L2;
+    float h = clamp(h0, 0.0, 1.0);
+    vec2 q = d - D * h;
+    float r = v_r1.z + (v_r1.w - v_r1.z) * h;
+    if (dot(q, q) >= r * r) return NO;
+    float u = clamp((d.y * D.x - d.x * D.y) / L / r, -1.0, 1.0);
+    float nz = sqrt(1.0 - u * u);
+    z = v_r3.x + v_r3.y * h + r * nz;
+    float arc = v_r2.x + clamp(h0, -v_r2.z, 1.0 + v_r2.z) * v_r2.y;
+    vec3 n = vec3(vec2(-D.y, D.x) / L * u, nz);
+    float rim = sst(0.6, 1.0, abs(u));
+    float key = max(0.0, dot(n, K.xyz));
+    float face = lordFace(P, n);
+    float wet = pow(key, 14.0);
+    float a = 0.04 + 0.45 * face + 0.35 * wet;
+    float g = 0.015 + 0.34 * key * key + 0.35 * wet + 0.14 * rim;
+    int m = M_MIRE;
+    if (r > 1.6 * u_mps) {
+      float da = (fract(arc) - 0.5) * ${f(GAP)} * r;
+      float ds = sqrt(da * da + 2.0 * max(0.0, 1.0 - u * v_r3.z - nz * v_r3.w) * r * r) / (0.42 * r);
+      if (ds < 1.0) {
+        bool ring = ds > 0.45;
+        a = ring ? 0.2 + 0.6 * face : 0.06;
+        g = ring ? 0.1 + 0.16 * key + 0.34 * sst(0.2, 1.0, sin(arc * 0.55 - lordData(${LD.BODY + 2}).x + v_r2.w)) : 0.015;
+        m = M_CLOAK;
+      }
+    }
+    R = eyesPut(P.x, P.y, lit, v_s.x * a, m, v_s.x * g, m, 0.35 + 0.65 * rim);
+  } else if (kind == 18 || kind == 20) {
+    // 畫面的 y 往下：背對鏡頭的那一面在這裡是正面
+    bool inner = gl_FrontFacing;
+    bool hood = kind == 20;
+    if (hood && inner) return NO;
+    vec3 n = normalize(v_a.xyz) * (inner ? -1.0 : 1.0);
+    z = v_a.w;
+    float key = max(0.0, dot(n, K.xyz));
+    float rim = 1.0 - abs(n.z);
+    rim = rim * rim * rim;
+    float a;
+    float g;
+    float e;
+    int m = M_CLOAK;
+    if (hood) {
+      float c = v_b.x * ${f((2 * Math.PI) / HC)};
+      float q = v_b.y;
+      if (q < ${f(LIP - 1.5)}) {
+        m = M_BEAST_IRIS;
+        a = 0.01;
+        g = 0.2 * K.w * (1.0 - q / ${f(LIP)});
+        e = 0.05;
+      } else if (q < ${f(LIP - 0.3)}) {
+        float k = sst(${f(LIP - 1.5)}, ${f(LIP - 0.3)}, q);
+        a = 0.5 * k * k * lordFace(P, n);
+        g = k * k * (0.03 + 0.3 * key);
+        e = 0.2 * k;
+      } else {
+        float lip = sst(${f(LIP - 0.6)}, ${f(LIP + 0.2)}, q) * (1.0 - sst(${f(LIP + 0.5)}, ${f(LIP + 1.9)}, q));
+        float fold = abs(cos(0.5 * (11.0 * (c - 0.5 * PI) + v_b.z + 0.55 * q)));
+        float ao = 1.0 - 0.85 * sst(${f(LIP + 1)}, ${f(LIP + 4)}, q) * (1.0 - sst(0.1, 0.95, fold));
+        float dirt = 0.72 + 0.4 * vnoise2(c * 3.0, q * 0.9, ${CLOTH_SEED[1]});
+        a = (0.03 + 0.72 * lordFace(P, n)) * ao * dirt + 0.12 * lip;
+        g = (0.05 + 1.35 * key * key) * ao * dirt + 0.2 * rim * ao + 0.16 * lip;
+        e = 0.2 + 0.5 * rim + 0.3 * lip;
+      }
+    } else {
+      float c = v_b.x * ${f((2 * Math.PI) / FC)};
+      float s = v_b.y / ${f(FR - 1)};
+      if (s > 0.9 && vnoise2(c * 9.0, s * 7.0, ${CLOTH_SEED[0]}) > 1.5 - 0.7 * s) return NO;
+      float fold = 0.5 * abs(cos(0.5 * (${f(FOLD[0])} * c + ${f(WARP[0])} * v_b.z))) + 0.38 * abs(cos(0.5 * (${f(FOLD[1])} * c + ${f(WARP[1])} * v_b.z))) +
+        0.12 * abs(cos(0.5 * (${f(FOLD[2])} * c + ${f(WARP[2])} * v_b.z)));
+      float deep = 0.55 + 0.45 * sst(0.05, 0.4, s);
+      float ao = (1.0 - deep * (1.0 - sst(0.22, 0.95, fold))) * (0.2 + 0.8 * sst(0.05, 0.2, s)) * (inner ? 0.35 : 1.0);
+      float dirt = 0.72 + 0.4 * vnoise2(c * 6.0, s * 24.0, ${CLOTH_SEED[1]});
+      if (inner) rim = 0.0;
+      float hem = sst(0.955, 1.0, s);
+      a = (0.03 + 0.72 * lordFace(P, n)) * ao * dirt + 0.15 * hem;
+      g = (0.05 + 1.35 * key * key) * ao * dirt + 0.2 * rim * ao + 0.14 * hem;
+      e = 0.2 + 0.5 * rim + 0.3 * hem;
+    }
+    R = eyesPut(P.x, P.y, lit, a, m, g, m, e);
+  } else {
+    z = v_r3.x;
+    int fl = int(v_r2.y + 0.5);
+    int lid = fl & 3;
+    int iris = fl > 7 ? M_BEAST_GLOW : fl > 3 ? M_BEAST_IRIS : M_BEAST_EYE;
+    vec2 q = d / v_r1.x;
+    q.x /= v_r2.w;
+    if (lid == ${LID.BUBBLE}) {
+      float D = length(q);
+      if (D >= 1.0) return NO;
+      vec2 ev = q / vec2(0.7, 1.06 * v_r1.y);
+      float er = length(ev);
+      if (er < 1.0) {
+        bool hole = abs(ev.x - v_r1.z) / 0.24 + abs(ev.y - v_r1.w) / 0.8 < 1.0;
+        R = eyesPut(P.x, P.y, lit, hole ? 0.03 : 1.0, iris, hole ? 0.0 : (1.0 - 0.45 * er) * v_r2.x, iris, 0.5);
+      } else {
+        float ring = sst(0.7, 1.0, D);
+        R = eyesPut(P.x, P.y, lit, 0.12 + 0.45 * ring, M_PLASMA, 0.06 + 0.5 * ring, M_PLASMA, 0.6);
+      }
+      return vec3(R.x * v_r0.y, R.y, z);
+    }
+    if (lid == ${LID.SLIT}) {
+      float vt = q.y - v_r2.z * q.x;
+      float h = v_r1.y * (1.0 - q.x * q.x);
+      if (abs(vt) >= h) return NO;
+      bool hole = abs(q.x - v_r1.z) / 0.16 + abs(vt - v_r1.w) / (0.95 * v_r1.y) < 1.0;
+      R = eyesPut(P.x, P.y, lit, hole ? 0.02 : 1.0, iris, hole ? 0.0 : (1.1 - 0.5 * abs(vt) / h - 0.3 * q.x * q.x) * v_r2.x, iris, 0.8);
+      return vec3(R.x * v_r0.y, R.y, z);
+    }
+    float e = q.y / v_r1.y;
+    float D = length(vec2(q.x, e));
+    if (D >= 1.0) {
+      float s = length(q / vec2(${f(LORD_EYE.SX)}, ${f(LORD_EYE.SY)}));
+      if (s >= 1.0) return NO;
+      R = eyesPut(P.x, P.y, lit, 0.12 + 0.5 * sst(0.7, 1.0, s) * (q.y > 0.0 ? 1.0 : 0.6), M_MIRE, 0.05 + 0.2 * sst(0.72, 1.0, s), M_MIRE, 0.5);
+    } else {
+      vec2 g2 = (q - v_r1.zw) / ${f(WIDE)};
+      float ri = length(g2);
+      bool on = ri < ${f(LORD_EYE.IRIS)};
+      float a = on ? 1.0 : 0.75 - 0.4 * D;
+      float g = on ? 1.05 - 0.6 * ri : 0.2 * (1.0 - D);
+      vec2 pu = g2 / vec2(${f(LORD_EYE.PX)}, ${f(LORD_EYE.PY)});
+      if (dot(pu, pu) < 1.0) {
+        a = 0.02;
+        g = 0.0;
+      }
+      int m = on ? iris : M_BEAST_GLOW;
+      R = eyesPut(P.x, P.y, lit, a, m, g * v_r2.x, m, 0.8);
+    }
+  }
+  return vec3(R.x * v_r0.y, R.y, z);
+}
+`
+
 /** 疊到取樣點上：點（海雪、魚）、方塊（魚的回波、氣泡；6 個頂點一個方塊） */
 export const SPRITE_VERT = SPRITE_COMMON + ALIEN_QUAD + `
 uniform bool u_quads;
 void main() {
   gl_PointSize = 1.0;
+  if (u_kind == 18 || u_kind == 20) {
+    lordMesh(gl_VertexID);
+    return;
+  }
+  v_a = vec4(0.0);
+  v_b = vec3(0.0);
   if (u_kind >= 10) {
     int cn = gl_VertexID % 6;
     vec2 C, A, B;
@@ -3521,14 +3747,24 @@ flat in int v_m;
 flat in vec4 v_s;
 flat in int v_code;
 out vec4 o;
-` + ROCK_AT + EYES_AT + ALIEN_AT + `
+` + ROCK_AT + EYES_AT + ALIEN_AT + LORD_AT + `
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float v = v_v;
   if (v_s.w > 2.5) {
     if ((int(texelFetch(u_field, p, 0).g + 0.5) >> 6) != OBJ_WATER) discard;
     if (v_s.w > 9.5) {
-      vec2 R = alienAt(vec2((float(p.x) + 0.5) * u_mps, u_y0 - (float(p.y) + 0.5) * u_mps), min(1.1, texelFetch(u_light, ivec2(p.x / SX, p.y / SY), 0).r * 3.2));
+      vec2 at = vec2((float(p.x) + 0.5) * u_mps, u_y0 - (float(p.y) + 0.5) * u_mps);
+      float lit = min(1.1, texelFetch(u_light, ivec2(p.x / SX, p.y / SY), 0).r * 3.2);
+      if (v_s.w > 16.5) {
+        // 井主：誰在前面看 z
+        vec3 L = lordAt(at, lit);
+        if (L.x < 0.0) discard;
+        gl_FragDepth = ${f(LORD_Z[0])} - ${f(LORD_Z[1])} * clamp(L.z, -${f(LORD_Z[2])}, ${f(LORD_Z[2])});
+        o = vec4(L.x, L.y + 64.0 * float(OBJ_BEAST), 0.0, 0.0);
+        return;
+      }
+      vec2 R = alienAt(at, lit);
       if (R.x < 0.0) discard;
       gl_FragDepth = v_v;
       o = vec4(R, 0.0, 0.0);

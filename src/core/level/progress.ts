@@ -7,6 +7,7 @@
  */
 import type { World } from '../world'
 import { GOAL_R } from './plan'
+import type { LordSave } from './lord'
 import type { YiwenSave } from './yiwen'
 
 export interface Progress {
@@ -38,6 +39,8 @@ export interface Progress {
   dead?: number[]
   /** 異文（這一關沒有、舊的存檔沒有這一項） */
   yiwen?: YiwenSave
+  /** 井主：san、酒、撞過牠幾次、解過夢了沒（這一關沒有、舊的存檔沒有這一項） */
+  lord?: LordSave
   light: boolean
   autoPing: boolean
 }
@@ -58,7 +61,8 @@ export function snapshot(w: World): Progress | null {
     taken: idx((i) => items[i].taken), found: idx((i) => items[i].found), plates: lv.salvage.plates,
     total: w.faults.total, repaired: w.faults.repaired, seen: [...w.faults.seen],
     blackouts: w.blackouts, shutdowns: w.shutdowns, wrecks: w.wrecks, mauls: w.mauls, shocks: w.shocks,
-    bites: lv.eyes.map((e) => e.bites), dead: lv.eyes.map((_, i) => i).filter((i) => lv.eyes[i].dead), ...(lv.yiwen ? { yiwen: lv.yiwen.save() } : {}), light: w.sub.light, autoPing: w.autoPing,
+    bites: lv.eyes.map((e) => e.bites), dead: lv.eyes.map((_, i) => i).filter((i) => lv.eyes[i].dead), ...(lv.yiwen ? { yiwen: lv.yiwen.save() } : {}),
+    ...(lv.lord ? { lord: lv.lord.save() } : {}), light: w.sub.light, autoPing: w.autoPing,
   }
 }
 
@@ -97,6 +101,7 @@ export function resume(w: World, p: Progress): boolean {
   })
   for (const i of p.dead ?? []) lv.eyes[i]?.bury()
   if (p.yiwen) lv.yiwen?.load(w, p.yiwen)
+  if (p.lord) lv.lord?.load(p.lord)
   w.sub.light = p.light
   w.autoPing = p.autoPing
   return true

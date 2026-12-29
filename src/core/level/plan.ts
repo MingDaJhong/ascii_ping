@@ -34,6 +34,7 @@ import { type Lair, lairAlone, placeLairs } from './lair'
 import { digHome, goalAlone, type Mark, MARK_MIN, placeMarks, settleHome } from './marks'
 import { meltIce } from './melt'
 import { settle } from './settle'
+import { LORD_ON, placeWell, type Well } from './well'
 
 /** 碰撞框沿著路線掃過去以後，核心再往外多留多少（距離場是估的、會有一點誤差） */
 export const CORE_PAD = 0.9
@@ -390,6 +391,8 @@ export interface LevelPlan {
   lairs: Lair[]
   /** 異文的大廳（den.ts）；大約三分之一的關卡有 */
   den: Den | null
+  /** 井主住的井（well.ts）；還沒放進關卡，叫牠出來的話大約四分之一的關卡有 */
+  well: Well | null
 }
 
 /** 一種關卡的配方：路線大約多長、會出現哪些環境 */
@@ -476,7 +479,7 @@ class Builder {
     this.plan = {
       seed, salt, name, route: [], segs: [], spurs: [], rooms: [], spikes: [], blobs: [], vents: [], volcanoes: [], zones: [], floes: [],
       veils: [], ores: [], charges: [], cliffs: [], marks: [], home: { x: 0, y: 0, dir: 1, s: 1 }, start: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, acts: [], legs: [], caches: [], melts: [],
-      lumes: [], lairs: [], den: null,
+      lumes: [], lairs: [], den: null, well: null,
     }
   }
 
@@ -1843,12 +1846,13 @@ function complete(p: LevelPlan, def: LevelDef): boolean {
 /**
  * 產生一個關卡（同一個種子、同一個配方每次都一樣）。一定有的東西（complete）沒排到的話換一串亂數重產（最多 40 次）；
  * 一定有很深的豎井（往上、往下各一口 34 公尺以上）：沒有的話用同一串亂數再產一次，指定一格夠高的直格子做成豎井。
- * 海怪的窩最後才放、地盤裡的特殊地形清掉：沒有地方放，或清掉以後少了一定要有的東西，也換下一串（六十關大約一、兩關）
+ * 海怪的窩最後才放、地盤裡的特殊地形清掉：沒有地方放，或清掉以後少了一定要有的東西，也換下一串（六十關大約一、兩關）。
+ * lord：放不放井主（well.ts）
  */
-export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
-  const first = finish(pick(seed, def), def)
+export function planLevel(seed: number, def: LevelDef = LEVEL_1, lord = LORD_ON): LevelPlan {
+  const first = finish(pick(seed, def), def, lord)
   let p = first
-  for (let n = 0; n < 6 && !whole(p, def); n++) p = finish(pick(seed, def, p.salt + 1), def)
+  for (let n = 0; n < 6 && !whole(p, def); n++) p = finish(pick(seed, def, p.salt + 1), def, lord)
   return whole(p, def) ? p : first
 }
 
@@ -1856,7 +1860,7 @@ export function planLevel(seed: number, def: LevelDef = LEVEL_1): LevelPlan {
 const whole = (p: LevelPlan, def: LevelDef): boolean =>
   def.vasts !== 'many' || (p.lairs.length > 0 && p.ores.length > 0 && p.charges.length > 0 && p.zones.some(isMurk))
 
-function finish(p: LevelPlan, def: LevelDef): LevelPlan {
+function finish(p: LevelPlan, def: LevelDef, lord: boolean): LevelPlan {
   // 終點附近沒有特殊地形（新手關只有洞穴和熱泉，教學的東西照順序排好了，不動）
   if (def.id === 'main') goalAlone(p)
   asideVolcano(p)
@@ -1876,6 +1880,7 @@ function finish(p: LevelPlan, def: LevelDef): LevelPlan {
       p.lairs = placeLairs(p)
       lairAlone(p)
     }
+    if (lord) p = placeWell(p, (o) => whole(o, def)) ?? p
   }
   settleHome(p)
   // 新手關很短（五分鐘），不放紀錄點：教學的進度（coach.ts）從一半接不起來

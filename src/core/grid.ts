@@ -75,8 +75,10 @@ export const MAT = {
   BEAST_GLOW: 53, // 自己發的光（病懨懨的綠）、小眼睛
   BEAST_EYE: 54, // 大眼睛、吸盤（黃）
   BEAST_IRIS: 55, // 紅色的虹膜
+  CLOAK: 56, // 井主的斗篷、觸手的吸盤（舊舊的黃）
+  MIRE: 57, // 井主的觸手（又濕又暗的灰綠）
 } as const
-export const MAT_COUNT = 56
+export const MAT_COUNT = 58
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */

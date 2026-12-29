@@ -6,6 +6,7 @@
  *   LEVEL=7 關卡（種子 7）：照路線開的自動駕駛（RouteBot）開到第幾秒；AT=400 直接放到路線上 400 公尺的地方；HOLD=1 停在原地
  *   EYES=1 直接放到第 1 隻千眼的地盤前面（同一關有兩隻的話 EYES=2 是第二隻）
  *   YIWEN=1 直接放到異文的大廳前面；2 話說完了、3 三件遺物都帶在船上、4 都還牠了等著開砲、5 洞打開了（船放在牠面前）、6 千眼追進來被牠消滅
+ *   LORD=1 井主（還沒放進關卡，寫了才有；2、6、8、22、27、32 關有合適的井）：直接放到牠的井口；2 牠已經在旁邊、3 快瘋了而且沒酒、4 解夢、5 解夢成功送船
  *   FACE=-1 船頭朝左（配 HOLD=1：停在原地看朝左的樣子）
  *   YAW=60 把潛水艇轉到某個偏航角（度：0 朝右、90 船頭正對鏡頭、180 朝左、-90 船尾正對鏡頭），看轉身轉到一半的樣子
  *   FAULT=tangle,ice=0.6 最後讓它故障（關卡；shock 過載斷電、volt=0.9 電壓先設好）、SEV=3 嚴重程度
@@ -18,18 +19,19 @@ import { OBJ, SX, SY } from '../src/core/field'
 import { Renderer } from '../src/core/render'
 import { World } from '../src/core/world'
 import { RouteBot } from '../src/core/level/level'
-import { planLevel } from '../src/core/level/plan'
+import { LEVEL_1, type LevelPlan, planLevel } from '../src/core/level/plan'
 
 const t = Number(process.argv[2] ?? 2)
 const W = Number(process.argv[3] ?? 160)
 const H = Number(process.argv[4] ?? 48)
 const lv = process.env.LEVEL ? Number(process.env.LEVEL) : NaN
+const plan = (): LevelPlan => planLevel(lv, LEVEL_1, !!process.env.LORD || undefined)
 const world = Number.isNaN(lv)
   ? new World(Number(process.env.SEED ?? 1), Number(process.env.X ?? 0), undefined, false, process.env.LITE === '1')
-  : new World(lv, 0, process.env.NOORE ? { ...planLevel(lv), ores: [] } : planLevel(lv), false, process.env.LITE === '1')
+  : new World(lv, 0, process.env.NOORE ? { ...plan(), ores: [] } : plan(), false, process.env.LITE === '1')
 const bot = world.level ? new RouteBot(world.level) : null
 const at = process.env.EYES ? (world.level?.eyesAt(Number(process.env.EYES) - 1) ?? NaN) :
-  process.env.YIWEN ? (world.level?.yiwenAt() ?? NaN) : Number(process.env.AT || NaN)
+  process.env.YIWEN ? (world.level?.yiwenAt() ?? NaN) : process.env.LORD ? (world.level?.lordAt(Number(process.env.LORD)) ?? NaN) : Number(process.env.AT || NaN)
 if (world.level && !Number.isNaN(at)) {
   const p = { x: 0, y: 0 }
   world.level.pointAt(at, p)
@@ -37,6 +39,7 @@ if (world.level && !Number.isNaN(at)) {
   bot!.s = at
 }
 if (process.env.YIWEN) world.level?.yiwen?.debug(world, Number(process.env.YIWEN))
+if (process.env.LORD) world.level?.lord?.debug(world, Number(process.env.LORD))
 if (process.env.FACE) world.teleport(world.sub.x, world.sub.y, Number(process.env.FACE))
 if (process.env.NOPING) world.autoPing = false
 if (process.env.NOLIGHT) world.sub.light = false
@@ -60,7 +63,7 @@ const s2 = performance.now()
 
 if (process.env.SHOW === 'mat' || process.env.SHOW === 'obj') {
   const names = Object.keys(MAT)
-  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObd5o$cqZQyCM1234&%@+'
+  const LETTERS = ' wsSiBRWEeKkHhPGpngrDLuF*TIfVvxaztlObd5o$cqZQyCM1234&%@+Yj'
   const lines: string[] = []
   for (let j = 0; j < H; j++) {
     let line = ''

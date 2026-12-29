@@ -118,6 +118,8 @@ uniform float u_lines;  // 整個畫面有幾條掃描線
 uniform float u_time;   // 秒
 uniform float u_motion; // 1 = 會閃爍、有捲動的亮帶；0 = 不要（減少動態效果）
 uniform float u_curve;  // 螢幕弧度（見 crtCurve()）
+uniform float u_tube;   // 1 = 有螢幕的樣子（掃描線、暗角、閃爍）；0 = 只要瘋狂的扭曲、疊影
+uniform float u_haze;   // 0～1：井主的瘋狂值：畫面慢慢扭、看東西有疊影、顏色變髒
 in vec2 v_uv;
 out vec4 o;
 
@@ -139,9 +141,25 @@ void main() {
     o = vec4(0.0, 0.0, 0.0, 1.0);
     return;
   }
+  // 瘋狂：整個畫面像泡在水裡慢慢扭（一次好幾秒，不會閃）；減少動態效果的話停住不動
+  float mt = u_time * u_motion;
+  uv += u_haze * u_haze * vec2(0.011 * sin(uv.y * 9.0 + mt * 1.1), 0.009 * sin(uv.x * 7.0 - mt * 0.9));
   // 色差：紅、藍往外、往內各偏一點，越靠邊越明顯
-  vec2 ab = c * ABERR * u_texel;
+  vec2 ab = u_tube * c * ABERR * u_texel + u_haze * vec2(0.0035, 0.0012);
   vec3 col = vec3(texture(u_tex, uv + ab).r, texture(u_tex, uv).g, texture(u_tex, uv - ab).b);
+  if (u_haze > 0.0) {
+    // 疊影：兩份比較暗的，慢慢繞著原本的轉，越瘋離得越遠
+    vec2 g = u_haze * vec2(0.02 * cos(mt * 0.55), 0.016 * sin(mt * 0.7));
+    vec3 a = texture(u_tex, uv + g).rgb;
+    vec3 b = texture(u_tex, uv - 0.7 * g).rgb;
+    col = max(col, u_haze * max(a * vec3(0.75, 0.5, 0.35), b * vec3(0.4, 0.6, 0.35)));
+    float gray = dot(col, vec3(0.3, 0.59, 0.11));
+    col = mix(col, gray * vec3(1.15, 0.95, 0.6), 0.45 * u_haze);
+  }
+  if (u_tube < 0.5) {
+    o = vec4(col, 1.0);
+    return;
+  }
   // 掃描線（跟著螢幕弧度彎）；亮的地方電子束比較粗，掃描線比較淡
   float s = 0.5 + 0.5 * cos(6.2831853 * uv.y * u_lines);
   float lum = max(col.r, max(col.g, col.b));
@@ -315,7 +333,7 @@ export class WebGLScreen {
   private init(): boolean {
     const gl = this.gl
     this.ascii = this.program(ASCII, ['u_atlas', 'u_cells', 'u_glow', 'u_cell', 'u_size', 'u_flip', 'u_color', 'u_glowOn', 'u_pal', 'u_lift'])
-    this.crt = this.program(CRT, ['u_tex', 'u_texel', 'u_out', 'u_lines', 'u_time', 'u_motion', 'u_curve'])
+    this.crt = this.program(CRT, ['u_tex', 'u_texel', 'u_out', 'u_lines', 'u_time', 'u_motion', 'u_curve', 'u_haze', 'u_tube'])
     if (!this.ascii || !this.crt) return false
     // 精緻模式編不過也沒關係（只是不能用精緻模式）
     this.hifi = this.program(HIFI, ['u_atlas', 'u_cells', 'u_rgb', 'u_glow', 'u_bg', 'u_bgOn', 'u_cell', 'u_size', 'u_acols', 'u_flip', 'u_glowOn', 'u_lift'])
@@ -351,6 +369,7 @@ export class WebGLScreen {
    */
   draw(screen: AsciiScreen, grid: Grid, look: Look, crt: boolean): boolean {
     if (this.lost || !this.ascii || !this.crt) return false
+    crt = this.post(crt)
     const gl = this.gl
     const { cw, ch } = screen
     const { W, H } = grid
@@ -426,6 +445,7 @@ export class WebGLScreen {
    */
   drawHi(screen: AsciiScreen, atlas: HiAtlas, frame: HiFrame, glow: Uint8ClampedArray | null, crt: boolean): boolean {
     if (this.lost || !this.hifi || !this.crt) return false
+    crt = this.post(crt)
     const gl = this.gl
     const { cw, ch } = screen
     const { W, H } = frame
@@ -530,6 +550,7 @@ export class WebGLScreen {
   drawHiTex(screen: AsciiScreen, atlas: HiAtlas, W: number, H: number,
     cells: WebGLTexture, rgb: WebGLTexture, glow: WebGLTexture | null, bg: WebGLTexture | null, crt: boolean): boolean {
     if (this.lost || !this.hifi || !this.crt) return false
+    crt = this.post(crt)
     const gl = this.gl
     const { cw, ch } = screen
     const sw = W * cw
@@ -562,7 +583,7 @@ export class WebGLScreen {
     if (this.shownMode !== mode) same = false // 剛換了畫法：畫面上是另一種畫的
     this.shownMode = mode
     // 輸出的大小、位置跟字元 canvas 一樣（CSS）；開了 CRT 的話解析度最多 2 倍
-    const scale = crt ? Math.min(dpr, OUT_DPR) / dpr : 1
+    const scale = this.tube ? Math.min(dpr, OUT_DPR) / dpr : 1
     const ow = Math.max(1, Math.round(sw * scale))
     const oh = Math.max(1, Math.round(sh * scale))
     const cs = this.canvas
@@ -622,10 +643,23 @@ export class WebGLScreen {
       gl.uniform1f(c.u.u_lines, H * Math.max(2, Math.round(oh / H / 3)))
       gl.uniform1f(c.u.u_time, (performance.now() - this.start) / 1000)
       gl.uniform1f(c.u.u_motion, this.motion.matches ? 0 : 1)
-      gl.uniform1f(c.u.u_curve, crtCurve(Math.min(sw, sh) / dpr))
+      gl.uniform1f(c.u.u_haze, this.haze)
+      gl.uniform1f(c.u.u_tube, this.tube ? 1 : 0)
+      gl.uniform1f(c.u.u_curve, this.tube ? crtCurve(Math.min(sw, sh) / dpr) : 0)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
     return true
+  }
+
+  /** 井主的瘋狂值（0～1）：畫面扭曲、疊影 */
+  haze = 0
+  /** 第 2 步要不要螢幕的樣子（掃描線、弧度、暗角）；沒開 CRT 但是在發瘋的話，第 2 步只做扭曲和疊影 */
+  private tube = false
+
+  /** 要不要做第 2 步：開了 CRT，或在發瘋（CRT 預設是關的，只做在 CRT 裡的話大部分的人看不到） */
+  private post(crt: boolean): boolean {
+    this.tube = crt
+    return crt || this.haze > 0.01
   }
 
   /** 換畫面：畫布搬到新的畫面區，下一格一定要畫 */

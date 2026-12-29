@@ -88,17 +88,115 @@ export function packEyes(e: Eyes, lum: number, x0: number, d: Float32Array, at: 
   }
 }
 
-/** CPU 版 */
-export class EyeSkin {
-  private f!: Field
-  private beam!: Float32Array
-  private x0 = 0
-  private y0 = 0
-  private mps = 1
-  private t = 0
-  private lum = 1
+/** 一隻怪物佔的範圍（公尺） */
+export interface Bounds {
+  x0: number
+  x1: number
+  y0: number
+  y1: number
+}
+
+/** CPU 版，千眼、井主（lordskin.ts）共用的：三種光怎麼疊、哪幾格換一種畫風 */
+export class BeastSkin {
+  protected f!: Field
+  protected beam!: Float32Array
+  protected x0 = 0
+  protected y0 = 0
+  protected mps = 1
+  protected t = 0
+  protected lum = 1
   /** 正在掃過牠、剛掃過去的那幾次聲納 */
-  private readonly pings: Ping[] = []
+  protected readonly pings: Ping[] = []
+
+  protected begin(f: Field, w: World, x0: number, y0: number, mps: number, beam: Float32Array): void {
+    this.f = f
+    this.beam = beam
+    this.x0 = x0
+    this.y0 = y0
+    this.mps = mps
+    this.t = w.t
+  }
+  protected near(w: World, e: Bounds): void {
+    this.pings.length = 0
+    const cx = 0.5 * (e.x0 + e.x1)
+    const cy = 0.5 * (e.y0 + e.y1)
+    const R = Math.hypot(e.x1 - cx, e.y1 - cy)
+    for (let k = 0; k < w.pings.length; k++) {
+      const p = w.pings[k]
+      const d = Math.hypot(cx - p.ox, cy - p.oy)
+      const age = w.t - p.t0
+      if (age > (d - R) / SPEED && age < (d + R) / SPEED + EYES_ECHO_MAX) this.pings.push(p)
+    }
+  }
+
+  /** 聲納的回波：波前掃過去亮一下，慢慢暗掉 */
+  protected echo(x: number, y: number): number {
+    let v = 0
+    for (let k = 0; k < this.pings.length; k++) {
+      const p = this.pings[k]
+      const dx = x - p.ox
+      const dy = y - p.oy
+      const r = Math.sqrt(dx * dx + dy * dy)
+      const age = this.t - p.t0 - r / SPEED
+      if (age < 0 || age > EYES_ECHO_MAX) continue
+      v = Math.max(v, EYES_ECHO * ringAmp(r) * Math.exp(-age / EYES_ECHO_T) * p.shade(dx, dy, r))
+    }
+    return v
+  }
+
+  /** 探照燈照在第 (i, j) 個取樣點有多亮 */
+  protected lit(i: number, j: number): number {
+    return Math.min(1.1, this.beam[((j / SY) | 0) * this.f.W + ((i / SX) | 0)] * 3.2)
+  }
+
+  /** 一個取樣點：探照燈照到的 v（材質 m）、自己發的光 g（材質 gm）、回波 e，哪個亮就用哪個的顏色 */
+  protected put(k: number, x: number, y: number, v: number, m: number, g: number, gm: number, e: number): void {
+    const f = this.f
+    let mat = m
+    g *= this.lum
+    if (g > v) mat = gm
+    v += g
+    const ec = this.pings.length > 0 ? e * this.echo(x, y) : 0
+    if (ec > v) {
+      v = ec
+      mat = MAT.BLIP
+    }
+    f.sv[k] = v
+    f.sm[k] = mat
+    f.so[k] = OBJ.BEAST
+  }
+
+  /** 哪幾格換成牠的畫風（skin）：有牠、沒有船，岩石沒有比牠多（glsl.ts 的 CELL_FRAG 一樣） */
+  protected mark(e: Bounds, skin: number): void {
+    const { f, x0, y0, mps } = this
+    const { W, H, SW, so } = f
+    const alt = f.alt!
+    const c0 = Math.max(0, Math.floor((e.x0 - x0) / mps / SX) - 1)
+    const c1 = Math.min(W - 1, Math.floor((e.x1 - x0) / mps / SX) + 1)
+    const r0 = Math.max(0, Math.floor((y0 - e.y1) / mps / SY) - 1)
+    const r1 = Math.min(H - 1, Math.floor((y0 - e.y0) / mps / SY) + 1)
+    for (let j = r0; j <= r1; j++) {
+      for (let i = c0; i <= c1; i++) {
+        const base = j * SY * SW + i * SX
+        let nb = 0
+        let nr = 0
+        for (let s = 0; s < SX * SY; s++) {
+          const o = so[base + (s >> 1) * SW + (s & 1)]
+          if (o === OBJ.BEAST) nb++
+          else if (o === OBJ.ROCK) nr++
+          else if (o === OBJ.SUB) {
+            nb = 0
+            break
+          }
+        }
+        if (nb > 0 && nb >= nr) alt[j * W + i] = skin
+      }
+    }
+  }
+}
+
+/** 千眼 */
+export class EyeSkin extends BeastSkin {
   /** 這一列碰得到哪幾顆泡泡 */
   private readonly row = new Int32Array(NBUB)
   private readonly list: Eyes[] = []
@@ -117,12 +215,7 @@ export class EyeSkin {
       this.used = n > 0
     }
     if (n === 0) return wipe
-    this.f = f
-    this.beam = beam
-    this.x0 = x0
-    this.y0 = y0
-    this.mps = mps
-    this.t = w.t
+    this.begin(f, w, x0, y0, mps, beam)
     for (let k = 0; k < n; k++) {
       const e = this.list[k]
       this.lum = eyesLum(w, e)
@@ -130,58 +223,8 @@ export class EyeSkin {
       this.body(e)
       for (let q = 0; q < NEYE; q++) if (e.eo[q] > 0) this.eye(e, q)
     }
-    for (let k = 0; k < n; k++) this.mark(this.list[k])
+    for (let k = 0; k < n; k++) this.mark(this.list[k], SKIN.HALFTONE)
     return true
-  }
-
-  private near(w: World, e: Eyes): void {
-    this.pings.length = 0
-    const cx = 0.5 * (e.x0 + e.x1)
-    const cy = 0.5 * (e.y0 + e.y1)
-    const R = Math.hypot(e.x1 - cx, e.y1 - cy)
-    for (let k = 0; k < w.pings.length; k++) {
-      const p = w.pings[k]
-      const d = Math.hypot(cx - p.ox, cy - p.oy)
-      const age = w.t - p.t0
-      if (age > (d - R) / SPEED && age < (d + R) / SPEED + EYES_ECHO_MAX) this.pings.push(p)
-    }
-  }
-
-  /** 聲納的回波：波前掃過去亮一下，慢慢暗掉 */
-  private echo(x: number, y: number): number {
-    let v = 0
-    for (let k = 0; k < this.pings.length; k++) {
-      const p = this.pings[k]
-      const dx = x - p.ox
-      const dy = y - p.oy
-      const r = Math.sqrt(dx * dx + dy * dy)
-      const age = this.t - p.t0 - r / SPEED
-      if (age < 0 || age > EYES_ECHO_MAX) continue
-      v = Math.max(v, EYES_ECHO * ringAmp(r) * Math.exp(-age / EYES_ECHO_T) * p.shade(dx, dy, r))
-    }
-    return v
-  }
-
-  /** 探照燈照在第 (i, j) 個取樣點有多亮 */
-  private lit(i: number, j: number): number {
-    return Math.min(1.1, this.beam[((j / SY) | 0) * this.f.W + ((i / SX) | 0)] * 3.2)
-  }
-
-  /** 一個取樣點：探照燈照到的 v（材質 m）、自己發的光 g（材質 gm）、回波 e，哪個亮就用哪個的顏色 */
-  private put(k: number, x: number, y: number, v: number, m: number, g: number, gm: number, e: number): void {
-    const f = this.f
-    let mat = m
-    g *= this.lum
-    if (g > v) mat = gm
-    v += g
-    const ec = this.pings.length > 0 ? e * this.echo(x, y) : 0
-    if (ec > v) {
-      v = ec
-      mat = MAT.BLIP
-    }
-    f.sv[k] = v
-    f.sm[k] = mat
-    f.so[k] = OBJ.BEAST
   }
 
   /**
@@ -330,34 +373,6 @@ export class EyeSkin {
         const a = this.lit(i, j)
         if (pupil) this.put(q, x, y, 0.03 * a, mat, 0, mat, 0.5)
         else this.put(q, x, y, a, mat, 1 - 0.45 * r, mat, 0.5)
-      }
-    }
-  }
-
-  /** 哪幾格用圓點畫：有牠、沒有船，岩石沒有比牠多（glsl.ts 的 CELL_FRAG 一樣） */
-  private mark(e: Eyes): void {
-    const { f, x0, y0, mps } = this
-    const { W, H, SW, so } = f
-    const alt = f.alt!
-    const c0 = Math.max(0, Math.floor((e.x0 - x0) / mps / SX) - 1)
-    const c1 = Math.min(W - 1, Math.floor((e.x1 - x0) / mps / SX) + 1)
-    const r0 = Math.max(0, Math.floor((y0 - e.y1) / mps / SY) - 1)
-    const r1 = Math.min(H - 1, Math.floor((y0 - e.y0) / mps / SY) + 1)
-    for (let j = r0; j <= r1; j++) {
-      for (let i = c0; i <= c1; i++) {
-        const base = j * SY * SW + i * SX
-        let nb = 0
-        let nr = 0
-        for (let s = 0; s < SX * SY; s++) {
-          const o = so[base + (s >> 1) * SW + (s & 1)]
-          if (o === OBJ.BEAST) nb++
-          else if (o === OBJ.ROCK) nr++
-          else if (o === OBJ.SUB) {
-            nb = 0
-            break
-          }
-        }
-        if (nb > 0 && nb >= nr) alt[j * W + i] = SKIN.HALFTONE
       }
     }
   }

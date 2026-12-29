@@ -49,6 +49,16 @@ describe('存檔', () => {
     expect(loadSave()).toBeNull()
   })
 
+  it('井主那一項（只有叫牠出來的關卡有）：有就要完整，壞掉的整份當成沒有', () => {
+    const lord = { san: 0.4, booze: 1, grudge: 1, over: false }
+    putSave({ seed: 2, p: { ...P, lord } })
+    expect(loadSave()!.p.lord).toEqual(lord)
+    for (const f of Object.keys(lord)) {
+      putSave({ seed: 2, p: { ...P, lord: { ...lord, [f]: 'x' } } })
+      expect(loadSave(), `${f} 是字串`).toBeNull()
+    }
+  })
+
   it('瀏覽器不給用（私密瀏覽、滿了）：不會丟出錯誤', () => {
     const no = (): never => {
       throw new Error('不能用')

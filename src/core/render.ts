@@ -44,6 +44,7 @@ import { newSmokeCell, smokeCover, smokeDim, smokeFill, smokeFrame, smokeOver, s
 import { newRock, type Puff, PUFF_BIG, puffAt, puffsFor, rockAt, type RockHit, rockOf } from './level/rock'
 import { BODY_MID } from './level/plan'
 import { EyeSkin } from './level/eyeskin'
+import { LordSkin } from './level/lordskin'
 import { YiwenSkin } from './level/yiwenskin'
 import type { World } from './world'
 
@@ -338,6 +339,7 @@ export class Renderer {
   /** 千眼（level/eyeskin.ts） */
   private readonly eyes = new EyeSkin()
   private readonly yiwen = new YiwenSkin()
+  private readonly lord = new LordSkin()
   /** 探照燈每一格的光：照在海水裡的東西（海雪、魚、氣泡）、照在岩石上（照得進去一點）、水裡看得到的光柱 */
   private beam = new Float32Array(1)
   private beamRock = new Float32Array(1)
@@ -448,8 +450,13 @@ export class Renderer {
     this.bubbles(w)
     if (E.frosty) this.frost(snowK)
     this.snow(w, 2, snowK)
-    // 千眼、異文：蓋住所有的小東西（魚、氣泡、前面的海雪），船、岩石在牠前面
-    if (!this.show) this.yiwen.draw(f, w, this.x0, this.y0, this.mps, this.beam, this.eyes.draw(f, w, this.x0, this.y0, this.mps, this.beam))
+    // 千眼、井主、異文：蓋住所有的小東西（魚、氣泡、前面的海雪），船、岩石在牠前面
+    if (!this.show) {
+      const { x0, y0, mps, beam } = this
+      const wiped = this.eyes.draw(f, w, x0, y0, mps, beam)
+      this.lord.draw(f, w, x0, y0, mps, beam)
+      this.yiwen.draw(f, w, x0, y0, mps, beam, wiped)
+    }
     if (E.smoky) this.smoke()
     if (E.on) this.overlay()
     if (E.walled) this.wall()

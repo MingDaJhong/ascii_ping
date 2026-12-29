@@ -14,6 +14,7 @@ import type { Blips } from '../ocean'
 import type { Ping } from '../sonar'
 import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
 import { type Result, resultOf } from './score'
+import { Lord } from './lord'
 import { Yiwen } from './yiwen'
 
 /** 過載斷電開機以後聲納重新啟動的倒數（「聲納重新啟動 12」）：每一秒的字串第一次用到才做，之後重複用 */
@@ -38,12 +39,16 @@ const GATE_SHUT = 3.2
 
 /** RouteBot 經過異文的大廳：進去以前、出來以後幾公尺關著燈（牠看不到就不會抓） */
 const HUSH = [120, 60]
+/** RouteBot 經過井主的井：前後幾公尺關燈、關聲納 */
+const MUTE = 20
 
 /** ?eyes= 放在哪裡：離千眼的窩這麼近（公尺）、直直看得到牠的第一個地方，再往回退一點 */
 const MEET_R = 105
 const MEET_BACK = 15
 /** ?yiwen= 放在大廳前面幾公尺 */
 const DEN_BACK = 30
+/** ?lord=1 放在井口前面幾公尺 */
+const WELL_BACK = 20
 
 export class Level {
   readonly shape: CaveShape
@@ -72,6 +77,8 @@ export class Level {
   readonly eyes: Eyes[]
   /** 異文（大部分的關卡沒有） */
   readonly yiwen: Yiwen | null
+  /** 井主（還沒放進關卡，well.ts 的 LORD_ON） */
+  readonly lord: Lord | null
 
   readonly plan: LevelPlan
   /** 這是哪一種關卡 */
@@ -92,6 +99,7 @@ export class Level {
       this.cum[k] = this.cum[k - 1] + Math.hypot(b.x - a.x, b.y - a.y)
     }
     this.yiwen = plan.den ? new Yiwen(plan.den, this) : null
+    this.lord = plan.well ? new Lord(plan.well, this) : null
   }
 
   static generate(seed: number, def: LevelDef = LEVEL_1): Level {
@@ -200,17 +208,18 @@ export class Level {
     return Math.hypot(x - g.x, y + BODY_MID - (g.y + BODY_MID))
   }
 
-  /** 聲納的波前從 r0 掃到 r1：打撈箱、異文的遺物、千眼留下回波（千眼也聽到了） */
+  /** 聲納的波前從 r0 掃到 r1：打撈箱、異文的遺物、千眼留下回波（千眼、井主也聽到了） */
   pinged(p: Ping, r0: number, r1: number, blips: Blips): void {
     this.salvage.pinged(p, r0, r1, blips)
     this.yiwen?.pinged(p, r0, r1, blips)
+    this.lord?.pinged(p, r0, r1, blips)
     for (let k = 0; k < this.eyes.length; k++) {
       this.eyes[k].hush = this.hushed(k)
       this.eyes[k].pinged(p, r0, r1, blips)
     }
   }
 
-  /** 船在異文的大廳裡（牠還在的時候） */
+  /** 船在異文的大廳裡、井主的井裡（牠還在的時候） */
   private visiting = false
 
   /** 第 k 隻千眼現在吵不醒：同一時間只會有一個王（使用者決定的），別隻醒著、船正在異文那裡的時候都不行 */
@@ -268,6 +277,12 @@ export class Level {
     return den ? Math.max(0, den.s0 - DEN_BACK) : NaN
   }
 
+  /** 井主的井，路線上幾公尺（?lord= 用；這一關沒有的話是 NaN）：1 在井口外面一點，其他的直接在井的中間 */
+  lordAt(k: number): number {
+    const { well } = this.plan
+    return !well ? NaN : k >= 2 ? well.s0 + 0.35 * (well.s1 - well.s0) : Math.max(0, well.s0 - WELL_BACK)
+  }
+
   /** 給畫面的：門開多少，船進去了加 GATE_IN（home.ts 的 g） */
   get gateNow(): number {
     return this.gate + (this.berthed ? GATE_IN : 0)
@@ -299,11 +314,12 @@ export class Level {
     }
     this.salvage.step(w, dt)
     this.coach?.step(w)
-    this.visiting = this.yiwen !== null && this.yiwen.hosts(w)
+    this.visiting = (this.yiwen !== null && this.yiwen.hosts(w)) || (this.lord !== null && this.lord.hosts(w))
     for (let k = 0; k < this.eyes.length; k++) {
       this.eyes[k].hush = this.hushed(k)
       this.eyes[k].step(w, dt)
     }
+    this.lord?.step(w, dt)
     if (this.goalDist(w.sub.x, w.sub.y) < GOAL_R) {
       this.doneAt = w.t
       this.result = resultOf(w)
@@ -368,7 +384,7 @@ export class Level {
  * （離得遠、可是一直在靠近的不算卡住：超大洞窟裡被撞開、沉下去的話，光是開回來就要好幾秒）。
  * 螺旋槳結冰超過 45%、旁邊沒有危險的時候，全速前進接全速倒車把冰震掉（4 秒一次）。
  * 船頭朝路線往的那一邊（input.face；往回退、等的時候不轉）。
- * 經過異文的大廳關著燈溜過去（牠只看得到光；跟牠說話不是過關一定要的），出來再打開。
+ * 經過異文的大廳關著燈溜過去（牠只看得到光；跟牠說話不是過關一定要的），出來再打開；經過井主的井連聲納也關掉。
  * 故障跟玩家一樣用按鍵修（World.press）：抓時機的（破洞、冰封、系統當機）游標到了就按空白鍵，邊修邊開；
  * 要用方向鍵的（纏住 ↑ ↓ 連按、舵卡死照順序）每 0.14 秒按一下（人大概一秒按七下），
  * 修的時候方向鍵被拿去按了，船不太能開（放開就煞車），修好才繼續開
@@ -378,6 +394,10 @@ export class RouteBot {
   s = 0
   /** 正關著燈經過異文的大廳 */
   private hush = false
+  /** 正關著燈、不發聲納地經過井主的井（出來以後聲納照原來的設定） */
+  private mute = false
+  private auto = true
+  private dreamAt = -Infinity
   /** 現在是不是在等危險過去、總共等了幾秒 */
   waiting = false
   waited = 0
@@ -495,7 +515,19 @@ export class RouteBot {
     const L = this.level
     const r = L.plan.route
     const { den } = L.plan
-    const hush = den !== null && this.s > den.s0 - HUSH[0] && this.s < den.s1 + HUSH[1]
+    const { lord } = L
+    const mute = lord !== null && !lord.over && this.s > lord.well.s0 - MUTE && this.s < lord.well.s1 + MUTE
+    if (mute !== this.mute) {
+      if (mute) this.auto = w.autoPing
+      w.autoPing = mute ? false : this.auto
+      this.mute = mute
+    }
+    // 被拖進夢裡：看準了才按（大概一秒一題）
+    if (lord?.dreaming && lord.lids >= 1 && w.t - this.dreamAt > 1) {
+      this.dreamAt = w.t
+      lord.pick(w, lord.answer)
+    }
+    const hush = mute || (den !== null && this.s > den.s0 - HUSH[0] && this.s < den.s1 + HUSH[1])
     if (hush || this.hush) w.sub.light = !hush
     this.hush = hush
     if (this.repair(w, dt)) {

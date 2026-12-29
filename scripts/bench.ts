@@ -5,6 +5,7 @@
  * LEVEL=1 關卡（種子 1）、AT=250 放到路線上 250 公尺的地方（停在那裡，例如火山旁邊）、
  * YAW=60 潛水艇一直轉在某個偏航角（度；轉身的時候整艘每個取樣點現算，比平常查表重）、
  * FAULT=tangle,ice=0.6 讓它故障（關卡）、SEV=2 嚴重程度（預設 3）、
+ * LORD=2 放到井主的井裡，牠在旁邊（4 是解夢；2、6、8、22、27、32 關才有合適的井）、
  * LITE=1 簡化的地形（手機用）
  */
 import { Classic } from '../src/core/classic'
@@ -13,7 +14,7 @@ import { HiFrame, HiStyle, PRESETS, procCover, GLYPHS } from '../src/core/hifi'
 import { SN } from '../src/core/field'
 import { Renderer } from '../src/core/render'
 import { World } from '../src/core/world'
-import { planLevel } from '../src/core/level/plan'
+import { LEVEL_1, planLevel } from '../src/core/level/plan'
 
 const W = Number(process.argv[2] ?? 220)
 const H = Number(process.argv[3] ?? 56)
@@ -21,11 +22,18 @@ const N = Number(process.argv[4] ?? 120)
 const dens = Number(process.env.DENS ?? Math.max(1, W / 220))
 const lv = process.env.LEVEL ? Number(process.env.LEVEL) : NaN
 const lite = process.env.LITE === '1'
-const world = Number.isNaN(lv) ? new World(Number(process.env.SEED ?? 1), 0, undefined, false, lite) : new World(lv, 0, planLevel(lv), false, lite)
+const lord = Number(process.env.LORD ?? 0)
+const world = Number.isNaN(lv) ? new World(Number(process.env.SEED ?? 1), 0, undefined, false, lite) : new World(lv, 0, planLevel(lv, LEVEL_1, lord > 0 || undefined), false, lite)
 if (world.level && process.env.AT) {
   const p = { x: 0, y: 0 }
   world.level.pointAt(Number(process.env.AT), p)
   world.teleport(p.x, p.y, world.level.faceAt(Number(process.env.AT)))
+}
+if (lord > 0 && world.level?.lord) {
+  const p = { x: 0, y: 0 }
+  world.level.pointAt(world.level.lordAt(lord), p)
+  world.teleport(p.x, p.y, world.level.faceAt(world.level.lordAt(lord)))
+  world.level.lord.debug(world, lord)
 }
 const r = new Renderer()
 r.render(world, W, H, dens)
