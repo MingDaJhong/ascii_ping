@@ -43,14 +43,14 @@ import {
 } from '../../core/level/env'
 import { NBUB, NEYE } from '../../core/level/eyes'
 import { EYES_ECHO, EYES_ECHO_MAX, EYES_ECHO_T, EYES_GRAIN, EYES_MAT, EYES_REACH, EYES_SEED, EYES_SOFT, EYES_TEX, RIM_W } from '../../core/level/eyeskin'
-import { DASH, LH, LW, PART_Q, RING_X, RING_Y, RUNE_ROW, RUNE_TEX, YW_AT } from '../../core/level/yiwenskin'
+import { CANNON, DASH, DUST, LH, LW, PART_Q, RING_X, RING_Y, RUNE_ROW, RUNE_TEX, YW_AT } from '../../core/level/yiwenskin'
 import { FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_SEED, FROST_TILE, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from '../../core/level/ice'
 import { RELIEF_M } from '../../core/level/relief'
 import { ICE_THRU, ICICLE, SHEET_M, WALL, WALL_CAP } from '../../core/level/icewall'
 import { NSITE, PUFF_BIG, PUFF_HOT, PUFF_T, ROCK, ROCK_REACH, ROCK_SEED, SPINDLE_LUMP, TWIST } from '../../core/level/rock'
 import { CHIM_V, CLUMP_F, FLARE, FLOW_LEAN, FLOW_MAX, FLOW_Q, GLOW_R2, JET_CONE, LEAN_TOP, PHASE, SMOKE, SMOKE_SHAPE, SMOKE_THRU } from '../../core/level/smoke'
 import { GOAL_R } from '../../core/level/plan'
-import { GATE_IN, HOME } from '../../core/level/home'
+import { GATE_IN, HOME, PATCHES } from '../../core/level/home'
 import { GLOW } from '../screen'
 
 /** 最多記幾個 ping（回波記憶留 ECHO_KEEP 秒；world.pastPings 最多 ECHO_PINGS 個，加上還在傳的） */
@@ -1102,7 +1102,7 @@ float beaconAt(float x, float y, out int m) {
 }
 `
 
-/** 終點的船塢閘門（level/home.ts 的 homeAt、gateLeaf，公式要一樣）：回傳亮度、材質（0 = 什麼都沒有） */
+/** 終點的船塢閘門（level/home.ts 的 bare、age、homeAt、gateLeaf，公式要一樣）：回傳亮度、材質（0 = 什麼都沒有） */
 const HOME_AT = (() => {
   const H = HOME
   return `
@@ -1112,7 +1112,14 @@ bool gateLeaf(float u, float v, float g) {
   return v >= 0.0 && v < ${f(H.OH)} && abs(u) < gateHole(v) && abs(u - gateSeam(v)) > ${f(H.SLIDE)} * mod(g, ${f(GATE_IN)});
 }
 float gateTube(float q) { return 0.2 + 0.42 * max(0.0, 1.0 - (q - 0.35) * (q - 0.35) * 1.6); }
-float homeAt(float u, float v, float t, float mps, float gate, out int m) {
+float gateDrip(float u) { return 3.4 * max(0.0, vnoise2(u * 1.7, 7.5, 177) - 0.5); }
+float gateMud(float u) { return 1.1 * vnoise2(u * 0.45, 0.5, 176) - 0.25; }
+float gateBulb(int k, int side, float t) {
+  float h = hash2(k, side, 174);
+  return h < 0.4 ? 0.0 : h > 0.88 && hash2(k + 31 * side, int(floor(2.5 * t)), 175) < 0.4 ? 0.25 : 1.0;
+}
+// 剛做好的樣子
+float homeBare(float u, float v, float t, float mps, float gate, out int m) {
   m = 0;
   if (abs(u) > ${f(H.RX)} || v < ${f(H.Y0)} || v > ${f(H.Y1)}) return 0.0;
   float e = 0.55 * mps;
@@ -1126,6 +1133,7 @@ float homeAt(float u, float v, float t, float mps, float gate, out int m) {
   if (v >= 0.0 && v < ${f(H.OH)} && a < hw) {
     // 門洞裡面
     if (min(hw - a, ${f(H.OH)} - v) < 0.35) return 0.07;
+    if (v < gateMud(u)) { m = M_DEBRIS; return 0.24; }
     // 門栓
     float bl = ${f(H.BOLT_L)} * (1.0 - min(1.0, 7.0 * g));
     if (bl > 0.05 && a < bl) {
@@ -1136,9 +1144,11 @@ float homeAt(float u, float v, float t, float mps, float gate, out int m) {
         return a > bl - 0.75 ? 0.85 : 0.35 + 0.4 * (1.0 - dv / ${f(H.BOLT_R)});
       }
     }
-    float ds = abs(u - gateSeam(v)) - ${f(H.SLIDE)} * g;
+    float s = u - gateSeam(v);
+    float ds = abs(s) - ${f(H.SLIDE)} * g;
     if (ds > 0.0) {
-      // 門板
+      // 門板（前面掛著門楣上垂下來的鏽）
+      if (${f(H.OH)} - v < gateDrip(u)) { m = M_HULL_RUST; return 0.3; }
       if (ds < max(0.2, 1.5 * e)) return g > 0.0 ? 0.85 : 0.05;
       if (ds < ${f(H.HAZ)}) {
         if (fract((v + ds) / 1.6) < 0.5) { m = M_LOOT; return 0.52; }
@@ -1150,7 +1160,7 @@ float homeAt(float u, float v, float t, float mps, float gate, out int m) {
       if (q < 0.75) return 0.07;
       float c = ds - ${f(H.HAZ)};
       if (abs(fract(c / 2.6) - 0.5) * 2.6 < max(0.09, 0.8 * e)) return 0.1;
-      if (q > 3.5 && q < 3.9 && abs(fract(c / 0.65) - 0.5) < 0.22) return 0.55;
+      if (q > 3.5 && q < 3.9 && abs(fract(c / 0.65) - 0.5) < 0.22 && hash2(int(floor(c / 0.65)), int(floor(v / ${f(H.RIB)})) + (s > 0.0 ? 9 : 0), 179) > 0.35) return 0.55;
       return 0.26 + 0.05 * q;
     }
     // 船塢裡面
@@ -1158,46 +1168,41 @@ float homeAt(float u, float v, float t, float mps, float gate, out int m) {
     float pv = (v - ${f(H.VP)}) / (v > ${f(H.VP)} ? ${f(H.OH - H.VP)} : ${f(H.VP)});
     float pu = a / ${f(H.OW)};
     float r = max(pu, abs(pv));
-    if (r < 0.2) { m = M_PORT; return L * (abs(fract(v / 0.8) - 0.5) < 0.12 ? 0.45 : 0.9); }
+    if (r < 0.2) { m = M_PORT; return L * (abs(fract(v / 0.8) - 0.5) < 0.12 ? 0.28 : 0.56); }
     float z = 1.0 / r;
-    if (pv > pu && pu < 0.16 * r) { m = M_LAMP; return L * (fract(1.5 * z) < 0.7 ? 1.0 : 0.3); }
-    if (fract(1.5 * z + 0.2) < 0.26) return L * (0.34 + 0.3 * (1.0 - r));
-    if (-pv > pu && abs(pu / r - 0.5) < 0.07) return L * 0.6;
-    m = pv > pu || -pv > pu ? M_HULL : M_PORT;
-    return L * (0.12 + 0.3 * (1.0 - r));
+    if (pv > pu && pu < 0.16 * r) {
+      float b = fract(1.5 * z) < 0.7 ? gateBulb(int(floor(1.5 * z)), 5, t) : 0.0;
+      if (b <= 0.0) return L * 0.12;
+      m = M_LAMP;
+      return L * 0.7 * b;
+    }
+    if (fract(1.5 * z + 0.2) < 0.26) return L * (0.24 + 0.2 * (1.0 - r));
+    if (-pv > pu && abs(pu / r - 0.5) < 0.07) return L * 0.32;
+    if (abs(pv) <= pu) m = M_PORT;
+    return L * (0.09 + 0.21 * (1.0 - r));
   }
   // 門框
   float outw = v < 2.2 ? ${f(H.FOOT)} : max(${f(H.W)}, ${f(H.FOOT)} - 1.2 * (v - 2.2));
-  float D = min(outw - max(0.0, v - ${f(H.TOP - H.CUT)}) * 0.9 - a, ${f(H.TOP)} - v);
+  float D = min(outw - max(0.0, v - ${f(H.TOP - H.CUT)}) * 0.9 - a, ${f(H.TOP)} - v) - 2.4 * max(0.0, vnoise2(u * 0.8, v * 0.8, 178) - 0.62);
   if (v >= 0.0 && D > 0.0) {
     float di = max(a - hw, v - ${f(H.OH)});
     if (di < 0.32) return 0.72;
     if (di < 0.95) return 0.09;
     if (di < 1.2) return 0.5;
     if (di < 1.75 && v > 1.2) {
-      if (di > 1.32 && di < 1.68 && fract((v > ${f(H.OH)} ? u : v) / 1.5) < 0.62) { m = sig; return sigV; }
+      float p = (v > ${f(H.OH)} ? u : v) / 1.5;
+      float k = di > 1.32 && di < 1.68 && fract(p) < 0.62 ? gateBulb(int(floor(p)), v > ${f(H.OH)} ? 2 : u > 0.0 ? 1 : 0, t) : 0.0;
+      if (k > 0.0) { m = sig; return sigV * k; }
       return 0.12;
     }
     if (D < max(0.26, 2.0 * e)) return 0.7;
-    // 管制室
-    if (v > ${f(H.WIN0 - 0.3)} && v < ${f(H.WIN1 + 0.3)} && a < ${f(H.WIN_W + 0.3)}) {
-      if (v < ${f(H.WIN0)} || v > ${f(H.WIN1)} || a > ${f(H.WIN_W)}) return 0.62;
-      float up = v > ${f(H.WIN1 - 1)} ? 1.0 : 0.0;
-      float dv = v - (up > 0.0 ? ${f(H.WIN1 - 1)} : ${f(H.WIN0)});
-      if (abs(fract(u / 1.1) - 0.5) * 1.1 > 0.55 - max(0.07, e) || (up == 0.0 && dv > 0.98)) return 0.14;
-      float p = u - 3.1 * sin((0.19 - 0.05 * up) * t + 2.0 * up);
-      m = M_HULL_RUST;
-      if (abs(p) < 0.16 && dv < 0.56) return 0.12;
-      if (p * p + (dv - 0.7) * (dv - 0.7) < 0.024) return 0.12;
-      m = M_PORT;
-      return up > 0.0 ? 0.92 : 0.8;
-    }
     // 柱子上的百葉、圓燈、檢修的蓋子
     float c = a - 12.7;
     if (u < 0.0 && abs(c) < 1.2 && v > 9.4 && v < 13.4) return fract(v / 0.66) < 0.5 ? 0.55 : 0.05;
     if (u > 0.0 && v > 9.0 && v < 13.6) {
       float dv = v < 11.3 ? v - 10.1 : v - 12.5;
       float q = sqrt(c * c + dv * dv);
+      if (q < 0.6 && v >= 11.3) return 0.08;
       if (q < 0.6) { m = sig; return sigV; }
       if (q < 0.9) return 0.6;
     }
@@ -1218,20 +1223,22 @@ float homeAt(float u, float v, float t, float mps, float gate, out int m) {
   if (v < 0.0 && v > -1.3 && a < ${f(H.FOOT + 0.6)}) {
     if (v > -0.3) return 0.66;
     float k = floor(a / 2.2);
-    if (v < -0.5 && v > -1.0 && abs(a - 2.2 * k - 1.1) < 0.4) { m = M_LAMP; return 0.25 + 0.75 * blink(t, 1.8, 0.2, 0.2 * k); }
+    if (v < -0.5 && v > -1.0 && abs(a - 2.2 * k - 1.1) < 0.4) {
+      float b = gateBulb(int(k), u > 0.0 ? 4 : 3, t);
+      if (b <= 0.0) return 0.06;
+      m = M_LAMP;
+      return (0.25 + 0.75 * blink(t, 1.8, 0.2, 0.2 * k)) * b;
+    }
     return 0.22;
   }
   // 地基
   if (v <= -1.3) {
+    if (-1.3 - v < gateDrip(u) && a < ${f(H.FOOT)}) { m = M_HULL_RUST; return 0.26; }
     float p = abs(a - 9.0);
     if (p > 3.4 && p < 5.2) return p < 3.65 || p > 4.95 ? 0.42 : 0.24;
     if (p <= 3.4 && abs(fract((v + p) / 6.0) - 0.5) * 6.0 < 0.3) { m = M_HULL_RUST; return 0.24; }
     m = 0;
     return 0.0;
-  }
-  // 門框頂上的欄杆
-  if (v >= ${f(H.TOP)} && v < ${f(H.TOP + 0.6)} && a < ${f(H.CYL0 - 0.2)}) {
-    if (v > ${f(H.TOP + 0.52)} - e || abs(fract(u / 0.6) - 0.5) * 0.6 < max(0.04, 0.6 * e)) return 0.4;
   }
   // 油壓桿
   float cv = (v - ${f(H.CYL_V)}) / ${f(H.CYL_R)};
@@ -1252,19 +1259,53 @@ float homeAt(float u, float v, float t, float mps, float gate, out int m) {
       if (abs(a - ${f(H.W + 0.55)}) < max(0.2, e)) return 0.32;
     }
   }
+  // 管子底下垂下來的鏽、門框頂上積的泥
+  if (a > ${f(H.W)} && ((v < 3.75 && 3.75 - v < gateDrip(u)) || (v > 10.0 && v < 14.8 && 14.8 - v < gateDrip(u)))) { m = M_HULL_RUST; return 0.26; }
+  if (v >= ${f(H.TOP)} && a < 10.3 && v - ${f(H.TOP)} < gateMud(u)) { m = M_DEBRIS; return 0.26; }
   // 警示燈
   float du = a - ${f(H.WARN_U)};
   float dv = v - ${f(H.WARN_V)};
   float q = sqrt(du * du + dv * dv);
+  if (q < 0.65 && u < 0.0) return 0.16;
   m = M_EMBER;
   if (q < 0.65) return moving ? 1.0 : 0.3;
-  if (moving && q < 8.0 && abs(du * sin(5.0 * t) - dv * cos(5.0 * t)) < 0.3 + 0.16 * q && 0.42 * (1.0 - q / 8.0) > 0.02) return 0.42 * (1.0 - q / 8.0);
+  if (moving && u > 0.0 && q < 8.0 && abs(du * sin(5.0 * t) - dv * cos(5.0 * t)) < 0.3 + 0.16 * q && 0.42 * (1.0 - q / 8.0) > 0.02) return 0.42 * (1.0 - q / 8.0);
   // 光映在水裡
   float gx = max(0.0, a - 13.0);
   float gy = max(0.0, max(v - 22.0, -v));
   float k = 1.0 - sqrt(gx * gx + gy * gy) / 7.0;
   m = k > 0.0 ? M_BEAM : 0;
-  return k > 0.0 ? (0.05 + 0.08 * g) * k * k : 0.0;
+  return k > 0.0 ? (0.02 + 0.06 * g) * k * k : 0.0;
+}
+// 變舊：鏽、剝落的警示漆、補過的鋼板
+float gateAge(float u, float v, float b, inout int m) {
+  float pit = vnoise2(u * 1.1, v * 1.1, 173);
+  float w = 0.5 * vnoise2(u * 0.2, v * 0.15, 171) + 0.3 * vnoise2(u * 1.9, v * 0.14, 172) + 0.2 * pit + 0.1 * clamp(1.0 - v / 7.0, 0.0, 1.0);
+  float d = 9.0;
+${PATCHES.map(([x, y, hx, hy]) => `  d = min(d, max(abs(u - ${f(x)}) - ${f(hx)}, abs(v - ${f(y)}) - ${f(hy)}));`).join('\n')}
+  if (d <= 0.2) {
+    m = M_HULL;
+    if (d > -0.12) return fract((u + v) / 0.55) < 0.6 ? 0.5 : 0.16;
+    if (w > 0.58) m = M_HULL_RUST;
+    return w > 0.58 ? 0.2 : 0.33;
+  }
+  if (m == M_LOOT) {
+    if (w <= 0.56 && pit <= 0.74) return 0.72 * b;
+    m = M_HULL_RUST;
+    return 0.12 + 0.14 * pit;
+  }
+  float r = clamp((w - 0.515) / 0.16, 0.0, 1.0);
+  if (r > 0.3) m = M_HULL_RUST;
+  return (b * (0.82 - 0.3 * r) + 0.05 * r) * (w > 0.7 ? 0.55 : 1.0);
+}
+float homeAt(float u, float v, float t, float mps, float gate, out int m) {
+  float b = homeBare(u, v, t, mps, gate, m);
+  if (m != M_HULL && m != M_HULL_RUST && m != M_LOOT) return b;
+  if (v < 0.0 || v >= ${f(H.OH)} || abs(u) >= gateHole(v)) return gateAge(u, v, b, m);
+  float g = mod(gate, ${f(GATE_IN)});
+  float s = u - gateSeam(v);
+  if (abs(s) > ${f(H.SLIDE)} * g) return gateAge(u - (s > 0.0 ? ${f(H.SLIDE)} : ${f(-H.SLIDE)}) * g, v, b, m);
+  return g < 0.15 ? gateAge(u, v, b, m) : b;
 }
 `
 })()
@@ -3190,7 +3231,7 @@ vec2 eyesEye(float x, float y, float lit) {
 
 /**
  * 異文（level/yiwenskin.ts 的 packYiwen）的第 id 塊：中間在哪裡、往兩個方向各伸出多遠（公尺，x 離畫面左邊；邊、激光是斜的長方形）。
- * u_kind：10 念力那一圈、11 壞掉的畫面、12 邊（一條一塊）、13 頂點（一顆一塊）、14 字（身體中間的大字、三件遺物）、15 激光。
+ * u_kind：10 念力那一圈、11 壞掉的畫面、12 邊（一條一塊）、13 頂點（一顆一塊）、14 字（身體中間的大字、三件遺物）、15 激光和能量球、16 岩石的粉塵。
  * v_v 是深度：CPU 版後畫的蓋住先畫的，這裡照那個順序一個比一個近，全部都比千眼以外的小東西近
  */
 const ALIEN_QUAD = `
@@ -3261,23 +3302,34 @@ bool alienQuad(int id, out vec2 C, out vec2 A, out vec2 B) {
     B.y = R.z + pad;
     return true;
   }
-  vec4 S = dataAt(${YW_AT.BEAM});
-  vec4 Q = dataAt(${YW_AT.BEAM + 1}); // 多亮、一半多寬、流到哪裡、最外面離中間多遠
-  vec2 d = S.zw - S.xy;
-  float len = length(d);
-  if (len < 0.5) return false;
-  d /= len;
-  v_r0 = vec4(S.xy, d);
-  v_r1 = vec4(Q.xyz, len);
+  if (u_kind == 16) {
+    v_r0 = dataAt(${YW_AT.DUST});
+    v_r1 = dataAt(${YW_AT.DUST + 1}); // 到幾公尺深、打穿以後幾秒、雜訊多少以上才有、自己多亮
+    v_r2 = dataAt(${YW_AT.DUST + 2}); // 洞口、盡頭那兩團多大、多濃、往外滾了幾公尺
+    v_v = 0.507;
+    float a0 = -1.4 * v_r2.x;
+    float a1 = v_r1.x + v_r2.y;
+    float r = max(${f(DUST.HALF)}, max(1.4 * v_r2.x, v_r2.y));
+    C = v_r0.xy + v_r0.zw * 0.5 * (a0 + a1);
+    A = v_r0.zw * (0.5 * (a1 - a0) + pad);
+    B = vec2(-v_r0.w, v_r0.z) * (r + pad);
+    return true;
+  }
+  v_r0 = dataAt(${YW_AT.BEAM});
+  v_r1 = dataAt(${YW_AT.BEAM + 1}); // 光束多亮、根部一半多寬、流到哪裡、多長
+  v_r2 = dataAt(${YW_AT.BEAM + 2}); // 能量球多亮、半徑、t（一圈）、吸多少光進來
+  v_r3 = dataAt(${YW_AT.BEAM + 3}); // 火舌、吸進來的光走到哪裡，光束、球最外面離中間多遠
   v_v = 0.4;
-  C = 0.5 * (S.xy + S.zw);
-  A = d * (0.5 * len + pad);
-  B = vec2(-d.y, d.x) * (Q.w + pad);
+  float a0 = -v_r3.w;
+  float a1 = max(v_r1.w, v_r3.w);
+  C = v_r0.xy + v_r0.zw * 0.5 * (a0 + a1);
+  A = v_r0.zw * (0.5 * (a1 - a0) + pad);
+  B = vec2(-v_r0.w, v_r0.z) * (max(v_r3.z, v_r3.w) + pad);
   return true;
 }
 `
 
-/** 異文的一個取樣點（level/yiwenskin.ts 的 ring、tear、edges、verts、letter、shine，公式要一樣）：回傳亮度、材質 + 64 × 是什麼（亮度是負的 = 這裡沒有） */
+/** 異文的一個取樣點（level/yiwenskin.ts 的 ring、tear、edges、verts、letter、cannonAt、dustAt，公式要一樣）：回傳亮度、材質 + 64 × 是什麼（亮度是負的 = 這裡沒有） */
 const ALIEN_AT = `
 vec2 alienPut(float lit, float a, int m, float g, int gm, int o) {
   float v = a * lit;
@@ -3338,14 +3390,83 @@ vec2 alienAt(vec2 P, float lit) {
     float k = v == 2 ? 1.0 : v_r1.w > 0.5 ? 0.7 : 0.0;
     return alienPut(lit, v_r1.x * k, M_BEACON, v_r1.y * k, M_BEACON, int(v_r1.z + 0.5));
   }
-  // 激光：中間很亮的一條，往外慢慢暗掉，光順著它往前流
   float u = dot(d, v_r0.zw);
-  if (u < 0.0 || u > v_r1.w) return NO;
   float s = d.y * v_r0.z - d.x * v_r0.w;
-  float e = abs(s) / v_r1.y;
-  float n = vnoise2(u * 0.13 - v_r1.z, s * 0.5 + 40.0, 131);
-  float g = v_r1.x * (e < 1.0 ? 1.35 + 0.9 * n : (0.5 + 0.9 * n) * exp(-1.5 * (e - 1.0)));
-  int m = e < 0.75 ? M_BEACON : n > 0.55 ? M_ZAP : M_PLASMA;
+  if (kind == 16) {
+    // 岩石的粉塵：洞裡一條、洞口和盡頭各一團，裡面有小石頭掉下來
+    float e = u >= 0.0 && u <= v_r1.x ? 1.0 - abs(s) / ${f(DUST.HALF)} : 0.0;
+    e = max(e, 1.0 - length(vec2(u + 0.4 * v_r2.x, s)) / v_r2.x);
+    if (v_r2.y > 0.0) e = max(e, 1.0 - length(vec2(u - v_r1.x, s)) / v_r2.y);
+    if (e <= 0.0) return NO;
+    vec2 q = d + v_r0.zw * v_r2.w + vec2(0.0, 0.9 * v_r1.y);
+    float n = 0.62 * vnoise2(q.x * 0.15, q.y * 0.15, 151) + 0.38 * vnoise2(q.x * 0.45, q.y * 0.45, 152);
+    float g = v_r2.z * min(1.0, 2.4 * e) * (n - v_r1.z) / (1.0 - v_r1.z);
+    int m = n > 0.58 ? M_ROCK : M_DEBRIS;
+    for (int l = 0; l < 2; l++) {
+      vec2 c = vec2(d.x, d.y + (l == 0 ? ${f(DUST.FALL0)} : ${f(DUST.FALL1)}) * v_r1.y) / max(l == 0 ? ${f(DUST.BIT0)} : ${f(DUST.BIT1)}, 2.5 * u_mps);
+      vec2 i = floor(c);
+      vec2 o = c - i - 0.5;
+      if (hash2(int(i.x), int(i.y), 153 + l) <= 1.0 - ${f(DUST.BITS)} * v_r2.z * min(1.0, 3.0 * e) || dot(o, o) > 0.16) continue;
+      g = max(g, 0.9);
+      m = M_ROCK;
+    }
+    return g < 0.05 ? NO : alienPut(lit, 1.1 * g, m, g * v_r1.w, m, OBJ_WATER);
+  }
+  // 激光：越遠越寬的一道光，兩邊是往前削的火舌
+  float g = 0.0;
+  int m = M_PLASMA;
+  if (v_r1.x > 0.0 && u > 0.0 && u < v_r1.w && abs(s) < v_r3.z) {
+    float hw = v_r1.y * (1.0 + ${f(CANNON.OPEN - 1)} * min(1.0, u / ${f(CANNON.SPREAD)}));
+    float c = 1.0 - (v_r1.w - u) / (1.6 * hw);
+    if (c > 0.0) hw *= sqrt(max(0.0, 1.0 - c * c));
+    if (hw > 0.05) {
+      float n = vnoise2(u * 0.13 - v_r1.z, s * 0.5 + 40.0, 131);
+      float e = abs(s) / hw;
+      float q = u / ${f(CANNON.TONGUE)} - v_r3.x + (s > 0.0 ? 0.5 : 0.0);
+      float h = q - floor(q);
+      float edge = 1.0 + ${f(CANNON.LICK)} * h * sqrt(h) * (0.35 + 0.65 * hash2(int(floor(q)), s > 0.0 ? 1 : 0, 133));
+      if (e < 0.5 + 0.3 * n) {
+        g = 1.7 + 0.5 * n;
+        m = M_BEACON;
+      } else if (e < 1.0) {
+        g = 1.0 + 0.7 * n;
+        m = n > 0.5 ? M_ZAP : M_BEACON;
+      } else if (e < edge) {
+        g = 0.6 + 0.6 * n;
+        m = n > 0.55 ? M_ZAP : M_PLASMA;
+      } else g = 0.5 * exp(-(e - edge) * hw / ${f(CANNON.HALO)});
+      g *= v_r1.x;
+    }
+  }
+  // 根部的能量球：四周一根一根的尖刺，蓄力的時候一道一道的光往裡面縮
+  float D = length(d);
+  if (v_r2.x > 0.0 && D < v_r3.w) {
+    float r = v_r2.y;
+    float th = atan(d.y, d.x) / 6.283185307 + 0.5;
+    float q = th * ${f(CANNON.SPIKES)};
+    float i = min(${f(CANNON.SPIKES - 1)}, floor(q));
+    float h = hash2(int(i), 0, 134);
+    float k = 1.0 - abs(2.0 * (q - i) - 1.0);
+    float edge = r * (1.0 + ${f(CANNON.SPIKE)} * k * k * (0.6 + 0.4 * sin(v_r2.z * (3.0 + floor(4.0 * h)) + 40.0 * h)));
+    float v = v_r2.x * (D < 0.7 * r ? 2.0 : D < r ? 1.5 : D < edge ? 1.0 : 0.6 * exp((edge - D) / ${f(CANNON.HALO)}));
+    if (v > g) {
+      g = v;
+      m = D < 0.7 * r ? M_BEACON : D < r ? M_ZAP : M_PLASMA;
+    }
+    if (v_r2.w > 0.0 && D > r) {
+      q = th * ${f(CANNON.RAYS)};
+      i = min(${f(CANNON.RAYS - 1)}, floor(q));
+      h = v_r3.y + hash2(int(i), 0, 135);
+      int j = int(floor(h));
+      h = fract(h);
+      float head = r + ${f(CANNON.PULL)} * (1.0 - h);
+      float p = v_r2.w * (0.25 + 0.85 * h);
+      if (p > g && D > head && D < head + 1.0 + 3.0 * h && abs(q - i - 0.2 - 0.6 * hash2(int(i), j, 136)) * ${f((2 * Math.PI) / CANNON.RAYS)} * D < max(0.3, 0.55 * u_mps)) {
+        g = p;
+        m = M_BEACON;
+      }
+    }
+  }
   return g < 0.05 ? NO : alienPut(lit, 0.0, m, g, m, OBJ_ALIEN);
 }
 `

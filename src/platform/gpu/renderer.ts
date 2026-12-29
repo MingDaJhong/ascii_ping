@@ -1181,9 +1181,10 @@ export class GpuRenderer {
     this.gl.drawArrays(this.gl.POINTS, 0, ntx * nty * per)
   }
 
-  /** 異文（level/yiwenskin.ts 的 draw）：念力那一圈、壞掉的畫面、邊、頂點、字、激光，誰蓋住誰看深度（glsl.ts 的 ALIEN_QUAD） */
+  /** 異文（level/yiwenskin.ts 的 draw）：粉塵、念力那一圈、壞掉的畫面、邊、頂點、字、激光，誰蓋住誰看深度（glsl.ts 的 ALIEN_QUAD） */
   private alien(p: Prog, L: Look): void {
     p.i('u_quads', 1).i('u_dataAt', AT_ALIEN)
+    if (L.dust.k > 0.02) this.quads(p, 16, 1)
     if (L.grip > 0.02) this.quads(p, 10, 1)
     if (L.on > 0.02) {
       this.quads(p, 11, 1)
@@ -1191,7 +1192,7 @@ export class GpuRenderer {
       this.quads(p, 13, NV)
     }
     this.quads(p, 14, 1 + PARTS)
-    if (L.beam.k > 0.02) this.quads(p, 15, 1)
+    if (L.beam.k > 0.02 || L.beam.ball > 0.02) this.quads(p, 15, 1)
   }
   private quads(p: Prog, kind: number, n: number): void {
     p.i('u_kind', kind)

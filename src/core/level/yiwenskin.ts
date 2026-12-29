@@ -9,6 +9,9 @@
  * 牠附近的畫面是壞的：一條一條往旁邊錯開、閃火花，字全部換成外星字（SKIN.RUNES，hifi.ts 的 paintAlt）；
  * 聲納掃過去沒有回波（牠把聲音吃掉）。原本的畫質沒有外星字，一樣用 ASCII 的字。
  * 牠的激光也是外星字組成的。遺物是人看得懂的東西（要認得出是哪個字）：照一般的字畫
+ *
+ * 激光（使用者要的：像龜派氣功）：蓄力的時候牠慢慢停止翻轉，把一個頂點（桃紅色的點）轉過去對準（Look.turn），那個頂點上聚出一顆能量球，
+ * 四周的光一道一道被吸進去；放開就從那顆球噴出一道越來越寬的光，兩邊是往前削的火舌。噴完馬上消失，只剩岩石的粉塵（dust，照一般的字畫）
  */
 import { type Field, OBJ, SKIN, SX, SY } from '../field'
 import { MAT } from '../grid'
@@ -119,6 +122,17 @@ export const RING_Y = 12
 /** 缺的那一份：一條邊斷成幾截 */
 export const DASH = 5
 
+/**
+ * 激光、能量球的形狀（CPU、GPU 都照這個）。公尺：
+ * 光束離球 SPREAD 張到最開（OPEN 倍寬）；兩邊的火舌一片 TONGUE 長、最多凸出去 LICK 成；外面的光暈照 HALO 暗掉。
+ * 球的四周 SPIKES 根尖刺、最多凸出去 SPIKE 成；蓄力的時候 RAYS 道光從 PULL 外面吸進來
+ */
+export const CANNON = { SPREAD: 24, OPEN: 2.1, TONGUE: 9, LICK: 0.55, HALO: 1.6, SPIKES: 13, SPIKE: 0.85, RAYS: 17, PULL: 13 }
+/**
+ * 打穿岩石的粉塵：洞裡一半多寬（公尺），掉下來的小石頭多大、掉多快、多密（兩層，一層近一層遠）
+ */
+export const DUST = { HALF: 10, BIT0: 1, BIT1: 1.5, FALL0: 4.5, FALL1: 7, BITS: 0.065 }
+
 /** 一個字：在哪裡（中心）、哪一個字（-1 = 沒有）、被探照燈照到多亮（倍）、自己多亮 */
 export interface RuneLook {
   x: number
@@ -146,8 +160,13 @@ export class Look {
   gy = 0
   /** 遺物 */
   readonly relics: RuneLook[] = Array.from({ length: PARTS }, () => ({ x: 0, y: 0, rune: -1, a: 0, g: 0 }))
-  /** 激光：多亮、一半多寬（公尺）、從哪裡到哪裡 */
-  readonly beam = { k: 0, w: 1, x0: 0, y0: 0, x1: 0, y1: 0 }
+  /** 激光：多亮、根部一半多寬（公尺）、多長、往哪裡打；根部那顆能量球在哪裡、多亮、半徑、正在吸多少光進來 */
+  readonly beam = { k: 0, w: 1, len: 0, ux: 1, uy: 0, x: 0, y: 0, ball: 0, r: 1, pull: 0 }
+  /**
+   * 岩石的粉塵：多濃、自己多亮（被激光照到、眼睛看得到的），從岩壁的哪裡往哪個方向、到幾公尺深，打穿以後幾秒，
+   * 雜訊多少以上才有（越來越高：一團變成一絲一絲），洞口、盡頭滾出來的那兩團多大，往外滾了幾公尺
+   */
+  readonly dust = { k: 0, g: 0, x: 0, y: 0, ux: 1, uy: 0, len: 0, t: 0, thr: 0, rm: 1, re: 0, sh: 0 }
 
   // 這一刻的形狀（pose 算）：頂點離身體中間幾公尺、多近（大的近）；邊從遠到近
   readonly vx = new Float64Array(NV)
@@ -156,11 +175,59 @@ export class Look {
   readonly order = Uint8Array.from({ length: NE }, (_, k) => k)
   private readonly far = new Float64Array(NE)
   private at = NaN
+  private rolled = 0
+  /** 對準的時候停下來沒翻轉的時間（秒）、整個身體在畫面上多轉幾度（弧度）、對準的是哪個頂點（-1 = 沒有）、完全對準要轉幾度 */
+  private lag = 0
+  private roll = 0
+  private tip = -1
+  private goal = 0
+
+  /** 把一個頂點轉過去對準 (ux, uy)：k 是對準了幾成（1 = 完全對準、不再翻轉）。每一步叫一次 */
+  turn(t: number, dt: number, k: number, ux: number, uy: number): void {
+    this.lag += k * dt
+    this.roll = 0
+    if (k <= 0) {
+      this.tip = -1
+      return
+    }
+    this.pose(t)
+    const { vx, vy, vz } = this
+    const want = Math.atan2(uy, ux)
+    const wrap = (a: number): number => a - 2 * Math.PI * Math.round(a / (2 * Math.PI))
+    if (this.tip < 0) {
+      // 挑伸得遠、靠近鏡頭、不用轉太多的
+      let best = -Infinity
+      for (let n = 0; n < NV; n++) {
+        const q = Math.hypot(vx[n], vy[n]) + 3 * vz[n] - 3 * Math.abs(wrap(want - Math.atan2(vy[n], vx[n])))
+        if (q <= best) continue
+        best = q
+        this.tip = n
+      }
+      this.goal = 0
+      this.goal = wrap(want - Math.atan2(vy[this.tip], vx[this.tip]))
+    }
+    // 從上一步的角度接著算：剛好差半圈的時候才不會突然往另一邊轉
+    this.goal += wrap(want - Math.atan2(vy[this.tip], vx[this.tip]) - this.goal)
+    this.roll = k * this.goal
+    this.pose(t)
+  }
+
+  /** 對準的那個頂點在哪裡（turn 過了才有） */
+  tipAt(out: { x: number; y: number }): void {
+    const s = spread(this)
+    const n = Math.max(0, this.tip)
+    out.x = this.x + s * this.vx[n]
+    out.y = this.y + s * this.vy[n]
+  }
 
   /** 算 t 秒的時候身體轉到哪裡。同一刻只算一次：CPU、GPU 兩版畫同一格的時候，一樣遠的邊誰先誰後才會一樣 */
-  pose(t: number): void {
-    if (t === this.at) return
+  pose(now: number): void {
+    const t = now - this.lag
+    if (t === this.at && this.roll === this.rolled) return
     this.at = t
+    this.rolled = this.roll
+    const cr = Math.cos(this.roll)
+    const sr = Math.sin(this.roll)
     const { vx, vy, vz, order, far } = this
     const c03 = Math.cos(t * 0.27)
     const s03 = Math.sin(t * 0.27)
@@ -190,8 +257,8 @@ export class Look {
       // 四維 → 三維 → 畫面，兩次透視：近的大
       const w4 = 2.1 / (2.6 - d)
       const w3 = 3.4 / (4 - c * w4)
-      vx[k] = 13 * a * w4 * w3
-      vy[k] = 13 * b * w4 * w3
+      vx[k] = 13 * (a * cr - b * sr) * w4 * w3
+      vy[k] = 13 * (a * sr + b * cr) * w4 * w3
       vz[k] = w4 * w3
     }
     for (let k = 0; k < NE; k++) far[k] = vz[EA[k]] + vz[EB[k]]
@@ -219,7 +286,19 @@ export function yiwenIn(w: World, x0: number, x1: number, y0: number, y1: number
   if (L.on > 0.02 && hit(L.x - BODY_R, L.x + BODY_R, L.y - BODY_R, L.y + BODY_R)) return L
   if (L.grip > 0.02 && hit(L.gx - RING_X, L.gx + RING_X, L.gy - RING_Y, L.gy + RING_Y)) return L
   const b = L.beam
-  if (b.k > 0.02 && hit(Math.min(b.x0, b.x1) - 9, Math.max(b.x0, b.x1) + 9, Math.min(b.y0, b.y1) - 9, Math.max(b.y0, b.y1) + 9)) return L
+  if (firing(b)) {
+    const r = Math.max(beamR(b), ballR(b))
+    const x = b.x + b.ux * b.len
+    const y = b.y + b.uy * b.len
+    if (hit(Math.min(b.x, x) - r, Math.max(b.x, x) + r, Math.min(b.y, y) - r, Math.max(b.y, y) + r)) return L
+  }
+  const q = L.dust
+  if (q.k > 0.02) {
+    const r = dustR(q)
+    const x = q.x + q.ux * q.len
+    const y = q.y + q.uy * q.len
+    if (hit(Math.min(q.x, x) - r, Math.max(q.x, x) + r, Math.min(q.y, y) - r, Math.max(q.y, y) + r)) return L
+  }
   for (let k = 0; k < PARTS; k++) {
     const r = L.relics[k]
     if (r.rune >= 0 && hit(r.x - RELIC_W, r.x + RELIC_W, r.y - RELIC_W, r.y + RELIC_W)) return L
@@ -254,8 +333,8 @@ const COARSE = 0.12 * RELIC_W
 // ── GPU 版的資料 ───────────────────────────────────────────────────
 /** 邊補好幾成放在小數的部分：1 存成多少（不能是 1，會進位） */
 export const PART_Q = 0.499
-/** u_data 裡從哪裡開始（像素）：標頭、念力、激光、字、頂點、邊；一共幾個 */
-export const YW_AT = { HEAD: 0, RING: 2, BEAM: 3, RUNE: 5, VERT: 13, EDGE: 13 + NV }
+/** u_data 裡從哪裡開始（像素）：標頭、念力、激光、粉塵、字、頂點、邊；一共幾個 */
+export const YW_AT = { HEAD: 0, RING: 2, BEAM: 3, DUST: 7, RUNE: 10, VERT: 18, EDGE: 18 + NV }
 export const YW_TEX = YW_AT.EDGE + 2 * NE
 
 /** 寫進 d（從第 at 個像素開始，一個像素四個數字）。x 一律是離畫面左邊（x0）幾公尺；不畫的亮度寫 0 */
@@ -273,8 +352,14 @@ export function packYiwen(L: Look, lum: number, t: number, mps: number, x0: numb
   put(1, lum, t * 1.4, t * 0.35, L.on)
   put(YW_AT.RING, L.gx - x0, L.gy, L.grip, t * 0.9)
   const b = L.beam
-  put(YW_AT.BEAM, b.x0 - x0, b.y0, b.x1 - x0, b.y1)
-  put(YW_AT.BEAM + 1, b.k, b.w, flow(t), beamR(b))
+  put(YW_AT.BEAM, b.x - x0, b.y, b.ux, b.uy)
+  put(YW_AT.BEAM + 1, b.k, b.w, flow(t), b.len)
+  put(YW_AT.BEAM + 2, b.ball, b.r, t % (2 * Math.PI), b.pull)
+  put(YW_AT.BEAM + 3, lick(t), suck(t), beamR(b), ballR(b))
+  const q = L.dust
+  put(YW_AT.DUST, q.x - x0, q.y, q.ux, q.uy)
+  put(YW_AT.DUST + 1, q.len, q.t, q.thr, q.g * lum)
+  put(YW_AT.DUST + 2, q.rm, q.re, q.k, q.sh)
   put(YW_AT.RUNE, L.x - x0, L.y, LETTER_W, L.rune < 0 ? -1 : L.rune - RUNE0)
   put(YW_AT.RUNE + 1, 0, 1.5 * L.runeK * L.on * lum, OBJ.ALIEN, 0)
   for (let k = 0; k < PARTS; k++) {
@@ -296,6 +381,9 @@ export function packYiwen(L: Look, lum: number, t: number, mps: number, x0: numb
 }
 /** 激光往前流動到哪裡（先在這裡收成小的數字：GPU 的 float 大了會不準） */
 const flow = (t: number): number => (t * 11) % 4096
+/** 火舌往前跑到第幾片、吸進來的光走到第幾輪 */
+const lick = (t: number): number => (t * 4.4) % 4096
+const suck = (t: number): number => (t * 0.9) % 4096
 
 // ── CPU 版 ─────────────────────────────────────────────────────────
 export class YiwenSkin {
@@ -305,6 +393,9 @@ export class YiwenSkin {
   private y0 = 0
   private mps = 1
   private readonly noise = new VNoise()
+  private readonly fine = new VNoise()
+  /** cannonAt、dustAt 這一點是什麼材質 */
+  private m = 0
   /** 上一格有畫（Field.alt 要清掉） */
   private used = false
 
@@ -327,6 +418,7 @@ export class YiwenSkin {
     const t = w.t
     const lum = yiwenLum(w)
     L.pose(t)
+    if (L.dust.k > 0.02) this.haze(L.dust, lum)
     if (L.grip > 0.02) this.ring(L, t, lum)
     if (L.on > 0.02) {
       this.tear(L, t, lum)
@@ -339,10 +431,15 @@ export class YiwenSkin {
       if (r.rune >= 0) this.letter(r.x, r.y, RELIC_W, r.rune, r.a, r.g, OBJ.BOMB, mps > COARSE)
     }
     const b = L.beam
-    if (b.k > 0.02) this.shine(b, t)
+    if (firing(b)) this.shine(b, t)
     if (L.grip > 0.02) this.mark(L.gx - RING_X, L.gx + RING_X, L.gy - RING_Y, L.gy + RING_Y)
     if (L.on > 0.02) this.mark(L.x - BODY_R, L.x + BODY_R, L.y - BODY_R, L.y + BODY_R)
-    if (b.k > 0.02) this.mark(Math.min(b.x0, b.x1) - 9, Math.max(b.x0, b.x1) + 9, Math.min(b.y0, b.y1) - 9, Math.max(b.y0, b.y1) + 9)
+    if (firing(b)) {
+      const r = Math.max(beamR(b), ballR(b))
+      const x = b.x + b.ux * b.len
+      const y = b.y + b.uy * b.len
+      this.mark(Math.min(b.x, x) - r, Math.max(b.x, x) + r, Math.min(b.y, y) - r, Math.max(b.y, y) + r)
+    }
   }
 
   // 畫面上的哪幾欄、哪幾列（取樣點）
@@ -521,39 +618,152 @@ export class YiwenSkin {
     }
   }
 
-  /** 激光：中間很亮的一條，往外慢慢暗掉，光順著它往前流 */
-  private shine(b: Look['beam'], t: number): void {
-    const { f, x0, y0, mps, noise } = this
-    const dx = b.x1 - b.x0
-    const dy = b.y1 - b.y0
-    const L = Math.hypot(dx, dy)
-    if (L < 0.5) return
-    const ux = dx / L
-    const uy = dy / L
-    const r = beamR(b)
-    const ph = flow(t)
-    const wide = Math.abs(uy) > 1e-3 ? r / Math.abs(uy) : Infinity
-    const slope = Math.abs(uy) > 1e-3 ? ux / uy : 0
-    const j0 = Math.max(0, this.row(Math.max(b.y0, b.y1) + r))
-    const j1 = Math.min(f.H * SY - 1, this.row(Math.min(b.y0, b.y1) - r))
+  /**
+   * 斜斜的一長條（從 (x, y) 往 (ux, uy)，前後從 a0 到 a1、兩邊各 r 公尺）裡的每一個取樣點叫一次 at：
+   * 回傳多亮（沒有是 0，材質放在 this.m）、被探照燈照到多亮是它的 a 倍
+   */
+  private strip(x: number, y: number, ux: number, uy: number, a0: number, a1: number, r: number, a: number, o: number, at: (px: number, py: number) => number): void {
+    const { f, x0, y0, mps } = this
+    const xa = x + ux * a0
+    const xb = x + ux * a1
+    const ya = y + uy * a0
+    const yb = y + uy * a1
+    const steep = Math.abs(uy) > 1e-3
+    const wide = steep ? r / Math.abs(uy) : Infinity
+    const slope = steep ? ux / uy : 0
+    const j0 = Math.max(0, this.row(Math.max(ya, yb) + r))
+    const j1 = Math.min(f.H * SY - 1, this.row(Math.min(ya, yb) - r))
     for (let j = j0; j <= j1; j++) {
-      const py = y0 - (j + 0.5) * mps - b.y0
-      const mid = b.x0 + py * slope
-      const i0 = Math.max(0, this.col(Math.max(Math.min(b.x0, b.x1) - r, mid - wide)))
-      const i1 = Math.min(f.SW - 1, this.col(Math.min(Math.max(b.x0, b.x1) + r, mid + wide)) + 1)
+      const py = y0 - (j + 0.5) * mps - y
+      const mid = x + py * slope
+      const i0 = Math.max(0, this.col(Math.max(Math.min(xa, xb) - r, mid - wide)))
+      const i1 = Math.min(f.SW - 1, this.col(Math.min(Math.max(xa, xb) + r, mid + wide)) + 1)
       for (let i = i0; i <= i1; i++) {
-        const px = x0 + (i + 0.5) * mps - b.x0
-        const u = px * ux + py * uy
-        if (u < 0 || u > L) continue
-        const s = py * ux - px * uy
-        const e = Math.abs(s) / b.w
-        const n = noise.at(u * 0.13 - ph, s * 0.5 + 40, 131)
-        const g = b.k * (e < 1 ? 1.35 + 0.9 * n : (0.5 + 0.9 * n) * Math.exp(-1.5 * (e - 1)))
-        if (g < 0.05) continue
-        const m = e < 0.75 ? MAT.BEACON : n > 0.55 ? MAT.ZAP : MAT.PLASMA
-        this.put(i, j, 0, m, g, m, OBJ.ALIEN)
+        const g = at(x0 + (i + 0.5) * mps - x, py)
+        if (g > 0) this.put(i, j, a * g, this.m, a > 0 ? g * this.dim : g, this.m, o)
       }
     }
+  }
+  /** 粉塵自己多亮（strip 用） */
+  private dim = 1
+
+  /** 激光和根部的能量球 */
+  private b!: Look['beam']
+  private bt = 0
+  private bR = 0
+  private oR = 0
+  private shine(b: Look['beam'], t: number): void {
+    this.b = b
+    this.bt = t
+    this.bR = beamR(b)
+    this.oR = ballR(b)
+    this.strip(b.x, b.y, b.ux, b.uy, -this.oR, Math.max(b.len, this.oR), Math.max(this.bR, this.oR), 0, OBJ.ALIEN, this.cannonAt)
+  }
+
+  /** (dx, dy)：離能量球中心幾公尺 */
+  private readonly cannonAt = (dx: number, dy: number): number => {
+    const { b, bt: t } = this
+    let g = 0
+    this.m = MAT.PLASMA
+    const u = dx * b.ux + dy * b.uy
+    const s = dy * b.ux - dx * b.uy
+    const as = Math.abs(s)
+    if (b.k > 0 && u > 0 && u < b.len && as < this.bR) {
+      // 越遠越寬，最前面圓圓的
+      let hw = b.w * (1 + (CANNON.OPEN - 1) * Math.min(1, u / CANNON.SPREAD))
+      const c = 1 - (b.len - u) / (1.6 * hw)
+      if (c > 0) hw *= Math.sqrt(1 - c * c)
+      if (hw > 0.05) {
+        const n = this.noise.at(u * 0.13 - flow(t), s * 0.5 + 40, 131)
+        const e = as / hw
+        // 火舌：一片一片往前削的尖角，上下兩邊錯開
+        const q = u / CANNON.TONGUE - lick(t) + (s > 0 ? 0.5 : 0)
+        const i = Math.floor(q)
+        const h = q - i
+        const edge = 1 + CANNON.LICK * h * Math.sqrt(h) * (0.35 + 0.65 * hash2(i, s > 0 ? 1 : 0, 133))
+        if (e < 0.5 + 0.3 * n) {
+          g = 1.7 + 0.5 * n
+          this.m = MAT.BEACON
+        } else if (e < 1) {
+          g = 1 + 0.7 * n
+          this.m = n > 0.5 ? MAT.ZAP : MAT.BEACON
+        } else if (e < edge) {
+          g = 0.6 + 0.6 * n
+          this.m = n > 0.55 ? MAT.ZAP : MAT.PLASMA
+        } else g = 0.5 * Math.exp((-(e - edge) * hw) / CANNON.HALO)
+        g *= b.k
+      }
+    }
+    if (b.ball > 0) {
+      const d = Math.sqrt(dx * dx + dy * dy)
+      if (d < this.oR) {
+        const { r } = b
+        const th = Math.atan2(dy, dx) / (2 * Math.PI) + 0.5
+        // 四周的尖刺：每一根慢慢變長、變短
+        let q = th * CANNON.SPIKES
+        let i = Math.min(CANNON.SPIKES - 1, Math.floor(q))
+        let h = hash2(i, 0, 134)
+        const k = 1 - Math.abs(2 * (q - i) - 1)
+        const edge = r * (1 + CANNON.SPIKE * k * k * (0.6 + 0.4 * Math.sin((t % (2 * Math.PI)) * (3 + Math.floor(4 * h)) + 40 * h)))
+        const v = b.ball * (d < 0.7 * r ? 2 : d < r ? 1.5 : d < edge ? 1 : 0.6 * Math.exp((edge - d) / CANNON.HALO))
+        if (v > g) {
+          g = v
+          this.m = d < 0.7 * r ? MAT.BEACON : d < r ? MAT.ZAP : MAT.PLASMA
+        }
+        if (b.pull > 0 && d > r) {
+          // 吸進來的光：一道一道往球裡縮，越近越亮
+          q = th * CANNON.RAYS
+          i = Math.min(CANNON.RAYS - 1, Math.floor(q))
+          h = suck(t) + hash2(i, 0, 135)
+          const j = Math.floor(h)
+          h -= j
+          const head = r + CANNON.PULL * (1 - h)
+          if (d > head && d < head + 1 + 3 * h && Math.abs(q - i - 0.2 - 0.6 * hash2(i, j, 136)) * ((2 * Math.PI) / CANNON.RAYS) * d < Math.max(0.3, 0.55 * this.mps)) {
+            const p = b.pull * (0.25 + 0.85 * h)
+            if (p > g) {
+              g = p
+              this.m = MAT.BEACON
+            }
+          }
+        }
+      }
+    }
+    return g < 0.05 ? 0 : g
+  }
+
+  /** 岩石的粉塵：洞裡一條、洞口和盡頭各滾出來一團，慢慢往下沉、散成一絲一絲；裡面有小石頭掉下來 */
+  private q!: Look['dust']
+  private haze(q: Look['dust'], lum: number): void {
+    this.q = q
+    this.dim = q.g * lum
+    this.strip(q.x, q.y, q.ux, q.uy, -1.4 * q.rm, q.len + q.re, dustR(q), 1.1, OBJ.WATER, this.dustAt)
+  }
+
+  /** (px, py)：離岩壁上被打穿的地方幾公尺 */
+  private readonly dustAt = (px: number, py: number): number => {
+    const { q, mps } = this
+    const a = px * q.ux + py * q.uy
+    const s = py * q.ux - px * q.uy
+    let e = a >= 0 && a <= q.len ? 1 - Math.abs(s) / DUST.HALF : 0
+    e = Math.max(e, 1 - Math.sqrt((a + 0.4 * q.rm) ** 2 + s * s) / q.rm)
+    if (q.re > 0) e = Math.max(e, 1 - Math.sqrt((a - q.len) ** 2 + s * s) / q.re)
+    if (e <= 0) return 0
+    const x = px + q.ux * q.sh
+    const y = py + q.uy * q.sh + 0.9 * q.t
+    const n = 0.62 * this.noise.at(x * 0.15, y * 0.15, 151) + 0.38 * this.fine.at(x * 0.45, y * 0.45, 152)
+    let g = (q.k * Math.min(1, 2.4 * e) * (n - q.thr)) / (1 - q.thr)
+    this.m = n > 0.58 ? MAT.ROCK : MAT.DEBRIS
+    for (let l = 0; l < 2; l++) {
+      const c = Math.max(l === 0 ? DUST.BIT0 : DUST.BIT1, 2.5 * mps)
+      const u = px / c
+      const v = (py + (l === 0 ? DUST.FALL0 : DUST.FALL1) * q.t) / c
+      const i = Math.floor(u)
+      const j = Math.floor(v)
+      if (hash2(i, j, 153 + l) <= 1 - DUST.BITS * q.k * Math.min(1, 3 * e) || (u - i - 0.5) ** 2 + (v - j - 0.5) ** 2 > 0.16) continue
+      g = Math.max(g, 0.9)
+      this.m = MAT.ROCK
+    }
+    return g < 0.05 ? 0 : g
   }
 
   /** 哪幾格換成外星字：有牠、沒有船，岩石沒有比牠多（glsl.ts 的 CELL_FRAG 一樣） */
@@ -585,5 +795,9 @@ export class YiwenSkin {
   }
 }
 
-/** 激光最外面離中間幾公尺：再外面暗到看不到 */
-export const beamR = (b: Look['beam']): number => b.w * (1 + Math.max(0, Math.log((1.4 * b.k) / 0.05)) / 1.5)
+const firing = (b: Look['beam']): boolean => b.k > 0.02 || b.ball > 0.02
+/** 激光、能量球、粉塵最外面離中間幾公尺：再外面暗到看不到 */
+const beamR = (b: Look['beam']): number => (b.k > 0.02 ? b.w * CANNON.OPEN * (1 + CANNON.LICK) + CANNON.HALO * Math.max(0, Math.log(10 * b.k)) : 0)
+const ballR = (b: Look['beam']): number =>
+  b.ball > 0.02 ? Math.max(b.r * (1 + CANNON.SPIKE) + CANNON.HALO * Math.max(0, Math.log(12 * b.ball)), b.pull > 0 ? b.r + CANNON.PULL + 1 : 0) : 0
+const dustR = (q: Look['dust']): number => Math.max(DUST.HALF, 1.4 * q.rm, q.re)

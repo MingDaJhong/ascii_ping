@@ -417,7 +417,8 @@ export class ChartView {
       o.el.classList.toggle('at', r.found)
       this.place(o.el, px, py, false)
     }
-    const seen = !!Y && Y.seen
+    // 幫完了牠就不在了
+    const seen = !!Y && Y.seen && !Y.gone
     this.alienTag.classList.toggle('empty', !seen)
     if (seen) {
       const px = this.px(Y.home.x)

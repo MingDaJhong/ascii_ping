@@ -211,7 +211,7 @@ export const PICS = {
   'eyes-tail': { q: 'level=8', size: 1600, lum: 1.6, go: (H) => { const e = H.meet(45); H.stay(() => { if (e.bites === 0 && H.w.t - H.w.lastPing > 5) H.ping(); return e.state === 6 && e.form > 0.16 }); H.frame((H.w.sub.x + e.x) / 2, (H.w.sub.y + 3 + e.y) / 2, 70) } },
   // 異文：抓著船說話（talk.ts 的 TALK.SAY，牠正亮著：身上浮出牠的字）；三件都還了，打穿岩石
   yiwen: { q: 'level=3', size: 1440, lum: 1.3, go: (H) => { const Y = H.lv.yiwen; const { talk } = Y.den; H.light(true); H.to(talk.ax, talk.ay, Math.sign(talk.x - talk.ax)); H.stay(() => Y.talk?.phase === 1 && Y.look.lit > 0.95 && Y.look.runeK > 0.9); H.run(0.1); H.frame((H.w.sub.x + talk.x) / 2, talk.y - 2, 92) } },
-  'yiwen-fire': { q: 'level=7&yiwen=4', size: 1440, lum: 1.2, go: (H) => { const Y = H.lv.yiwen; const { shot } = Y.den; H.stay(() => Y.grab?.there); Y.lamp(true, H.w.t); H.run(2.4); Y.lamp(false, H.w.t); H.run(1.4); H.frame(0.45 * H.w.sub.x + 0.55 * shot.x, shot.y + 1, 100) } },
+  'yiwen-fire': { q: 'level=7&yiwen=4', size: 1440, lum: 1.2, go: (H) => { const Y = H.lv.yiwen; const { beam, dust } = Y.look; H.stay(() => Y.grab?.there); Y.lamp(true, H.w.t); H.run(2.4); Y.lamp(false, H.w.t); H.run(1.4); H.frame((beam.x + dust.x) / 2, (beam.y + dust.y) / 2, 100) } },
   charge: { q: 'train', show: '.volt', mark: 2.6, size: 1760, go: (H) => { H.at(1015); H.w.debugFault('volt=0.5'); H.run(1); H.sweep(1); H.frame(H.w.sub.x - 4, H.w.sub.y, 72) } },
 }
 

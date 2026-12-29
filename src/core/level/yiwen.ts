@@ -8,7 +8,7 @@
  *           撿法跟打撈箱一樣（靠近、慢下來、停兩秒），撿到以後繞著船飄；回到牠附近，牠自己收走，身上缺的那一份就亮起來
  *   CHARGE  三件都還牠了：牠移到牆邊，船跟過去，按住探照燈幫牠蓄力，放開就開砲（只有牠打得穿岩石，打在哪裡見 den.ts）
  *   FIRE    岩石熔出一個洞（bore.ts）
- *   DONE    之後就只是待在那裡。牠的大廳千眼不會進來，是一個安全的地方
+ *   DONE    幫完了，牠完全消失（使用者決定的）：光束一收就淡掉，畫面、海圖、小地圖上都沒有了，只剩那個洞。牠的大廳千眼還是不會進來
  *
  * 不幫牠：聽完了、東西還沒找齊就想從出口離開，先被拖慢，硬闖就沿著來的路甩回入口那一頭（不撞牆、不扣船殼）。甩過 TOSS_MAX 次就不擋了
  * （沒有獎勵；回頭還是可以繼續幫），所以不理牠也一定過得了關。
@@ -24,7 +24,7 @@ import { LAMP_U, LAMP_V } from '../sub'
 import { type Alien, Grab, linesOf, Talk, TALK } from '../talk'
 import type { World } from '../world'
 import { BoreShape } from './bore'
-import { AHEAD, type Den, RELIC, RELICS, type Stand } from './den'
+import { type Den, RELIC, RELICS, type Stand } from './den'
 import type { Level } from './level'
 import { LOOT, LOOT_R, LOOT_T, LOOT_V } from './loot'
 import { BODY_MID } from './plan'
@@ -78,13 +78,22 @@ const DECAY_T = 1.6
 const HOLD_MAX = 2.5
 const IDLE = 12
 const BORED = 3
-/** 激光：幾秒打到岩壁、在岩石裡一秒前進幾公尺、至少打幾秒、岩石裡留著的光幾秒暗掉、一半多寬 */
+/** 激光：幾秒打到岩壁、在岩石裡一秒前進幾公尺、至少打幾秒、噴完幾秒收乾淨（使用者要的：噴完馬上消失）、根部一半多寬、能量球的半徑 */
 const MUZZLE = 0.15
 const BORE_V = 105
 const FIRE_T = 2.6
-const GLOW_T = 24
-const BEAM_W = 2.2
-/** 淡出、淡入要幾秒（換地方） */
+const OFF_T = 0.22
+/** 噴完以後鏡頭再停幾秒看粉塵，才放開船 */
+const LOOK_T = 1.8
+const BEAM_W = 3.5
+const BALL_R = 5
+/** 沒有要開砲了，對準的那個頂點幾秒轉回去 */
+const UNAIM_T = 1
+/** 岩石的粉塵：打穿以後幾秒散光；洞口滾出來的那一團一開始多大、再大多少（公尺），盡頭那一團 */
+const DUST_T = 10
+const PUFF = [8, 16.5]
+const PUFF_END = [5.5, 12]
+/** 淡出、淡入要幾秒（換地方、幫完了消失） */
 const FADE = 0.7
 /** 等人的時候照第一句的閃法叫一聲：隔幾秒、多近才聽得到（公尺） */
 const CALL_T = 7
@@ -135,8 +144,13 @@ export class Yiwen implements Alien {
   private readonly len: number
   private readonly ux: number
   private readonly uy: number
+  /** 對準了幾成（牠把一個頂點轉過去對著要打的地方）；岩壁在洞口前面幾公尺（粉塵從那裡開始） */
+  private aim = 0
+  private wall = 0
   state: number = YW.WAIT
   since = 0
+  /** 這一步是幾秒 */
+  private now = 0
   talk: Talk | null = null
   grab: Grab | null = null
   /** 聽懂幾句了（圈出幾件）、還了幾件、洞打開了 */
@@ -176,6 +190,7 @@ export class Yiwen implements Alien {
   callLen = 0
   /** 鏡頭往牠那邊偏多少（慢慢靠過去、慢慢回來） */
   private panX = 0
+  private panY = 0
   private readonly pt = { x: 0, y: 0 }
   private readonly wake: number[]
 
@@ -222,6 +237,10 @@ export class Yiwen implements Alien {
     let n = 0
     for (let i = 0; i < RELICS; i++) if (this.relics[i].st === REL.CARRY) n++
     return n
+  }
+  /** 幫完了、消失了（噴完的那一刻就開始淡掉）：海圖、小地圖不要再標牠 */
+  get gone(): boolean {
+    return this.state === YW.DONE || (this.state === YW.FIRE && this.since + FIRE_T + OFF_T <= this.now)
   }
   /** 牠現在（或等一下）在哪裡：海圖用 */
   get home(): Stand {
@@ -308,7 +327,7 @@ export class Yiwen implements Alien {
   }
 
   step(w: World, dt: number): void {
-    const t = w.t
+    const t = (this.now = w.t)
     if (this.grab || this.toss) this.heldT += dt
     this.talk?.step(w, dt)
     this.grab?.step(w, dt)
@@ -588,6 +607,9 @@ export class Yiwen implements Alien {
 
   private shoot(w: World): void {
     this.fireT = w.t
+    const { ax, ay } = this.den.bore
+    const d = w.terrain.march(ax, ay + BODY_MID, this.ux, this.uy, 70)
+    this.wall = Number.isFinite(d) ? d : 8
     this.go(YW.FIRE, w.t)
     w.sub.light = false
     w.jolt = Math.max(w.jolt, 1.5)
@@ -601,15 +623,15 @@ export class Yiwen implements Alien {
     const reach = Math.max(0, u - MUZZLE) * BORE_V
     const done = this.dig(w, reach < this.len ? reach : Infinity)
     if (u < FIRE_T || !done) {
-      w.jolt = Math.max(w.jolt, 0.75)
-      this.debris(w, Math.min(reach, this.len))
+      if (u < FIRE_T) {
+        w.jolt = Math.max(w.jolt, 0.75)
+        this.debris(w, Math.min(reach, this.len))
+      }
       return
     }
-    if (u < FIRE_T + 0.8) return
+    if (u < FIRE_T + LOOK_T) return
     this.open = true
     this.release(w)
-    // 回到原來的地方：不要擋在洞口
-    this.next = this.den.talk
     this.go(YW.DONE, t)
   }
 
@@ -633,10 +655,14 @@ export class Yiwen implements Alien {
     }
   }
 
-  // ── 換地方 ───────────────────────────────────────────────────────
-  /** 一閃就到了：在原來的地方淡掉，在新的地方出現 */
+  // ── 換地方、消失 ─────────────────────────────────────────────────
+  /** 一閃就到了：在原來的地方淡掉，在新的地方出現。幫完了就只淡掉 */
   private move(dt: number): void {
     const L = this.look
+    if (this.gone) {
+      L.on = Math.max(0, L.on - dt / FADE)
+      return
+    }
     if (!this.next) {
       L.on = Math.min(1, L.on + dt / FADE)
       return
@@ -711,7 +737,8 @@ export class Yiwen implements Alien {
     // 念力
     const G = this.grab
     const pull = G ? G.grip(t) * (G.there ? 0.4 : 1) : 0
-    L.grip = Math.max(pull, this.toss ? 1 : 0, 0.8 * this.slow)
+    // 牠消失了，抓著船的那一圈光也跟著淡掉
+    L.grip = Math.max(this.gone ? pull * L.on : pull, this.toss ? 1 : 0, 0.8 * this.slow)
     L.gx = mx
     L.gy = my
     // 遺物
@@ -733,60 +760,94 @@ export class Yiwen implements Alien {
       o.a = r.kind === RELIC.LAMP ? 1.1 : 0.22
       o.g = Math.min(1.3, g)
     }
-    // 激光
+    // 激光：蓄力的時候把一個頂點轉過去對準，從那個頂點打出來
+    const aim = this.state === YW.FIRE ? 1 : this.state === YW.CHARGE ? smoothstep(0, 0.85, this.charge) : 0
+    this.aim = Math.max(aim, this.aim - dt / UNAIM_T)
+    L.turn(t, dt, this.aim, this.ux, this.uy)
     this.ray(t)
-    // 鏡頭慢慢偏過去，抓住、晃船的時候跟著震
-    const want = G ? (this.state === YW.FIRE ? this.aimPan(w) : G.pan(w)) : 0
-    this.panX += (want - this.panX) * (1 - Math.exp(-1.7 * dt))
-    if (Math.abs(this.panX) < 0.01 && want === 0) this.panX = 0
+    this.grit(t)
+    // 鏡頭慢慢偏過去，抓住、晃船的時候跟著震。開砲：移過去拍牠和岩壁（船在牠後面，會暫時看不到；這時候船是牠抓著的，不用開）
+    const fire = this.state === YW.FIRE
+    if (fire) this.aimPan(w)
+    else {
+      this.pt.x = G ? G.pan(w) : 0
+      this.pt.y = 0
+    }
+    const pace = 1 - Math.exp(-(fire ? 3 * smoothstep(0, 0.35, t - this.fireT) : 1.7) * dt)
+    this.panX += (this.pt.x - this.panX) * pace
+    this.panY += (this.pt.y - this.panY) * pace
+    if (Math.abs(this.panX) + Math.abs(this.panY) < 0.01 && !G) this.panX = this.panY = 0
     const k = G ? G.shock(t) : 0
     w.shake.x += this.panX + k * Math.sin(t * 37)
-    w.shake.y += 0.7 * k * Math.sin(t * 29 + 1)
+    w.shake.y += this.panY + 0.7 * k * Math.sin(t * 29 + 1)
   }
 
-  /** 開砲的時候鏡頭再偏過去一點：看得到岩壁被打穿 */
-  private aimPan(w: World): number {
-    const dx = this.den.bore.ax - w.sub.x
-    const far = Math.max(Math.abs(dx) + 14, AHEAD + 21) * Math.sign(dx || 1)
-    const pan = Math.sign(far) * Math.max(9, Math.abs(far) - 0.5 * w.viewW)
-    // 船至少還看得到船頭那一半
-    return Math.sign(pan) * Math.min(Math.abs(pan), 0.5 * w.viewW)
+  /** 開砲的時候鏡頭偏多少（放在 pt）：牠和被打穿的岩壁都在畫面裡；離太遠放不下的話岩壁優先，看得到粉塵滾出來 */
+  private aimPan(w: World): void {
+    const { shot, bore } = this.den
+    const { ux, uy } = this
+    const x = bore.ax + ux * this.wall
+    const y = bore.ay + BODY_MID + uy * this.wall
+    const back = Math.min(0.5 * Math.hypot(x - shot.x, y - shot.y), (0.5 * w.viewW - 18) / Math.max(0.01, Math.abs(ux)), (0.5 * w.viewH - 10) / Math.max(0.01, Math.abs(uy)))
+    this.pt.x = x - ux * back - w.cam.x
+    this.pt.y = y - uy * back - w.cam.y
   }
 
+  /** 能量球、激光 */
   private ray(t: number): void {
     const b = this.look.beam
     const { shot, bore } = this.den
-    const { ux, uy } = this
-    b.x0 = shot.x + ux * 9
-    b.y0 = shot.y + uy * 9
-    if (this.state === YW.CHARGE && this.charge > 0.05) {
-      // 蓄力：前面聚一點光，越滿越長
-      b.k = 0.75 * this.charge * this.look.on
-      b.w = 0.35 + 0.35 * this.charge
-      b.x1 = b.x0 + ux * (3 + 7 * this.charge)
-      b.y1 = b.y0 + uy * (3 + 7 * this.charge)
+    b.k = b.ball = b.pull = 0
+    b.len = 0
+    b.ux = this.ux
+    b.uy = this.uy
+    if (this.state === YW.CHARGE) {
+      // 蓄力：頂點上聚出一顆球，越滿越大；按著的時候四周的光往裡面吸
+      if (this.charge <= 0.02) return
+      this.look.tipAt(b)
+      const full = this.charge >= 1 ? 0.06 * Math.sin((t - this.fullT) * 7) : 0
+      b.ball = Math.min(1, 0.4 + this.charge) * this.look.on
+      b.r = BALL_R * (0.15 + 0.85 * this.charge + full)
+      b.pull = this.held ? this.look.on : 0
       return
     }
     const u = t - this.fireT
-    b.k = 0
-    if (u < 0 || u > FIRE_T + GLOW_T || !Number.isFinite(u)) return
+    if (!(u >= 0 && u < FIRE_T + OFF_T)) return
+    this.look.tipAt(b)
+    // 噴完：整道一下子細下去，沒了
+    const on = 1 - smoothstep(FIRE_T, FIRE_T + OFF_T, u)
     const mouth = Math.hypot(bore.ax - shot.x, bore.ay + BODY_MID - shot.y)
-    const r = Math.min(this.len, Math.max(0, u - MUZZLE) * BORE_V)
-    if (this.state === YW.FIRE) {
-      const end = u < MUZZLE ? (mouth * u) / MUZZLE : mouth + r
-      b.k = Math.min(1, u / 0.1) * (0.92 + 0.08 * Math.sin(t * 23)) * (1 - smoothstep(FIRE_T, FIRE_T + 0.8, u))
-      b.w = BEAM_W
-      b.x1 = shot.x + ux * end
-      b.y1 = shot.y + uy * end
-      if (b.k > 0.12) return
-    }
-    // 打完了：洞裡還燙著，留一道淡淡的光，照得出洞通到哪裡
-    b.k = Math.max(b.k, 0.16 * (1 - smoothstep(FIRE_T + 2, FIRE_T + GLOW_T, u)))
-    b.w = 1.2
-    b.x0 = bore.ax
-    b.y0 = bore.ay + BODY_MID
-    b.x1 = b.x0 + ux * this.len
-    b.y1 = b.y0 + uy * this.len
+    const end = u < MUZZLE ? (mouth * u) / MUZZLE : mouth + Math.min(this.len, (u - MUZZLE) * BORE_V)
+    b.k = Math.min(1, u / 0.06, 3 * on)
+    b.w = BEAM_W * on
+    b.len = Math.max(0, end - Math.hypot(b.x - shot.x, b.y - shot.y))
+    b.ball = on
+    b.r = BALL_R * (1 + 0.2 * smoothstep(0, 0.12, u)) * on
+  }
+
+  /** 岩石的粉塵：打到哪裡揚到哪裡，洞口、盡頭各滾出來一團；一開始很濃，慢慢沉下去、散掉 */
+  private grit(t: number): void {
+    const q = this.look.dust
+    const { bore } = this.den
+    const { ux, uy } = this
+    const len = Math.max(0, this.len - this.wall)
+    /** 打到岩壁、打到盡頭以後幾秒 */
+    const u = t - this.fireT - MUZZLE - this.wall / BORE_V
+    const v = u - len / BORE_V
+    q.k = 0
+    if (!(u > 0 && u < DUST_T)) return
+    q.k = 1 - smoothstep(0.45 * DUST_T, DUST_T, u)
+    q.g = 0.55 + 0.4 * this.look.beam.k
+    q.x = bore.ax + ux * this.wall
+    q.y = bore.ay + BODY_MID + uy * this.wall
+    q.ux = ux
+    q.uy = uy
+    q.len = Math.min(len, u * BORE_V)
+    q.t = u
+    q.thr = 0.12 + 0.5 * smoothstep(1.5, DUST_T, u)
+    q.rm = PUFF[0] + PUFF[1] * (1 - Math.exp(-u / 1.6))
+    q.re = v > 0 ? PUFF_END[0] + PUFF_END[1] * (1 - Math.exp(-v / 1.6)) : 0
+    q.sh = 14 * (1 - Math.exp(-u / 2))
   }
 
   // ── 存檔 ─────────────────────────────────────────────────────────
@@ -821,6 +882,7 @@ export class Yiwen implements Alien {
     if (p.open) {
       this.open = true
       this.state = YW.DONE
+      this.look.on = 0
       // 已經打開的洞：附近的地形一算好就是開著的，不要一塊一塊冒出來
       w.terrain.dig(this.hole, Infinity)
     } else if (this.given === RELICS) {

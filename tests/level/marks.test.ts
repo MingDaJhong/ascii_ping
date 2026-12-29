@@ -1,7 +1,8 @@
 /** 關卡的測試（整套在看什麼見 util.ts）：沿路的信標（記進度、從那裡接著開）、終點的船塢閘門（放哪裡、多大、過關以後自動進港、不再 ping） */
 import { describe, expect, it } from 'vitest'
 import { CaveShape } from '../../src/core/level/cave'
-import { HOME } from '../../src/core/level/home'
+import { MAT } from '../../src/core/grid'
+import { HOME, homeAt } from '../../src/core/level/home'
 import { BODY_MID, GOAL_R, planLevel, TRAIN_SEED, TRAINING } from '../../src/core/level/plan'
 import { resume, snapshot } from '../../src/core/level/progress'
 import { clearance, level, run } from './util'
@@ -86,6 +87,62 @@ describe('信標', () => {
 })
 
 describe('船塢閘門', () => {
+  const o = { v: 0, mat: 0 }
+  /** 門的一塊範圍裡每一點的樣子：g 門開多少、t 幾秒 */
+  const scan = (x: number, y0: number, y1: number, g: number, t: number, each: (v: number, mat: number) => void): void => {
+    for (let v = y0; v < y1; v += 0.1) {
+      for (let u = -x; u < x; u += 0.1) {
+        homeAt(u, v, t, 0.1, g, o)
+        each(o.v, o.mat)
+      }
+    }
+  }
+
+  it('就是一扇門：關著的時候沒有亮著的窗戶、門框上面沒有東西在動（使用者決定拿掉管制室和人影）', () => {
+    scan(HOME.W, 0, HOME.TOP, 0, 3, (_, mat) => expect(mat).not.toBe(MAT.PORT))
+    const look = (t: number): number[] => {
+      const out: number[] = []
+      scan(HOME.W, HOME.OH + 1.8, HOME.TOP, 0, t, (v, mat) => out.push(v, mat))
+      return out
+    }
+    expect(look(11)).toEqual(look(3))
+  })
+
+  it('外面很舊、三成左右生鏽，鏽跟著門板走；裡面昏暗、不生鏽', () => {
+    let n = 0
+    let rust = 0
+    scan(HOME.W, 0, HOME.TOP, 0, 3, (_, mat) => {
+      if (mat === 0 || mat === MAT.BEAM) return
+      n++
+      if (mat === MAT.HULL_RUST) rust++
+    })
+    expect(rust / n).toBeGreaterThan(0.22)
+    expect(rust / n).toBeLessThan(0.38)
+    // 開一半：門板上的每一點都是關著的時候那一點搬過去的（避開門栓、上面垂下來的鏽、下面的泥）
+    let same = 0
+    let all = 0
+    for (const v of [4.6, 5.4, 10.2, 11.1, 14.6]) {
+      for (let u = 7.5; u > 5.5; u -= 0.1) {
+        homeAt(u, v, 3, 0.1, 0.4, o)
+        const a = [o.v, o.mat]
+        homeAt(u - 0.4 * HOME.SLIDE, v, 3, 0.1, 0, o)
+        all++
+        if (Math.abs(a[0] - o.v) < 1e-6 && a[1] === o.mat) same++
+      }
+    }
+    expect(same / all).toBeGreaterThan(0.95)
+    // 全開：看進去
+    let sum = 0
+    let k = 0
+    scan(7, 1, 16, 1, 3, (v, mat) => {
+      expect(mat).not.toBe(MAT.HULL_RUST)
+      sum += v
+      k++
+    })
+    expect(sum / k).toBeGreaterThan(0.15)
+    expect(sum / k).toBeLessThan(0.3)
+  })
+
   it('大部分的關放得下最大的（兩倍）；門洞是空的（沒有岩石、石柱、大石頭擋住），在終點的房間裡面', () => {
     let big = 0
     for (const seed of SEEDS) {

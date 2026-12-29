@@ -255,7 +255,7 @@ export class Scope {
       const { home } = Y
       const dx = home.x - at.x
       const dy = home.y - at.y
-      if (Y.seen && t % 1.2 < 0.85 && Math.hypot(dx, dy) < RANGE * 0.95) {
+      if (Y.seen && !Y.gone && t % 1.2 < 0.85 && Math.hypot(dx, dy) < RANGE * 0.95) {
         const x = Math.floor(CX + dx * kx)
         const y = Math.floor(CY - dy * ky)
         for (let a = -2; a <= 2; a++) {

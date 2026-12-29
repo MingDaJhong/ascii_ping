@@ -7,6 +7,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import { FAULT } from '../../src/core/fault'
+import { OBJ } from '../../src/core/field'
+import { MAT } from '../../src/core/grid'
 import { BoreShape } from '../../src/core/level/bore'
 import { type Den, RELIC, RELICS } from '../../src/core/level/den'
 import { EYE } from '../../src/core/level/eyes'
@@ -16,6 +18,8 @@ import { BODY_MID, type Box, type LevelPlan, planLevel, TRAIN_SEED, TRAINING } f
 import { resume, snapshot } from '../../src/core/level/progress'
 import { resultOf } from '../../src/core/level/score'
 import { REL, TOSS_MAX, type Yiwen, YW } from '../../src/core/level/yiwen'
+import { NV, yiwenIn } from '../../src/core/level/yiwenskin'
+import { Renderer } from '../../src/core/render'
 import { TALK } from '../../src/core/talk'
 import type { World } from '../../src/core/world'
 import { clearance, reuse } from './util'
@@ -475,7 +479,8 @@ describe('從頭玩到尾', () => {
     // 洞打開了：接著開的時候地形一算好就是開著的
     Y.open = true
     const c = again(w)
-    expect(c).toMatchObject({ state: YW.DONE, open: true })
+    expect(c).toMatchObject({ state: YW.DONE, open: true, gone: true })
+    expect(c.look.on).toBe(0)
     expect(c.stamp).toBe(Y.relics[0].rune)
     const v = reuse(seed, planOf(seed))
     resume(v, snapshot(w)!)
@@ -517,4 +522,55 @@ describe('從頭玩到尾', () => {
     expect(Y.stamp).toBeGreaterThanOrEqual(0)
     expect(TALK.END).toBeGreaterThan(TALK.PULL)
   })
+
+  // 斜斜往上、往正上方、往下打的
+  it.each([7, 27, 17])('種子 %i：蓄滿的時候一個頂點剛好對準，從那裡打出來；噴完光束馬上沒了、牠完全消失，只剩粉塵', (seed) => {
+    const g = open(seed)
+    const { w, Y, den, run } = g
+    const L = Y.look
+    const { bore, shot } = den
+    Y.load(w, { lines: RELICS, given: [0, 1, 2], found: [], tossed: 0, open: false, held: 0 })
+    w.teleport(shot.ax, shot.ay, Math.sign(shot.x - shot.ax) || 1, true)
+    run(() => !!Y.grab?.there, 10)
+    Y.lamp(true, w.t)
+    run(() => Y.charge >= 1, 4)
+    const b = L.beam
+    const len = Math.hypot(bore.bx - bore.ax, bore.by - bore.ay)
+    const at = [(b.x - shot.x) / Math.hypot(b.x - shot.x, b.y - shot.y), (b.y - shot.y) / Math.hypot(b.x - shot.x, b.y - shot.y)]
+    expect(at[0]).toBeCloseTo((bore.bx - bore.ax) / len, 3)
+    expect(at[1]).toBeCloseTo((bore.by - bore.ay) / len, 3)
+    // 能量球真的在一個頂點上，不是身體中間
+    expect(Math.min(...Array.from({ length: NV }, (_, k) => Math.hypot(L.x + L.vx[k] - b.x, L.y + L.vy[k] - b.y)))).toBeLessThan(0.01)
+    expect(Math.hypot(b.x - shot.x, b.y - shot.y)).toBeGreaterThan(8)
+    Y.lamp(false, w.t)
+    run(() => Y.state === YW.FIRE, 1)
+    const since = (): number => w.t - Y.fireT
+    run(() => since() > 2.5, 4)
+    expect(b.k).toBeGreaterThan(0.9)
+    // 牠的能量球、被打穿的岩壁都在畫面裡
+    for (const [x, y] of [[b.x, b.y], [L.dust.x, L.dust.y]]) {
+      expect(Math.abs(x - w.cam.x - w.shake.x)).toBeLessThan(w.viewW / 2)
+      expect(Math.abs(y - w.cam.y - w.shake.y)).toBeLessThan(w.viewH / 2)
+    }
+    run(() => since() > 2.9, 1)
+    expect([b.k, b.ball]).toEqual([0, 0])
+    expect(L.dust.k).toBeGreaterThan(0.9)
+    expect(Y.gone).toBe(true)
+    run(() => since() > 3.9, 2)
+    expect([L.on, L.grip]).toEqual([0, 0])
+    const f = new Renderer().render(w, 160, 45, 1)
+    let alien = 0
+    let dust = 0
+    for (let k = 0; k < f.sv.length; k++) {
+      if (f.so[k] === OBJ.ALIEN) alien++
+      else if (f.so[k] === OBJ.WATER && (f.sm[k] === MAT.ROCK || f.sm[k] === MAT.DEBRIS)) dust++
+    }
+    expect(alien).toBe(0)
+    expect(dust / f.sv.length).toBeGreaterThan(0.1)
+    // 之後不會再出現，粉塵也散光；鏡頭回到船上
+    run(() => Y.state === YW.DONE, 5)
+    run(() => since() > 14, 14, () => expect(b.k + b.ball + L.on).toBe(0))
+    expect(yiwenIn(w, -1e6, 1e6, -1e6, 1e6)).toBeNull()
+    expect(Math.hypot(w.shake.x, w.shake.y)).toBeLessThan(1)
+  }, 30_000)
 })
