@@ -232,7 +232,7 @@ describe('關卡：帶電的礦石區', () => {
       return Array.from({ length: n }, (_, k) => ({ x: s.ax + ((s.bx - s.ax) * (k + 0.5)) / n, y: s.ay + ((s.by - s.ay) * (k + 0.5)) / n }))
     })
 
-  it('每一關至少一塊，橫的大部分的關有、豎井一半以上的關有（有些關的都在熱泉、火山、冰洞、強海流、千眼的地盤、異文的大廳裡），各最多 CHG_MAX_EACH 塊；常常整條通道都是；路線從裡面穿過去；不在起點、不跟礦脈區疊在一起；同一個種子每次一樣', () => {
+  it('每一關至少一塊，橫的大部分的關有、豎井一半以上的關有（有些關的都在熱泉、火山、冰洞、強海流、千眼的地盤、異文的大廳裡、終點附近），各最多 CHG_MAX_EACH 塊；常常整條通道都是；路線從裡面穿過去；不在起點、不跟礦脈區疊在一起；同一個種子每次一樣', () => {
     let whole = 0
     let noFlat = 0
     let noShaft = 0
@@ -256,7 +256,7 @@ describe('關卡：帶電的礦石區', () => {
         for (const o of p.ores) expect(c.x0 < o.x1 && c.x1 > o.x0 && c.y0 < o.y1 && c.y1 > o.y0, msg).toBe(false)
       }
     }
-    expect(noFlat).toBeLessThanOrEqual(10)
+    expect(noFlat).toBeLessThanOrEqual(12)
     expect(noShaft).toBeLessThanOrEqual(18)
     expect(whole).toBeGreaterThanOrEqual(8)
   })

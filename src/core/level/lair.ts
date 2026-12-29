@@ -9,7 +9,7 @@
  * 死路會轉彎的話偶爾看不到（大約十隻裡一隻），那就要靠聲納。身體不能擋在路線上，回家以後躺下來也不能（nook）
  * 不放的地方：冰洞（前景的冰牆已經擋掉大半的視線）、火山旁邊、開頭那一段、終點前面。新手關沒有
  *
- * 一關通常一隻，有時候兩隻、很少三隻（TWO_P）：各有各的地盤，中間隔得開，不會一次吵醒兩隻。進關卡的時候會先講（ui/coach-text.ts 的 packLine）
+ * 一關通常一隻，有時候兩隻、很少三隻（TWO_P）：各有各的地盤，中間隔得開（跟異文的大廳也是，APART），不會一次吵醒兩隻。進關卡的時候會先講（ui/coach-text.ts 的 packLine）
  *
  * 地盤裡只有牠（lairAlone，使用者要求的）：不能發聲納已經很難了，再疊上濁水、熱泉、帶電的礦石……就太過分。窩挑好以後才清，
  * 岩石的形狀不變。只管地盤裡面：被牠一路追到別的地方，遇到什麼就是什麼
@@ -56,8 +56,13 @@ const FORK_MIN = 80
 const FORK_SIDE = 50
 /** 路線離火山噴得到的地方至少幾公尺（通道的一半寬再多一點） */
 const WALL_R = 15
-/** 兩個地盤中間至少隔幾公尺（路線上）：躲過一隻以後要能喘口氣。隔 CHASE_OUT 以上的先挑，才不會一隻還在追、另一隻也醒了 */
-const APART = 250
+/**
+ * 王的密度：兩個王的地盤中間至少隔幾公尺（路線上；千眼跟千眼、千眼跟異文的大廳都一樣）。使用者決定的：同一個地方不要又要找遺物、又要被攻擊，
+ * 結束以後開一段路再遇到下一個才合理。隔 CHASE_OUT 以上的先挑，才不會一隻還在追、另一隻也醒了
+ */
+const APART = 400
+/** 千眼的窩離異文的大廳直線至少幾公尺：路線上隔很遠，可是只隔一道牆的話也不行（出了大廳的牆邊牠就聽得到） */
+const DEN_R = 150
 /** 追出地盤最遠幾公尺（路線上）；離另一隻的地盤這麼近就不過去 */
 const CHASE_OUT = 600
 const CHASE_GAP = 60
@@ -66,10 +71,10 @@ export const WELL_H = 600
 /** 死路在窩的後面至少還有幾公尺：太短的話放不下後半身 */
 const SPUR_IN = 10
 /**
- * 一關幾隻（使用者決定的：通常一隻，有機會兩、三隻；放不下不勉強，也不用擠在同一區）。放得下兩隻的關卡三成多，真的放兩隻的機會；
- * 放得下三隻的三十關才一關，就放滿。實際大約：一隻的八成、兩隻的兩成、三隻的百分之三
+ * 一關幾隻（使用者決定的：通常一隻，有機會兩、三隻；放不下不勉強，也不用擠在同一區）。隔得夠遠（APART）、放得下兩隻的關卡不多，
+ * 放得下的話放兩隻的機會；三隻的更少，就放滿。實際大約：一隻的八成多、兩隻的一成多、三隻的百分之一
  */
-const TWO_P = 0.6
+const TWO_P = 0.8
 /** 窩的正中間離岩壁至少幾公尺（大廳） */
 const ROOMY = 11
 /**
@@ -339,7 +344,14 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
   }
 
   const rnd = (n: number): number => hash1(n, plan.seed + 7013)
-  const free = (s0: number, s1: number): boolean => out.every((l) => s0 > l.s1 + APART || s1 < l.s0 - APART)
+  const home = plan.legs[taken]
+  const free = (s0: number, s1: number): boolean => out.every((l) => s0 > l.s1 + APART || s1 < l.s0 - APART) &&
+    (!home || s0 > cum[home.seg1] + APART || s1 < cum[home.seg0] - APART)
+  /** 窩離異文的大廳夠遠 */
+  const aloof = (p: Pt): boolean => {
+    const b = boxes[taken]
+    return !b || Math.hypot(Math.max(b.x0 - p.x, 0, p.x - b.x1), Math.max(b.y0 - p.y, 0, p.y - b.y1)) >= DEN_R
+  }
 
   // ── 通道：死路、假路的洞口 ──
   const forks: { sp: Spur; nest: Pt; s0: number; s1: number; water: ReturnType<typeof net>; turf: Box[]; q: number; good: boolean }[] = []
@@ -358,7 +370,7 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
     FORK_OUT.forEach((far, m) => {
       const s0 = reach(cum[k], -1, far)
       const s1 = reach(cum[k], 1, far)
-      if (s1 - s0 < FORK_MIN) return
+      if (s1 - s0 < FORK_MIN || !free(s0, s1) || !aloof(nest)) return
       const water = net(s0, s1, nest, NaN, sp)
       const good = Math.min(cum[k] - s0, s1 - cum[k]) >= FORK_SIDE
       if (water.home >= 0) forks.push({ sp, nest, s0, s1, water, turf: turfOf(s0, s1, null), q: m + rnd(n + 400), good })
@@ -371,7 +383,7 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
     const s1 = reach(cum[plan.legs[i].seg1], 1, HALL_OUT)
     const turf = turfOf(s0, s1, boxes[i])
     return { i, s0, s1, turf, loss: loss(turf), q: rnd(i + 200) }
-  }).sort((a, b) => a.loss - b.loss || a.q - b.q)
+  }).filter((h) => free(h.s0, h.s1)).sort((a, b) => a.loss - b.loss || a.q - b.q)
   /** 在大廳裡挑一個地方放窩；沒有夠空、又接得到路線的地方回傳 false */
   const inHall = ({ i, s0, s1, turf }: (typeof halls)[number]): boolean => {
     const lg = plan.legs[i]
@@ -400,8 +412,8 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
       for (let y = b.y0 + 14; y <= b.y1 - 14; y += 12) {
         const dA = Math.hypot(x - A.x, y - A.y)
         const dB = Math.hypot(x - B.x, y - B.y)
-        if (dA < 100 || dB < 70 || -cave.depth(x, y) < ROOMY) continue
         const c = { x, y }
+        if (dA < 100 || dB < 70 || !aloof(c) || -cave.depth(x, y) < ROOMY) continue
         let near = way[0]
         let d = Infinity
         let gapTo = Infinity

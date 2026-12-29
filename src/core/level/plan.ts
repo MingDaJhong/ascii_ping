@@ -31,7 +31,7 @@ import { hash1 } from '../noise'
 import { hitEnvelope } from '../sub'
 import { type Den, placeDen } from './den'
 import { type Lair, lairAlone, placeLairs } from './lair'
-import { digHome, type Mark, MARK_MIN, placeMarks, settleHome } from './marks'
+import { digHome, goalAlone, type Mark, MARK_MIN, placeMarks, settleHome } from './marks'
 import { meltIce } from './melt'
 import { settle } from './settle'
 
@@ -1857,6 +1857,8 @@ const whole = (p: LevelPlan, def: LevelDef): boolean =>
   def.vasts !== 'many' || (p.lairs.length > 0 && p.ores.length > 0 && p.charges.length > 0 && p.zones.some(isMurk))
 
 function finish(p: LevelPlan, def: LevelDef): LevelPlan {
+  // 終點附近沒有特殊地形（新手關只有洞穴和熱泉，教學的東西照順序排好了，不動）
+  if (def.id === 'main') goalAlone(p)
   asideVolcano(p)
   digHome(p)
   // 地形定案了才整理（都不用亂數）：石頭、熱泉、冷泉接到真的挖出來的岩石上，再清掉濁水的邊、起點附近、冰洞裡不該有的

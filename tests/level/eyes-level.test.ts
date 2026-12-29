@@ -6,7 +6,7 @@ import { HITBOX } from '../../src/core/sub'
 import { level, run, until } from './util'
 
 describe('千眼：真的關卡裡', () => {
-  it('從死路裡擠出來追、咬一口；停著躲過去以後牠回窩裡睡，躺好的身體沒有擋在路線上', () => {
+  it('從死路裡擠出來追、咬一口；停著、關著燈躲過去以後牠回窩裡睡，躺好的身體沒有擋在路線上', () => {
     const w = level(5)
     const L = w.level!
     const e = L.eyes[0]
@@ -14,6 +14,8 @@ describe('千眼：真的關卡裡', () => {
     const s0 = L.eyesAt(0)
     L.pointAt(s0, p)
     w.teleport(p.x, p.y, L.faceAt(s0))
+    // 要停下來、關燈才甩得掉
+    w.sub.light = false
     // 開到掃得到牠的地方，發聲納叫醒牠
     expect(until(w, 40, () => e.state >= EYE.WAKE, () => {
       const q = { x: 0, y: 0 }

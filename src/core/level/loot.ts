@@ -4,7 +4,7 @@
  * 為什麼要有：死路以前是空的，開進去只是浪費時間。現在繞進去有東西拿，要不要花時間、冒險繞路就變成一個選擇
  * （過關的評分有一顆星看打撈幾箱，有一顆看時間，兩個互相拉扯，見 score.ts）。
  *
- * 怎麼撿：開到箱子上面、慢下來（LOOT_V 以下）停 LOOT_T 秒，不用另外按鍵。沒電的時候打撈臂不能動。
+ * 怎麼撿：開到離箱子 LOOT_R 公尺以內就撈起來（使用者要的：夠近就撈，不用慢下來、不用停），不用另外按鍵。沒電的時候打撈臂不能動。
  * 兩種：
  * - 鋼板（PLATE）：帶在船上。船殼、船底的損傷滿了、要破洞的那一下自動補上（World.damage）：不破洞，量表退到 PLATE_LEFT。
  *   破洞是全遊戲最難修的故障，所以每一片都值得繞路去拿
@@ -22,11 +22,10 @@ import { BODY_MID, type LevelPlan } from './plan'
 export const LOOT = { PLATE: 0, CORE: 1 } as const
 export const LOOT_NAME = ['備用鋼板', '資料核心']
 
-/** 船身中間離箱子的房間中心多近（公尺）、多慢（m/s）、停多久（秒）撿得起來；離開或太快的話每秒退多少 */
-export const LOOT_R = 11
-export const LOOT_V = 3
-export const LOOT_T = 2
-const LOOT_LEAK = 0.8
+/** 船身中間離箱子的房間中心（異文的遺物也一樣）多近（公尺）就撈起來：大約半艘船 */
+export const LOOT_R = 18
+/** 撈起來的箱子幾秒吸到船上 */
+const HAUL_T = 0.5
 /** 靠近到這麼近（公尺）就算看到了（沒發聲納也標在海圖上） */
 const LOOT_SEE = 26
 /** 鋼板補上以後船殼的損傷剩多少 */
@@ -44,11 +43,16 @@ export interface Loot {
   y: number
   /** 箱子畫在多高（找到地板以前是 NaN，不畫） */
   by: number
+  /** 箱子畫在哪裡（左右）：撈起來的時候跟 by 一起往船那邊移 */
+  bx: number
   kind: number
   /** 燈閃的先後（一間一間不要同時閃） */
   seed: number
   found: boolean
   taken: boolean
+  /** 什麼時候撈起來的；吸到船上、不用再畫了 */
+  since: number
+  out: boolean
   /** 異文的密室裡那一箱：不算進打撈的箱數（不是每一關都有）；洞還沒打開（locked）以前不算在那裡 */
   bonus: boolean
   locked: boolean
@@ -61,10 +65,6 @@ export class Salvage {
   readonly all: number
   /** 船上還有幾片鋼板 */
   plates = 0
-  /** 正在撿的是哪一箱（-1 = 附近沒有）、撿了幾成、是不是開太快 */
-  near = -1
-  prog = 0
-  fast = false
   /** 上一次撿到的時間、種類；上一次用掉鋼板的時間（畫面寫一下） */
   gotT = -Infinity
   gotKind = 0
@@ -72,14 +72,14 @@ export class Salvage {
 
   constructor(plan: LevelPlan) {
     this.items = plan.caches.map((c, i) => ({
-      x: c.x, y: c.y + BODY_MID, by: NaN, kind: hash1(i * 7 + 3, plan.seed + 6151) < PLATE_P ? LOOT.PLATE : LOOT.CORE,
-      seed: i * 0.63, found: false, taken: false, bonus: false, locked: false,
+      x: c.x, y: c.y + BODY_MID, by: NaN, bx: c.x, kind: hash1(i * 7 + 3, plan.seed + 6151) < PLATE_P ? LOOT.PLATE : LOOT.CORE,
+      seed: i * 0.63, found: false, taken: false, since: 0, out: false, bonus: false, locked: false,
     }))
     if (this.items.length > 0 && !this.items.some((l) => l.kind === LOOT.PLATE)) this.items[0].kind = LOOT.PLATE
     this.all = this.items.length
     // 異文的激光打開的密室：裡面一箱鋼板（一定在最後面，存檔照號碼記）
     const room = plan.den?.bore.room
-    if (room) this.items.push({ x: room.x, y: room.y, by: NaN, kind: LOOT.PLATE, seed: 0.4, found: false, taken: false, bonus: true, locked: true })
+    if (room) this.items.push({ x: room.x, y: room.y, by: NaN, bx: room.x, kind: LOOT.PLATE, seed: 0.4, found: false, taken: false, since: 0, out: false, bonus: true, locked: true })
   }
 
   /** 發現了幾箱（撿走的也算） */
@@ -94,44 +94,48 @@ export class Salvage {
     if (this.items.length > this.all) this.items[this.all].locked = false
   }
 
-  /** 每一步：找地板、看到了沒、撿 */
+  /** 每一步：找地板、看到了沒、夠近就撈 */
   step(w: World, dt: number): void {
     const s = w.sub
     const my = s.y + BODY_MID
-    let near = -1
     for (let i = 0; i < this.items.length; i++) {
       const l = this.items[i]
-      if (l.taken || l.locked) continue
+      if (l.taken) {
+        if (!l.out) this.reel(w, l, dt)
+        continue
+      }
+      if (l.locked) continue
       const dx = l.x - s.x
       if (Math.abs(dx) > SETTLE_X) continue
       if (Number.isNaN(l.by)) this.settle(w, l)
       const d = Math.hypot(dx, l.y - my)
       if (d < LOOT_SEE) l.found = true
-      if (d < LOOT_R) near = i
+      if (d < LOOT_R && !w.powerless) this.grab(w, l)
     }
-    if (near !== this.near) {
-      this.near = near
-      this.prog = 0
-    }
-    if (near < 0) return
-    this.fast = Math.hypot(s.vx, s.vy) > LOOT_V
-    if (this.fast || w.powerless) {
-      this.prog = Math.max(0, this.prog - LOOT_LEAK * dt)
-      return
-    }
-    this.prog += dt / LOOT_T
-    if (this.prog < 1) return
-    const l = this.items[near]
-    l.taken = true
+  }
+
+  private grab(w: World, l: Loot): void {
+    l.taken = l.found = true
+    l.since = w.t
     if (!l.bonus) this.taken++
     if (l.kind === LOOT.PLATE) this.plates++
     this.gotT = w.t
     this.gotKind = l.kind
-    this.near = -1
-    this.prog = 0
     for (let k = 0; k < 10; k++) {
       w.bubbles.spawn(l.x + (hash1(k, 6163) - 0.5) * 2.6, l.by + hash1(k, 6173) * 1.6, 0, 0.5, 0.08 + 0.14 * hash1(k, 6197), 2 + 2 * hash1(k, 6199))
     }
+  }
+
+  /** 吸到船上：越靠近越快 */
+  private reel(w: World, l: Loot, dt: number): void {
+    const left = l.since + HAUL_T - w.t
+    if (left <= 0 || Number.isNaN(l.by)) {
+      l.out = true
+      return
+    }
+    const k = Math.min(1, (2 * dt) / (left + dt))
+    l.bx += (w.sub.x - 1.6 - l.bx) * k
+    l.by += (w.sub.y + BODY_MID - l.by) * k
   }
 
   /** 往下找地板（地形塊算好了才找；藍圖只知道房間大概多高，岩壁的起伏、塌下來的石頭要看真的地形） */

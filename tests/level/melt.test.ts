@@ -10,7 +10,7 @@ import { AFTER_T, COOL, GRACE, ICE_HOT, RESTART, SHUT_T, type World } from '../.
 import { run, sea } from './util'
 
 /** 有冰退掉的關（1 的冰洞是一個很高的超大洞窟，火山就在旁邊） */
-const SEEDS = [1, 7, 8, 9, 12, 18, 24, 27, 30]
+const SEEDS = [1, 7, 8, 9, 12, 22, 24, 27, 30]
 
 /** 冰的路段上每 step 公尺一點 */
 function icePoints(p: LevelPlan, step: number): { x: number; y: number }[] {
@@ -57,7 +57,7 @@ describe('關卡：冰和火山的熱分得開', () => {
 
   it('冰退掉只換岩石的種類（冰、結冰的岩石 → 岩石），岩壁的形狀一點都不變', () => {
     let changed = 0
-    for (const seed of [8, 18, 30]) {
+    for (const seed of [8, 24, 30]) {
       const p = planLevel(seed)
       expect(p.melts.length, `種子 ${seed}`).toBeGreaterThan(0)
       const a = new CaveShape({ ...p, melts: [] })

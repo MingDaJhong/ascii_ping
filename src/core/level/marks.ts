@@ -7,10 +7,12 @@
  *   放在水平的通道裡（底下就是地板，桿子插得住）；千眼的地盤不放。盡量挑安靜的地方（接著開的時候才不會一開始就手忙腳亂）：
  *   火山和熱泉推得到的地方、冰洞、海流、帶電的礦石……各算繞了多遠（PENALTY），跟離想放的位置多遠加起來挑最少的。
  *   一定要完全沒有危險的話，六十關有一半一座都放不下
+ * 終點附近沒有特殊地形（goalAlone，使用者要求的：基地不會蓋在大火山旁邊）
  * 閘門：終點的房間往裡面多挖一點才放得下；照真的地板決定門檻多高（岩壁有起伏，藍圖上的地板會差好幾公尺）
  */
 import { CaveShape } from './cave'
-import { BODY_MID, type Box, ED, EL, ER, EU, iceAreas, type LevelPlan, type Room, routeLength, throwBoxes } from './plan'
+import { without } from './lair'
+import { BODY_MID, type Box, boxOf, ED, EL, ER, EU, iceAreas, leave, type Leg, type LevelPlan, type Room, routeLength, throwBoxes, type Volcano } from './plan'
 
 export interface Mark {
   /** 圈的中心（潛水艇的原點開到這裡；接著開也是從這裡）；燈在圈的正中間（往上 BODY_MID） */
@@ -48,6 +50,80 @@ function floorAt(cave: CaveShape, x: number, y: number, deep: number): number {
   if (cave.column(x) || cave.rock(x, y)) return NaN
   for (let d = 0; d <= deep; d += 0.25) if (cave.rock(x, y - d)) return y - d
   return NaN
+}
+
+/** 門那一邊幾公尺、上下幾公尺以內也要清乾淨（閘門最遠放在 70 公尺，兩倍大的五十幾公尺高） */
+const CALM_IN = 110
+const CALM_UP = 62
+/** 火山的煙、噴發柱（VOLC_R0 + VOLC_R1 × 大小^0.6 公尺）離終點、閘門至少再遠幾公尺：半個畫面多一點，在門口看不到 */
+const VOLC_R0 = 14
+const VOLC_R1 = 34
+const VOLC_FAR = 60
+
+/**
+ * 終點附近不放特殊地形（使用者要求的，跟千眼的地盤一樣）：最後那一格路線、閘門的四周、從那裡岔出去的支線，
+ * 冰、濁水、熱泉、冷泉、礦石、斷崖、海流都清掉，變成普通的洞穴；看得到的火山整群拿掉，挖給它的盆地也填回去。
+ * 路線不變。要最先做：後面的整理（石頭接到岩壁上、熱傳到哪裡、門放在哪裡）都照清完的算
+ */
+export function goalAlone(plan: LevelPlan): void {
+  const { goal, home, legs } = plan
+  const last = legs[legs.length - 1]
+  const far = goal.x + home.dir * CALM_IN
+  const turf: Box[] = [
+    boxOf(plan.segs.slice(last.seg0, last.seg1)),
+    { x0: Math.min(goal.x, far), x1: Math.max(goal.x, far), y0: goal.y - ED - 12, y1: goal.y + CALM_UP },
+  ]
+  const from = plan.route.slice(last.seg0 + 1)
+  for (const { segs } of plan.spurs) {
+    if (segs.length > 0 && from.some((p) => Math.hypot(p.x - segs[0].ax, p.y - segs[0].ay) < 1.5)) turf.push(...segs.map((g) => boxOf([g])))
+  }
+
+  // 火山：同一群的共用一個時鐘，要拿就整群一起拿
+  const gate = goal.x + home.dir * 50
+  const near = (v: Volcano): boolean => {
+    const dx = Math.max(Math.min(goal.x, gate) - v.x, 0, v.x - Math.max(goal.x, gate))
+    return Math.hypot(dx, v.y - goal.y) < VOLC_FAR + VOLC_R0 + VOLC_R1 * v.s ** 0.6
+  }
+  const of = (v: Volcano): Leg => legOf(plan, v)
+  const gone = new Set(plan.volcanoes.filter((v) => near(v) || of(v) === last).map((v) => v.clock))
+  const dead = plan.volcanoes.filter((v) => gone.has(v.clock))
+  const quiet = new Set(dead.map(of))
+  plan.volcanoes = plan.volcanoes.filter((v) => !gone.has(v.clock))
+  for (const v of plan.volcanoes) quiet.delete(of(v))
+  quiet.add(last)
+  for (const l of quiet) {
+    // 沒有火山了：盆地填回去（超大洞窟本來就是一個大洞，留著），煙、火山的岩壁也不要
+    if (l.biome === 'volcano') {
+      turf.push(l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1)))
+      if (!l.box) plan.rooms = plan.rooms.filter((r) => !dead.some((v) => of(v) === l && v.x > r.x0 && v.x < r.x1 && Math.abs(v.floor - 1 - r.y0) < 0.5))
+    }
+    if (l === last || l.biome === 'volcano') l.biome = 'cave'
+    if (l.act === 'volcano' || l.act === 'ice') l.act = 'cavern'
+  }
+
+  const touch = (b: Box, gx: number, gy: number): boolean => turf.some((c) => b.x0 < c.x1 + gx && b.x1 > c.x0 - gx && b.y0 < c.y1 + gy && b.y1 > c.y0 - gy)
+  // 水域的邊上左右 15、上下 10 公尺慢慢變；隔壁伸進來的退到外面，退不了的（就在這裡面的）拿掉。岩壁的樣子也一起退
+  plan.zones = plan.zones.filter((z) => !touch(z, 15, 10) || leave(z, turf, 15, 10, 20, 12))
+  Object.assign(plan, without(plan, turf))
+  plan.vents = plan.vents.filter((v) => v.dir > 0 || !touch({ x0: v.x, x1: v.x, y0: Math.min(v.y, v.floor), y1: Math.max(v.y, v.floor) }, 6, 6))
+  for (const o of [...plan.spikes.filter((q) => touch({ x0: q.x, x1: q.x, y0: q.tip, y1: q.tip }, 0, 6)), ...plan.blobs.filter((q) => touch({ x0: q.x, x1: q.x, y0: q.y, y1: q.y }, 0, 6))]) o.ice = false
+}
+
+/** 火山 v 在哪一格路線：離它最近、而且在山腳上面的那一格火山 */
+function legOf(plan: LevelPlan, v: Volcano): Leg {
+  let best = Infinity
+  let out = plan.legs[plan.legs.length - 1]
+  for (const l of plan.legs) {
+    if (l.biome !== 'volcano') continue
+    const b = l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1))
+    if (b.y1 < v.floor) continue
+    const d = Math.hypot(Math.max(b.x0 - v.x, 0, v.x - b.x1), Math.max(b.y0 - v.y, 0, v.y - b.y1))
+    if (d < best) {
+      best = d
+      out = l
+    }
+  }
+  return out
 }
 
 /**

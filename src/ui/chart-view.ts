@@ -2,7 +2,7 @@
  * 全螢幕的海圖：點右上的小地圖（鍵盤 Tab）打開，打開的時候遊戲暫停。資料在 core/chart.ts。
  *
  * 畫的東西：聲納掃過的岩壁（綠點）、走過的路（藍點）、發現的打撈箱（黃，撿走就不見）、潛水艇（白，閃）、終點的據點（粉紅的閘門，一圈一圈往外）、記過進度的信標（粉紅的小圈）、起點；
- * 有異文的關卡（紫）：牠在哪裡、牠圈出來的遺物（虛線的大圈：大概在這裡，看到了就標在真正的地方；標籤寫怎麼找）、牠打穿的洞。
+ * 有異文的關卡（紫）：牠在哪裡、牠說過的遺物（標在真正的地方，標籤寫怎麼才看得到：開燈、關燈、聲納）、牠打穿的洞。
  * 字只留最少：標題、據點還有多遠、怎麼縮放和關掉（圖例拿掉了：綠的是岩壁、白的是船，看就知道）。
  * 最要緊的是「據點在哪裡」：一打開就把看過的地方、潛水艇、據點整個放進畫面；移開了的話據點的標籤貼在邊上、箭頭指著它。
  *
@@ -16,7 +16,7 @@ import { Chart, chunkX, chunkY, N, SPAN, CELL, TRAIL, WALL } from '../core/chart
 import { RELICS } from '../core/level/den'
 import { HOME_MID } from '../core/level/home'
 import { BODY_MID } from '../core/level/plan'
-import { CIRCLE_R, REL } from '../core/level/yiwen'
+import { REL } from '../core/level/yiwen'
 import type { World } from '../core/world'
 import { bindTap } from '../platform/input'
 import { RuneEl } from './rune'
@@ -267,7 +267,7 @@ export class ChartView {
     const Y = w.level?.yiwen
     if (Y) {
       for (let i = 0; i < RELICS; i++) {
-        if (Y.told(i)) add(Y.relics[i].cx, Y.relics[i].cy)
+        if (Y.told(i)) add(Y.relics[i].x, Y.relics[i].y)
       }
       if (Y.open) add(Y.den.bore.bx, Y.den.bore.by)
     }
@@ -398,7 +398,7 @@ export class ChartView {
     this.alien(w, now)
   }
 
-  /** 異文：牠自己（一閃一閃的菱形）、圈出來的遺物、打穿的洞 */
+  /** 異文：牠自己（一閃一閃的菱形）、說過的遺物、打穿的洞 */
   private alien(w: World, now: number): void {
     const l = this.alienL
     l.dots.fill(0)
@@ -409,12 +409,11 @@ export class ChartView {
       const on = !!Y && !!r && r.st === REL.HOME && (Y.told(i) || r.found)
       o.el.classList.toggle('empty', !on)
       if (!on) continue
-      const px = this.px(r.found ? r.x : r.cx)
-      const py = this.py(r.found ? r.y : r.cy)
-      this.ring(l, px, py, r.found ? 5 : Math.max(14, CIRCLE_R * this.k))
+      const px = this.px(r.x)
+      const py = this.py(r.y)
+      this.ring(l, px, py, 5)
       o.rune.set(r.rune)
       setText(o.how, relicHow(r.kind))
-      o.el.classList.toggle('at', r.found)
       this.place(o.el, px, py, false)
     }
     // 幫完了牠就不在了

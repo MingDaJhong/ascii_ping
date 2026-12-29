@@ -277,6 +277,14 @@ const DENT_WORSE = 0.1
  */
 export const BITE_DENT = 0.3
 const BITE_PUSH = 8
+/**
+ * 被千眼撞到的那一下，畫面往被撞的方向頂一下、彈兩三次就停（輕微就好，使用者要的）：最大幾公尺（撞上來的速度到 KICK_V 的時候）、
+ * 每秒彈多少弧度、多快停。jolt 的那種細的震動照樣有
+ */
+const KICK_R = 2.6
+const KICK_V = 56
+const KICK_W = 20
+const KICK_D = 4.5
 const BITE_V = 7
 /**
  * 螺旋槳打到、磨到岩石（碰撞框船尾螺旋槳那幾個圓碰到岩壁的時候螺旋槳在轉）：磨損 propWear（0～1）滿了就壞（fault.ts 的 PROP）。
@@ -428,6 +436,10 @@ export class World {
   readonly faults: Faults
   hullIce = 0
   jolt = 0
+  /** 被撞到往哪邊頂（公尺）、什麼時候撞的（bitten） */
+  private kickX = 0
+  private kickY = 0
+  private kickT = -Infinity
   /**
    * 損傷，兩邊分開算、分開破、分開修（0～1，滿了破洞）：船殼（撞岩壁、火山彈、被千眼咬）、船底（熱泉、火山從下面噴）。
    * 各自上一次被扣是什麼時候、那一下多少（HUD 閃一下）：dentT、dentHit、bellyT、bellyHit。
@@ -845,6 +857,7 @@ export class World {
     this.blowK = this.blowAcc = 0
     this.hullIce = 0
     this.jolt = 0
+    this.kickT = -Infinity
     this.dent = 0
     this.belly = 0
     this.scaldAcc = 0
@@ -1243,6 +1256,13 @@ export class World {
       const a = this.level.shake(s.x, s.y, t) + 0.6 * this.jolt
       this.shake.x = a * Math.sin(t * 37)
       this.shake.y = a * 0.7 * Math.sin(t * 29 + 1)
+      const u = t - this.kickT
+      if (u < 1.2) {
+        // 鏡頭往反方向移，畫面上的東西才會往被撞的方向頂
+        const k = Math.exp(-KICK_D * u) * Math.sin(KICK_W * u)
+        this.shake.x -= this.kickX * k
+        this.shake.y -= this.kickY * k
+      }
     } else this.shake.x = this.shake.y = 0
     this.alien?.step(this, dt)
     // 地形：附近（含聲納的範圍）先算好，太遠的丟掉。一塊要算十幾毫秒，所以每一步只算一點（大約 1.5 毫秒）。
@@ -1632,10 +1652,15 @@ export class World {
 
   /**
    * 被千眼咬一口（level/eyes.ts）；(nx, ny) 是從牠往船的方向：整艘被撞開、船殼受損（累積滿了照樣破洞，有鋼板一樣擋得下來）。
-   * 前兩口不直接弄出要修的故障：牠是要玩家躲的，不是要玩家一直停下來修。last：最後一口，整艘壞掉、要修很久（使用者決定的）
+   * 前兩口不直接弄出要修的故障：牠是要玩家躲的，不是要玩家一直停下來修。last：最後一口，整艘壞掉、要修很久（使用者決定的）；
+   * v：牠撞上來多快（公尺／秒；越快畫面晃得越大）
    */
-  bitten(nx: number, ny: number, last: boolean): void {
+  bitten(nx: number, ny: number, last: boolean, v = KICK_V): void {
     const s = this.sub
+    const k = KICK_R * Math.max(0.5, Math.min(1.1, v / KICK_V))
+    this.kickX = nx * k
+    this.kickY = ny * k
+    this.kickT = this.t
     s.vx += nx * BITE_PUSH
     s.vy += ny * BITE_PUSH
     this.jolt = 1.3

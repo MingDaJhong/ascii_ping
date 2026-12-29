@@ -83,15 +83,21 @@ describe('千眼的畫法', () => {
       })
       return { v, m }
     }
+    // 關著燈比：只看牠自己的光，不算探照燈照到的
+    w.sub.light = false
     const asleep = lit()
-    // 發兩次聲納吵醒牠
+    const [dx, dy] = [w.cam.x - e.ox, w.cam.y - e.oy]
+    // 發兩次聲納吵醒牠：眼睛全部張開、還沒衝過來的那一刻
     while (e.state !== EYE.HUNT && w.t < 12) {
       w.ping()
       w.step(1 / 30)
     }
-    for (let k = 0; k < 15; k++) w.step(1 / 30)
     expect(e.mood).toBe(MOOD.HOT)
+    // 牠已經往上游了，有一截在畫面外面：鏡頭跟過去再比
+    w.cam.x = e.ox + dx
+    w.cam.y = e.oy + dy
     const awake = lit()
+    w.sub.light = true
     expect(awake.v).toBeGreaterThan(1.5 * asleep.v)
     expect(asleep.m.has(MAT.BEAST_IRIS)).toBe(false)
     expect(awake.m.has(MAT.BEAST_IRIS)).toBe(true)

@@ -193,7 +193,8 @@ export const PAGE = `(() => {
  * size：畫面開多寬（拍很近的東西要開大，字才夠細）
  */
 export const PICS = {
-  crate: { q: 'train', size: 2240, go: (H) => { const l = H.lv.salvage.items[3]; H.to(l.x - 5, l.y - 3, 1); H.run(0.8); H.sweep(0.8); H.lamp(l); H.frame(l.x - 4, l.by + 7, 48) } },
+  // 一靠近就撈起來了：打撈臂先停住，箱子才看得到
+  crate: { q: 'train', size: 2240, go: (H) => { const l = H.lv.salvage.items[3]; H.lv.salvage.grab = () => {}; H.to(l.x - 5, l.y - 3, 1); H.run(0.8); H.sweep(0.8); H.lamp(l); H.frame(l.x - 4, l.by + 7, 48) } },
   mark: { q: 'level=9', size: 1440, go: (H) => { const m = H.plan.marks[0]; H.to(m.x - 24, m.y, 1); H.run(1); H.sweep(1); H.frame(m.x - 8, m.y + 1, 56) } },
   // 據點：門開著、船在門外面（不要真的過關：會自動開進去）
   home: { q: 'level=9', size: 1440, go: (H) => { const { goal, home } = H.plan; H.lv.update = () => {}; H.lv.gate = 0.55; H.to(goal.x + 4 * home.dir, goal.y - 2, home.dir); H.run(1); H.sweep(1.2); H.frame(home.x - 12 * home.dir, home.y + 23, 100) } },
@@ -205,10 +206,10 @@ export const PICS = {
   'murk-off': { q: 'level=2', go: (H) => { H.at(1870); H.light(false); H.run(2); H.sweep(1) } },
   flow: { q: 'level=6', show: '.flow', mark: 4, size: 1600, lum: 2.3, go: (H) => { let b = 0; let at = 3560; for (let s = 3490; s < 3640; s += 6) { H.at(s); H.run(0.3); const v = Math.hypot(H.w.haz.ux, H.w.haz.uy); if (v > b) [b, at] = [v, s] } H.at(at); H.light(false); H.run(1.2); H.sweep(1); H.frame(H.w.sub.x, H.w.sub.y - 3, 80) } },
   cliff: { q: 'level=2', show: '.sink', mark: 4, size: 1440, go: (H) => { H.at(3810); H.run(1); H.sweep(1.2); H.frame(H.w.sub.x + 4, H.w.sub.y - 2, 90) } },
-  ore: { q: 'level=38', size: 1760, lum: 1.9, go: (H) => { H.at(1996); H.run(1); H.sweep(0.75); H.frame(H.w.sub.x + 15 * H.w.sub.face, H.w.sub.y - 5, 62) } },
+  ore: { q: 'level=9', size: 1760, lum: 1.9, go: (H) => { H.at(3160); H.run(1); H.sweep(0.75); H.frame(H.w.sub.x + 15 * H.w.sub.face, H.w.sub.y - 3, 62) } },
   // 千眼：追過來、快要撞到的那一刻；咬過一口以後跟著船的小眼睛（state 6 是 eyes.ts 的 EYE.TAIL，身體長回來一成多）
-  eyes: { q: 'level=9', size: 1440, lum: 1.4, go: (H) => { const e = H.meet(45); H.ping(); H.run(6.5); H.ping(); H.stay(() => e.near < 16 && e.hunting); H.frame(H.w.sub.x + 0.58 * (e.x - H.w.sub.x), (H.w.sub.y + 3 + e.y) / 2, 100) } },
-  'eyes-tail': { q: 'level=8', size: 1600, lum: 1.6, go: (H) => { const e = H.meet(45); H.stay(() => { if (e.bites === 0 && H.w.t - H.w.lastPing > 5) H.ping(); return e.state === 6 && e.form > 0.16 }); H.frame((H.w.sub.x + e.x) / 2, (H.w.sub.y + 3 + e.y) / 2, 70) } },
+  eyes: { q: 'level=9', size: 1440, lum: 1.4, go: (H) => { const e = H.meet(60); H.stay(() => { if (H.w.t - H.w.lastPing > 5) H.ping(); return e.near < 16 && e.hunting }); H.frame(H.w.sub.x + 0.58 * (e.x - H.w.sub.x), (H.w.sub.y + 3 + e.y) / 2, 100) } },
+  'eyes-tail': { q: 'level=8', size: 1600, lum: 1.6, go: (H) => { const e = H.meet(45); H.stay(() => { if (e.bites === 0 && H.w.t - H.w.lastPing > 5) H.ping(); return e.state === 6 && e.form > 0.1 }); H.frame((H.w.sub.x + e.x) / 2, (H.w.sub.y + 3 + e.y) / 2, 70) } },
   // 異文：抓著船說話（talk.ts 的 TALK.SAY，牠正亮著：身上浮出牠的字）；三件都還了，打穿岩石
   yiwen: { q: 'level=3', size: 1440, lum: 1.3, go: (H) => { const Y = H.lv.yiwen; const { talk } = Y.den; H.light(true); H.to(talk.ax, talk.ay, Math.sign(talk.x - talk.ax)); H.stay(() => Y.talk?.phase === 1 && Y.look.lit > 0.95 && Y.look.runeK > 0.9); H.run(0.1); H.frame((H.w.sub.x + talk.x) / 2, talk.y - 2, 92) } },
   'yiwen-fire': { q: 'level=7&yiwen=4', size: 1440, lum: 1.2, go: (H) => { const Y = H.lv.yiwen; const { beam, dust } = Y.look; H.stay(() => Y.grab?.there); Y.lamp(true, H.w.t); H.run(2.4); Y.lamp(false, H.w.t); H.run(1.4); H.frame((beam.x + dust.x) / 2, (beam.y + dust.y) / 2, 100) } },

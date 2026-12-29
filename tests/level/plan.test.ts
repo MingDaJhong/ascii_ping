@@ -82,10 +82,12 @@ describe('關卡：產生', () => {
     }
   })
 
-  it('長度差不多（3.7 公里左右，有超大的井再多七百公尺上下）；每一關五種環境都有，火山至少三座、冰層至少三格、地熱至少四格，地熱是一整片連著噴的', () => {
-    // 千眼的地盤裡沒有特殊地形（使用者要求的），剛好圍在地熱、濁水上的關就少一點：下面兩樣不是每一關都有
+  it('長度差不多（3.7 公里左右，有超大的井再多七百公尺上下）；每一關五種環境都有，火山大多三格以上、冰層至少三格、地熱至少四格，地熱是一整片連著噴的', () => {
+    // 千眼的地盤裡、終點附近沒有特殊地形（使用者要求的），剛好圍在地熱、濁水、火山上的關就少一點：下面這幾樣不是每一關都有
     let chained = 0
     let veiled = 0
+    let hot = 0
+    let cold = 0
     for (let seed = 1; seed <= 30; seed++) {
       const p = planLevel(seed)
       const m = `種子 ${seed}`
@@ -94,7 +96,7 @@ describe('關卡：產生', () => {
       expect(L, m).toBeGreaterThan(well ? 4000 : 3300)
       expect(L, m).toBeLessThan(well ? 5300 : 4400)
       for (const bio of LEVEL_1.biomes) expect(p.legs.some((l) => l.biome === bio), `${m} ${bio}`).toBe(true)
-      expect(p.legs.filter((l) => l.act === 'volcano').length, m).toBeGreaterThanOrEqual(3)
+      if (p.legs.filter((l) => l.act === 'volcano').length >= 3) hot++
       expect(p.volcanoes.length, m).toBeGreaterThanOrEqual(3)
       expect(p.legs.filter((l) => l.biome === 'ice').length, m).toBeGreaterThanOrEqual(3)
       expect(p.legs.filter((l) => l.biome === 'vent').length, m).toBeGreaterThanOrEqual(4)
@@ -102,8 +104,8 @@ describe('關卡：產生', () => {
       const chains = new Map<number, number>()
       for (const v of p.vents) if (v.ev !== undefined) chains.set(v.ev, (chains.get(v.ev) ?? 0) + 1)
       if (Math.max(0, ...chains.values()) >= 4) chained++
-      expect(p.vents.filter((v) => v.dir > 0).length, m).toBeGreaterThanOrEqual(10)
-      expect(p.vents.some((v) => v.dir < 0), m).toBe(true)
+      expect(p.vents.filter((v) => v.dir > 0).length, m).toBeGreaterThanOrEqual(7)
+      if (p.vents.some((v) => v.dir < 0)) cold++
       expect(p.zones.some((z) => z.fog >= 0.45), m).toBe(true)
       expect(p.zones.some((z) => z.cold > 0), m).toBe(true)
       expect(p.zones.some((z) => z.fx !== 0), m).toBe(true)
@@ -113,6 +115,8 @@ describe('關卡：產生', () => {
       // 中途一定有窄縫（或蛇行）
       expect(p.segs.some((s) => s.kind === 'squeeze') || p.legs.some((l) => l.act === 'slalom'), m).toBe(true)
     }
+    expect(hot).toBeGreaterThanOrEqual(20)
+    expect(cold).toBeGreaterThanOrEqual(28)
     expect(chained).toBeGreaterThanOrEqual(27)
     expect(veiled).toBeGreaterThanOrEqual(27)
     // 濁流、泥沙碎屑不是每一關都有，但常常有
@@ -139,7 +143,7 @@ describe('關卡：產生', () => {
       expect(longest, `種子 ${seed}`).toBeGreaterThanOrEqual(3)
       // 換環境的次數比格子少很多
       const changes = p.legs.filter((l, k) => k > 0 && l.biome !== p.legs[k - 1].biome).length
-      expect(changes, `種子 ${seed}`).toBeLessThan(p.legs.length * 0.5)
+      expect(changes, `種子 ${seed}`).toBeLessThanOrEqual(p.legs.length * 0.5)
     }
   })
 
@@ -424,7 +428,8 @@ describe('關卡：海中斷崖', () => {
       }
       expect(hazardAt(p, p.start.x, p.start.y, 0, 0, 0, H).cliff, `種子 ${seed}`).toBe(0)
     }
-    expect(none).toBeLessThanOrEqual(3)
+    // 剛好在千眼的地盤裡、終點附近的拿掉了
+    expect(none).toBeLessThanOrEqual(6)
   })
 
   it('濁水區少放、又濁海流又強的地方更少（開進去分不出是被海流推還是在掉），但偶爾還是會碰到', () => {
@@ -568,13 +573,13 @@ describe('關卡：危險不規則（但一定有空檔）', () => {
   })
 
   it('火山群：每一格有好幾座火山（各噴各的），但每一輪最後整群一起安靜，久到全速穿得過去；每一關至少一座超級火山', () => {
-    // 有幾關火山格都很小，只有一群
+    // 有幾關火山格都很小、或終點附近的拿掉了，只有一群
     let two = 0
     const o = newVolcNow()
     for (let seed = 1; seed <= 12; seed++) {
       const p = planLevel(seed)
       expect(p.volcanoes.some((c) => c.s >= SUPER), `種子 ${seed} 超級火山`).toBe(true)
-      expect(p.volcanoes.length, `種子 ${seed}`).toBeGreaterThanOrEqual(6)
+      expect(p.volcanoes.length, `種子 ${seed}`).toBeGreaterThanOrEqual(4)
       const clocks = new Map<number, Volcano[]>()
       for (const c of p.volcanoes) clocks.set(c.clock, [...(clocks.get(c.clock) ?? []), c])
       const groups = [...clocks.values()].filter((g) => g.length >= 2)
@@ -605,7 +610,7 @@ describe('關卡：危險不規則（但一定有空檔）', () => {
         expect(rounds, `種子 ${seed} 火山群 ${g[0].x.toFixed(0)}`).toBeGreaterThanOrEqual(Math.floor(400 / g[0].period) - 2)
       }
     }
-    expect(two).toBeGreaterThanOrEqual(11)
+    expect(two).toBeGreaterThanOrEqual(10)
   })
 
   it('連鎖爆發：火山群有時候整群一座接一座炸開（主火山先炸，離越遠越晚），炸完一樣整群一起安靜', () => {

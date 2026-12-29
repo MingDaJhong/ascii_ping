@@ -34,6 +34,8 @@ export interface Progress {
   shocks: number
   /** 每一隻千眼咬了幾口 */
   bites: number[]
+  /** 被異文消滅的千眼（第幾隻；舊的存檔沒有這一項） */
+  dead?: number[]
   /** 異文（這一關沒有、舊的存檔沒有這一項） */
   yiwen?: YiwenSave
   light: boolean
@@ -56,7 +58,7 @@ export function snapshot(w: World): Progress | null {
     taken: idx((i) => items[i].taken), found: idx((i) => items[i].found), plates: lv.salvage.plates,
     total: w.faults.total, repaired: w.faults.repaired, seen: [...w.faults.seen],
     blackouts: w.blackouts, shutdowns: w.shutdowns, wrecks: w.wrecks, mauls: w.mauls, shocks: w.shocks,
-    bites: lv.eyes.map((e) => e.bites), ...(lv.yiwen ? { yiwen: lv.yiwen.save() } : {}), light: w.sub.light, autoPing: w.autoPing,
+    bites: lv.eyes.map((e) => e.bites), dead: lv.eyes.map((_, i) => i).filter((i) => lv.eyes[i].dead), ...(lv.yiwen ? { yiwen: lv.yiwen.save() } : {}), light: w.sub.light, autoPing: w.autoPing,
   }
 }
 
@@ -76,7 +78,7 @@ export function resume(w: World, p: Progress): boolean {
   for (const i of p.found) if (S.items[i]) S.items[i].found = true
   for (const i of p.taken) {
     if (!S.items[i] || S.items[i].taken) continue
-    S.items[i].taken = true
+    S.items[i].taken = S.items[i].out = true
     if (!S.items[i].bonus) S.taken++
   }
   S.plates = p.plates
@@ -93,6 +95,7 @@ export function resume(w: World, p: Progress): boolean {
   p.bites.forEach((n, i) => {
     if (lv.eyes[i]) lv.eyes[i].bites = n
   })
+  for (const i of p.dead ?? []) lv.eyes[i]?.bury()
   if (p.yiwen) lv.yiwen?.load(w, p.yiwen)
   w.sub.light = p.light
   w.autoPing = p.autoPing

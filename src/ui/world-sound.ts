@@ -70,6 +70,8 @@ export class WorldSound {
   private giveT = 0
   private tossed = 0
   private fireT = 0
+  private gripT = 0
+  private crushT = 0
   private dragT = 0
   private charging = false
   /** 下一次無線電、悶響是什麼時候（世界時間） */
@@ -92,7 +94,7 @@ export class WorldSound {
     const Y = w.level?.yiwen
     this.calls = Y?.calls ?? 0
     this.tossed = Y?.tossed ?? 0
-    this.relicT = this.giveT = this.fireT = this.dragT = w.t
+    this.relicT = this.giveT = this.fireT = this.gripT = this.crushT = this.dragT = w.t
     this.radioAt = w.t + 9
     this.farAt = w.t + 20
     this.quiet()
@@ -297,7 +299,16 @@ export class WorldSound {
       this.dragT = w.t
       S.seize()
     }
-    this.hold(Y.state === YW.CHARGE ? Y.charge : 0)
+    // 抓住千眼、捏爆：跟抓船、甩船同一個聲音（先吸緊、半秒後炸開，剛好是捏到底、爆掉）；出力的時候跟開砲蓄力同一個嗡聲
+    if (Y.gripT > this.gripT) {
+      this.gripT = Y.gripT
+      S.seize()
+    }
+    if (Y.crushT > this.crushT) {
+      this.crushT = Y.crushT
+      S.fling()
+    }
+    this.hold(Math.max(Y.state === YW.CHARGE ? Y.charge : 0, !Y.talk && Y.strain > 0.03 ? Y.strain : 0))
     if (Y.fireT > this.fireT) {
       this.fireT = Y.fireT
       S.beam()

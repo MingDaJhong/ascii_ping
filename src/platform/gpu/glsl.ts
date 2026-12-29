@@ -43,7 +43,7 @@ import {
 } from '../../core/level/env'
 import { NBUB, NEYE } from '../../core/level/eyes'
 import { EYES_ECHO, EYES_ECHO_MAX, EYES_ECHO_T, EYES_GRAIN, EYES_MAT, EYES_REACH, EYES_SEED, EYES_SOFT, EYES_TEX, RIM_W } from '../../core/level/eyeskin'
-import { CANNON, DASH, DUST, LH, LW, PART_Q, RING_X, RING_Y, RUNE_ROW, RUNE_TEX, YW_AT } from '../../core/level/yiwenskin'
+import { CANNON, DASH, DUST, LH, LW, PART_Q, RUNE_ROW, RUNE_TEX, YW_AT } from '../../core/level/yiwenskin'
 import { FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_SEED, FROST_TILE, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from '../../core/level/ice'
 import { RELIEF_M } from '../../core/level/relief'
 import { ICE_THRU, ICICLE, SHEET_M, WALL, WALL_CAP } from '../../core/level/icewall'
@@ -3249,10 +3249,11 @@ bool alienQuad(int id, out vec2 C, out vec2 A, out vec2 B) {
     vec4 G = dataAt(${YW_AT.RING});
     v_r0 = G;
     v_r1 = T;
-    v_v = 0.505;
+    v_r2 = dataAt(${YW_AT.RING + 1}); // 左右、上下幾公尺，底下一直有多亮
+    v_v = 0.499; // 壞掉的畫面上面、邊的下面
     C = G.xy;
-    A.x = ${f(RING_X)};
-    B.y = ${f(RING_Y)};
+    A.x = v_r2.x;
+    B.y = v_r2.y;
     return true;
   }
   if (u_kind == 11) {
@@ -3372,9 +3373,9 @@ vec2 alienAt(vec2 P, float lit) {
       spark ? M_BEACON : h > 0.8 ? M_LUME : M_PLASMA, OBJ_ALIEN);
   }
   if (kind == 10) {
-    float e = 1.0 - abs(length(d / vec2(${f(RING_X)}, ${f(RING_Y)})) - 0.82) / 0.18;
+    float e = 1.0 - abs(length(d / v_r2.xy) - 0.82) / 0.18;
     if (e <= 0.0) return NO;
-    float g = v_r0.z * e * (0.05 + 0.9 * max(0.0, vnoise2(d.x * 0.3 - v_r0.w, d.y * 0.45, 311) - 0.55));
+    float g = v_r0.z * e * (v_r2.z + 0.9 * max(0.0, vnoise2(d.x * 0.3 - v_r0.w, d.y * 0.45, 311) - 0.55));
     return g < 0.03 ? NO : alienPut(lit, 0.0, M_PLASMA, g * v_r1.x, M_PLASMA, OBJ_ALIEN);
   }
   if (kind == 14) {

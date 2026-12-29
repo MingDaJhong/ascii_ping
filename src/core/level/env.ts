@@ -1413,10 +1413,10 @@ export function frameEnv(
   if (loot) {
     for (let i = 0; i < loot.length && E.nCrate < NCRATE; i++) {
       const l = loot[i]
-      if (l.taken || Number.isNaN(l.by)) continue
-      if (l.x + CRATE_R < x0 || l.x - CRATE_R > x1 || l.by - 1 > yt || l.by + CRATE_R < yb) continue
+      if (l.out || Number.isNaN(l.by)) continue
+      if (l.bx + CRATE_R < x0 || l.bx - CRATE_R > x1 || l.by - 1 > yt || l.by + CRATE_R < yb) continue
       const o = E.crates[E.nCrate++]
-      o.x = l.x
+      o.x = l.bx
       o.y = l.by
       o.seed = l.seed
     }

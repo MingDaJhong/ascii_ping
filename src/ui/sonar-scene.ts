@@ -79,7 +79,7 @@ import { ChartView, type ChartInfo } from './chart-view'
 import { KeyPrompt } from './keys'
 import { GesturePrompt } from './gesture-prompt'
 import { browserOf, HomeGuide } from './home-guide'
-import { COACH_KEYS, COACH_TOUCH, EYES_KEYS, EYES_QUIET, EYES_TOUCH, packLine, SEEK_KEYS, SEEK_TOUCH, STAY, TAIL_KEYS, TAIL_QUIET, TAIL_TOUCH, TAIL_WAIT } from './coach-text'
+import { COACH_KEYS, COACH_TOUCH, eyesLine, packLine, SEEK_KEYS, SEEK_TOUCH, STAY, TAIL_WAIT, tailLine } from './coach-text'
 import { LevelPick, MODE_NAME } from './level-pick'
 import { LootMark } from './loot-mark'
 import { SwitchMark } from './switch-mark'
@@ -1086,7 +1086,7 @@ export class SonarScene {
       this.tailing = false
       return null
     }
-    if (e.state === EYE.TAIL || e.state === EYE.BURST) return !w.autoPing ? TAIL_QUIET : kb ? TAIL_KEYS : TAIL_TOUCH
+    if (e.state === EYE.TAIL || e.state === EYE.BURST) return tailLine(kb, w.autoPing, w.sub.light)
     // 正在撞過來的時候沒有話可以講
     return e.state === EYE.ROAM || e.state === EYE.SEARCH || e.state === EYE.HOME ? TAIL_WAIT : null
   }
@@ -1102,16 +1102,18 @@ export class SonarScene {
       if (!e || !(e.state === EYE.STIR || e.hunting)) return null
       this.meetT = w.t
       this.keep({ met: true })
-      // 自動聲納五秒一次：第一次還不知道要按掉，讀完這一句以前先不要發（再吵一次牠就追過來了）
+      // 自動聲納五秒一次、燈一直開著：第一次還不知道要關掉，讀完這一句以前先不要發、牠先看不到燈（不然馬上就追過來了）
       w.nextPing = Math.max(w.nextPing, w.t + MEET_T)
-    } else if (w.t - this.meetT > MEET_T) {
+      for (const q of w.level!.eyes) q.blind = w.t + MEET_T
+    } else if (w.t - this.meetT > MEET_T || !w.level!.eyes.some((e) => e.astir && e.state !== EYE.HELD)) {
+      // 講完了，或千眼已經被異文抓住、消滅了：不用再躲
       this.met = true
       return null
     }
-    return !w.autoPing ? EYES_QUIET : kb ? EYES_KEYS : EYES_TOUCH
+    return eyesLine(kb, w.autoPing, w.sub.light)
   }
 
-  /** 第一次幫異文找東西：海圖上的圈、三種找法（只教一次）；被念力甩回來的時候說為什麼。現在不用講的話是 null */
+  /** 第一次幫異文找東西：海圖上的位置、三種看法（只教一次）；被念力甩回來的時候說為什麼。現在不用講的話是 null */
   private relicTip(kb: boolean): string | null {
     const Y = this.world.level!.yiwen
     if (!Y) return null

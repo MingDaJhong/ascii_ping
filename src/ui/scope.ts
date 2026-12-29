@@ -9,7 +9,7 @@
  *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）；
  *   礦石（Ping.ore）的回波消散得快很多（ORE_FADE 倍），波前掃過那一下才看得到
  * - 魚群的回波、中間一個小小的潛水艇、發現的打撈箱（黃色）
- * - 異文（紫色）：牠在哪裡、牠圈出來的遺物（圈是大概在這裡，看到了就是一個點）
+ * - 異文（紫色）：牠在哪裡、牠說過的遺物（一個小圈）
  * - 關卡：終點的據點（粉紅色的閘門，一閃一閃；在 RANGE 外面的話畫在外圈上、指出方向）、附近還沒記的信標（小十字）
  *
  * 點字一個字只有一種顏色：所以疊好幾層一樣大的 <pre>（外框、潛水艇、波前、回波、魚），每層一種顏色。
@@ -20,7 +20,7 @@
 import { RELICS } from '../core/level/den'
 import { HOME_MID } from '../core/level/home'
 import { BODY_MID } from '../core/level/plan'
-import { CIRCLE_R, REL } from '../core/level/yiwen'
+import { REL } from '../core/level/yiwen'
 import { hash2 } from '../core/noise'
 import { BINS, ORE_FADE, RANGE, SPEED, type Ping } from '../core/sonar'
 import { DOME_U, toWorld } from '../core/sub'
@@ -244,7 +244,7 @@ export class Scope {
         plot(lo, CX + dx * kx + 1, CY - dy * ky)
       }
     }
-    // 異文圈出來的遺物、牠自己（一閃一閃的菱形）
+    // 異文說過的遺物、牠自己（一閃一閃的菱形）
     const al = this.alien.dots
     al.fill(0)
     const Y = w.level?.yiwen
@@ -252,13 +252,12 @@ export class Scope {
       for (let i = 0; i < RELICS; i++) {
         const o = Y.relics[i]
         if (o.st !== REL.HOME || !(o.found || Y.told(i))) continue
-        const dx = (o.found ? o.x : o.cx) - at.x
-        const dy = (o.found ? o.y : o.cy) - at.y
-        const r = o.found ? 5 : CIRCLE_R
+        const dx = o.x - at.x
+        const dy = o.y - at.y
         for (let a = 0; a < 20; a++) {
           const th = (a / 20) * Math.PI * 2
-          const ex = dx + Math.cos(th) * r
-          const ey = dy + Math.sin(th) * r
+          const ex = dx + Math.cos(th) * 5
+          const ey = dy + Math.sin(th) * 5
           if (Math.hypot(ex, ey) < RANGE * 0.95) plot(al, CX + ex * kx, CY - ey * ky)
         }
       }

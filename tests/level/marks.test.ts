@@ -2,8 +2,9 @@
 import { describe, expect, it } from 'vitest'
 import { CaveShape } from '../../src/core/level/cave'
 import { MAT } from '../../src/core/grid'
+import { hazardAt, newHaz } from '../../src/core/level/env'
 import { HOME, homeAt } from '../../src/core/level/home'
-import { BODY_MID, GOAL_R, planLevel, TRAIN_SEED, TRAINING } from '../../src/core/level/plan'
+import { BODY_MID, type Box, GOAL_R, planLevel, TRAIN_SEED, TRAINING } from '../../src/core/level/plan'
 import { resume, snapshot } from '../../src/core/level/progress'
 import { clearance, level, run } from './util'
 
@@ -84,6 +85,34 @@ describe('信標', () => {
     expect(o.sub.x).toBe(x)
     expect(o.level!.mark).toBe(-1)
   }, 30_000)
+})
+
+describe('終點附近', () => {
+  it('沒有特殊地形（使用者要求的：基地不會蓋在大火山旁邊）：最後一段路、門的前後沒有冰、濁水、海流、熱泉、礦石、斷崖；火山離得很遠，在門口看不到；一直待在那裡也不會燙、不會被推', () => {
+    const H = newHaz()
+    for (let seed = 1; seed <= 40; seed++) {
+      const p = planLevel(seed)
+      const { goal, home } = p
+      const last = p.legs[p.legs.length - 1]
+      const m = `種子 ${seed}`
+      expect([last.biome, last.act === 'volcano' || last.act === 'ice'], m).toEqual(['cave', false])
+      // 終點、門、最後一格路線的後半段（前半段接著上一格，那裡可以有別的）
+      const pts = [goal, { x: goal.x + 60 * home.dir, y: goal.y }]
+      const segs = p.segs.slice(last.seg0, last.seg1)
+      for (const s of segs.slice(segs.length >> 1)) pts.push({ x: s.bx, y: s.by })
+      const over = (b: Box, x: number, y: number): boolean => x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1
+      for (const { x, y } of pts) {
+        for (const z of p.zones) if (over(z, x, y + BODY_MID)) expect([z.ice, z.cold, z.surge, z.fx, z.fy, z.fog >= 0.4], m).toEqual([0, 0, 0, 0, 0, false])
+        for (const b of [...p.charges, ...p.ores, ...p.cliffs.map((c) => ({ x0: c.x0, x1: c.x1, y0: c.yb, y1: c.yt }))]) expect(over(b, x, y + BODY_MID), m).toBe(false)
+        for (const v of p.vents) expect(Math.abs(v.x - x) > 6 || Math.abs(v.y - y) > 40, `${m} 熱泉`).toBe(true)
+        for (let t = 0; t < 60; t += 0.5) {
+          hazardAt(p, x, y + BODY_MID, 0, 0, t, H)
+          expect(H.burn, `${m} 燙`).toBeLessThan(0.01)
+        }
+      }
+      for (const v of p.volcanoes) expect(Math.hypot(v.x - goal.x, v.y - goal.y), `${m} 火山`).toBeGreaterThan(80)
+    }
+  }, 60_000)
 })
 
 describe('船塢閘門', () => {

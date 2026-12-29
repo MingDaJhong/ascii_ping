@@ -151,14 +151,6 @@ export function meltIce(plan: LevelPlan): void {
     for (const b of open) if (leave(b, icy, FADE, FADE)) c.reach.push(b)
     warm.push(...c.reach)
   }
-  // 終點在冰洞裡的話，基地的熱把門前面的冰化掉：不然整扇門都被前景的冰牆擋住
-  const { goal, home } = plan
-  if (main.length > 0 && main[main.length - 1].ice) {
-    // 框要蓋到終點再往外一點：冰牆是照路線上每一點有沒有冰長的（icewall.ts），只蓋住門的話冰還是會從終點長過來
-    const a = goal.x - 14 * home.dir
-    const b = home.x + 15 * home.s * home.dir
-    melts.push({ x0: Math.min(a, b), x1: Math.max(a, b), y0: goal.y - 16, y1: goal.y - 16 + 26 * home.s })
-  }
   plan.melts = melts
   // 冰洞的水域會伸進隔壁的路段十幾公尺：伸到火山熱得到的地方的也要退
   const dry = [...melts, ...warm]

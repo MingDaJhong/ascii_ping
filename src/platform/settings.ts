@@ -92,9 +92,9 @@ export interface Prefs {
   density: number
   sound: boolean
   mode: Mode
-  /** 遇過千眼了：怎麼躲只教第一次（ui/coach-text.ts 的 EYES_KEYS） */
+  /** 遇過千眼了：怎麼躲只教第一次（ui/coach-text.ts 的 eyesLine） */
   met: boolean
-  /** 被千眼咬過了：小眼睛怎麼甩掉也只教第一次（ui/coach-text.ts 的 TAIL_KEYS） */
+  /** 被千眼咬過了：小眼睛怎麼甩掉也只教第一次（ui/coach-text.ts 的 tailLine） */
   tailed: boolean
   /** 幫過異文了：怎麼找牠弄丟的東西也只教第一次（ui/coach-text.ts 的 SEEK_KEYS） */
   helped: boolean

@@ -6,9 +6,14 @@
  * 以後怪物多了再調高。
  * 放在哪裡：普通的超大洞窟。冰洞、火山旁邊不行（冰牆擋住視線、一直過熱）；井也不行（留給更大的東西，見 lair.ts）。
  * 大廳裡只有牠：熱泉、海流、濁水、帶電的礦石都清掉（跟千眼的地盤一樣）。清了以後整關就沒有濁水、礦石的話不放在那裡。
- * 千眼不會進來：追到大廳前面就停（lair.ts 把這一格當成去不了的地方），所以跟異文說話的時候不會被咬。
+ * 千眼的水路不通到這裡（lair.ts 把這一格當成去不了的地方），可是看得到船的話會跟進來：異文會把牠消滅（yiwen.ts 的 protect），
+ * 所以跟異文說話的時候不會被咬。
  *
  * 三件遺物都在大廳裡（使用者要的：不要整張地圖找），離牠、離路線都有一段距離，要自己繞過去找。
+ * 每一種放在配得上牠的地方（使用者要的：擺放的位子要設計過）：
+ *   開燈  地板上、船開過去的時候前面一長段是空的：探照燈照前面，一路照得到
+ *   關燈  空曠的地方、最好倒掛在洞頂：關了燈抬頭就看到一點光，燈本來也照不到上面
+ *   聲納  凹進去、四周都是岩石的角落：眼睛看不到，聲音才掃得到
  *
  * 激光（只有牠打得穿岩石）：交齊三件以後牠移到牆邊，從身上直直打出去。兩種：
  *   捷徑  通到後面的路上，省幾百公尺。要剛好有一段路離大廳夠近、中間是一整塊岩石
@@ -22,7 +27,7 @@ import { CaveShape } from './cave'
 import { type Lair, lairAlone, placeLairs, WELL_H, without } from './lair'
 import { BODY_MID, type Box, boxOf, EL, EU, isMurk, type LevelPlan } from './plan'
 
-/** 遺物怎麼找：聲納掃得到、關燈看得到微光、探照燈照到才反光 */
+/** 遺物怎麼看得到：聲納掃過、關燈、開燈。用錯了就看不見 */
 export const RELIC = { SONAR: 0, DARK: 1, LAMP: 2 } as const
 export const RELICS = 3
 
@@ -79,6 +84,13 @@ const OFF_ROUTE = 40
 /** 遺物離牠、離路線、彼此至少幾公尺；離地板（洞頂）幾公尺（字的一半高） */
 const RELIC_HIM = 58
 const RELIC_WAY = 24
+/**
+ * 開到附近就會撈起來（loot.ts 的 LOOT_R）：離路線盡量遠一點，不要經過就剛好撈到。開燈的那一件前面至少幾公尺是空的。
+ * 看四周空不空：前後左右幾格
+ */
+const RELIC_FAR = 38
+const LAMP_RUN = 40
+const VIEW = 7
 const RELIC_APART = 58
 const RELIC_UP = 2.9
 /**
@@ -93,6 +105,9 @@ const PLANT = [0, 4, -4, 8, -8, 12, -12]
 /** 開砲的時候：牠離洞口幾公尺（照順序試）、四周至少幾公尺是空的 */
 const AIM = [28, 36, 44, 20, 52, 60]
 const AIM_ROOMY = 14
+/** 往上、往下打的時候，能量球（在牠前面 BALL 公尺）到岩壁上下最多差幾公尺：再遠的話一個畫面放不下，球會被切掉（使用者回報過） */
+const BALL = 10
+const AIM_VIEW = 44
 /**
  * 洞的兩邊至少留幾公尺岩石（不要打通隔壁的洞）。兩頭從岩壁往裡面 LIP 公尺以內不看：牆是斜的，旁邊本來就是大廳、就是路。
  * 洞口離岩壁最多幾公尺（船很長，放得下的地方離牆二十幾公尺）
@@ -108,8 +123,8 @@ const THICK = 14
 /** 後面的每一個地方試幾個起點、每一個比上一個遠幾公尺 */
 const FROMS = 4
 const FROM_STEP = 9
-/** 捷徑的出口離千眼的地盤至少幾公尺（路線上） */
-const LAIR_GAP = 60
+/** 捷徑的出口離千眼的地盤至少幾公尺（路線上）：地盤在前面、在後面。剛幫完異文，要先開一段路才遇到下一個王 */
+const LAIR_GAP = [250, 80]
 /** 密室：半徑（公尺）、洞口離說話的地方最好幾公尺 */
 const ROOM_X = 34
 const ROOM_Y = 19
@@ -364,9 +379,10 @@ export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelP
     const dHim = C.flood({ x: here.ax, y: here.ay })
 
     // ── 激光打哪裡 ──
-    /** 洞口在 g、往 (ux, uy) 打：牠退到洞口前面幾公尺、船停在牠後面。放不下是 null */
-    const aim = (g: Pt, ux: number, uy: number): Stand | null => {
+    /** 洞口在 g、往 (ux, uy) 打、岩壁在洞口前面 far 公尺：牠退到洞口後面幾公尺、船停在牠後面。放不下是 null */
+    const aim = (g: Pt, ux: number, uy: number, far: number): Stand | null => {
       for (const t of AIM) {
+        if (Math.abs(uy) * (t + far - BALL) > AIM_VIEW) continue
         const x = g.x - ux * t
         const y = g.y + BODY_MID - uy * t
         if (C.at(x, y) < AIM_ROOMY) continue
@@ -402,7 +418,7 @@ export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelP
     // 捷徑：後面的路上每 12 公尺看一次，從大廳裡離那裡近的幾個地方直直打過去
     let low = Infinity
     for (let s = s1 + SAVE[0]; s < total - END_S; s += 12) {
-      if (lairs.some((o) => s > o.s0 - LAIR_GAP && s < o.s1 + LAIR_GAP)) continue
+      if (lairs.some((o) => s > o.s0 - LAIR_GAP[0] && s < o.s1 + LAIR_GAP[1])) continue
       const p = at(s)
       if (C.cell(p.x, p.y) < 0) continue
       const leg = plan.legs.find((q) => s < cum[q.seg1]) ?? plan.legs[plan.legs.length - 1]
@@ -431,7 +447,7 @@ export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelP
         let rock = t0 > 0 && t1 < T && t1 - t0 >= THICK
         for (let t = t0; rock && t < t1; t += 4) rock = C.at(g.x + ux * t, g.y + BODY_MID + uy * t) < 0
         if (!rock || !solid(g, ux, uy, t0 + LIP, t1 - LIP)) continue
-        const a = aim(g, ux, uy)
+        const a = aim(g, ux, uy, t0)
         if (!a) continue
         low = q
         shot = a
@@ -458,7 +474,7 @@ export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelP
         const y = g.y + uy * t + BODY_MID
         let rock = solid(g, ux, uy, w + LIP, t)
         for (let u = -ROOM_X - WALL; rock && u <= ROOM_X + WALL; u += 6) for (let v = -ROOM_Y - WALL; v <= ROOM_Y + WALL; v += 6) if (C.at(x + u, y + v) > -0.5) rock = false
-        shot = rock ? aim(g, ux, uy) : null
+        shot = rock ? aim(g, ux, uy, w) : null
         if (!shot) continue
         bore = { ax: g.x, ay: g.y, bx: x, by: y - BODY_MID, room: { x, y, rx: ROOM_X, ry: ROOM_Y }, to: -1, seed: plan.seed * 31 + 17 }
         break
@@ -467,42 +483,69 @@ export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelP
     if (!bore || !shot) return null
 
     // ── 三件遺物：插在船開得到的地板上，或倒掛在洞頂，散開 ──
-    const spots: (Pt & { d: number; up: number })[] = []
+    const spots: (Pt & { k: number; d: number; up: number; far: boolean; run: number; open: number })[] = []
     for (const { x, y, k } of cells) {
       // 船再下去（上去）一格就放不下了：那裡就是地板、洞頂、大石頭
       const up = C.free[k - C.nx] ? (C.free[k + C.nx] ? 0 : -1) : 1
-      if (up === 0 || Math.hypot(x - here.x, y + BODY_MID - here.y) < RELIC_HIM || toWay(x, y) < RELIC_WAY || icy(x, y)) continue
+      if (up === 0 || Math.hypot(x - here.x, y + BODY_MID - here.y) < RELIC_HIM || icy(x, y)) continue
+      const way = toWay(x, y)
       // 不要剛好在洞口前面（激光會掃過去）
-      if (Math.hypot(x - bore.ax, y - bore.ay) < RELIC_WAY) continue
-      spots.push({ x, y, d: dHim[k], up })
+      if (way < RELIC_WAY || Math.hypot(x - bore.ax, y - bore.ay) < RELIC_WAY) continue
+      /** 船在這個高度往左、往右直直開得了幾公尺（比較長的那一邊） */
+      let run = 0
+      for (const dir of [1, -1]) {
+        let m = 0
+        while (m < 12 && C.free[k + dir * (m + 1)]) m++
+        run = Math.max(run, m * G)
+      }
+      /** 四周幾成是空的 */
+      let open = 0
+      for (let j = -VIEW; j <= VIEW; j++) for (let i = -VIEW; i <= VIEW; i++) if (C.at(x + i * G, y + BODY_MID + j * G) > 0) open++
+      spots.push({ x, y, k, d: dHim[k], up, far: way >= RELIC_FAR, run, open: open / (2 * VIEW + 1) ** 2 })
     }
-    const relics: Relic[] = []
-    const kinds = [0, 1, 2].sort((p, q) => rnd(p + 700) - rnd(q + 700))
+    type Spot = (typeof spots)[number]
+    /** 這個地方配不配得上這一種：越大越好（公尺） */
+    const suits = (p: Spot, kind: number): number =>
+      kind === RELIC.LAMP ? 1.1 * Math.min(p.run, 64) - (p.up < 0 ? 70 : 0) : kind === RELIC.DARK ? 110 * p.open + (p.up < 0 ? 45 : 0) : 120 * (1 - p.open)
     const used: Pt[] = []
-    while (relics.length < RELICS) {
-      let best = -1
-      let top = -Infinity
-      spots.forEach((p, k) => {
-        let near = Math.min(170, p.d)
-        for (const u of used) {
-          const e = Math.hypot(u.x - p.x, u.y - p.y)
-          if (e < RELIC_APART) return
-          near = Math.min(near, e)
+    const place = (kind: number): Relic | null => {
+      // 先照理想的挑，沒有的話一步一步放寬：開燈的先不管離路線多遠、前面短一點，最後才放洞頂
+      for (let loose = 0; loose < 3; loose++) {
+        const pool = spots.filter((p) => loose === 2 || (kind === RELIC.LAMP ? p.up > 0 && (loose === 1 || (p.far && p.run >= LAMP_RUN)) : p.far))
+        for (;;) {
+          let best = -1
+          let top = -Infinity
+          pool.forEach((p, i) => {
+            let near = Math.min(170, p.d)
+            for (const u of used) {
+              const e = Math.hypot(u.x - p.x, u.y - p.y)
+              if (e < RELIC_APART) return
+              near = Math.min(near, e)
+            }
+            const q = near + suits(p, kind) + 50 * rnd(p.k + 300 + 5000 * kind)
+            if (q <= top) return
+            top = q
+            best = i
+          })
+          if (best < 0) break
+          const [p] = pool.splice(best, 1)
+          const r = plant(cave, p, p.up)
+          if (!r) continue
+          used.push(p)
+          return { ...r, kind, up: p.up }
         }
-        // 洞頂的比較少（船要從下面頂上去）
-        const q = near + 60 * rnd(k + 300 + 1000 * relics.length) - (p.up < 0 ? 25 : 0)
-        if (q > top) {
-          top = q
-          best = k
-        }
-      })
-      if (best < 0) return null
-      const [p] = spots.splice(best, 1)
-      const r = plant(cave, p, p.up)
-      if (!r) continue
-      used.push(p)
-      relics.push({ ...r, kind: kinds[relics.length], up: p.up })
+      }
+      return null
     }
+    // 開燈的最挑，先放
+    const relics: Relic[] = []
+    for (const kind of [RELIC.LAMP, RELIC.DARK, RELIC.SONAR]) {
+      const r = place(kind)
+      if (!r) return null
+      relics.push(r)
+    }
+    // 牠先說哪一件每一關不一樣
+    relics.sort((p, q) => rnd(p.kind + 700) - rnd(q.kind + 700))
     return { leg: n, box: { ...b }, s0, s1, talk: here, shot, relics, bore, seed: plan.seed * 37 + 5 }
   }
 

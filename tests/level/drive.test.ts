@@ -14,8 +14,9 @@ const now = (w: World): number => {
   return clearance(w, p.x, p.y, p.pitch, p.k)
 }
 
-/** 三關照路線開下來每一種故障遇過幾次（照路線開的測試累計） */
+/** 幾關照路線開下來每一種故障遇過幾次、震了幾次冰（照路線開的測試累計） */
 const seenFaults = new Array<number>(NFAULT).fill(0)
+let shakes = 0
 
 describe('關卡：開得過去', () => {
   // 種子 5：窄的豎井裡被海流甩來甩去，岩壁以前會把船越扳越斜、最後整艘倒過來
@@ -55,7 +56,7 @@ describe('關卡：開得過去', () => {
       // 危險真的有影響：要停下來等、螺旋槳會結冰
       expect(bot.waited).toBeGreaterThan(10)
       expect(ice).toBeGreaterThan(0.3)
-      expect(bot.shakes).toBeGreaterThanOrEqual(1)
+      shakes += bot.shakes
       // 路上出的故障，每一次都修好了才開得到終點（次數四關一起看：種子 1 比較簡單，有時候一次都沒有）
       for (let k = 0; k < seenFaults.length; k++) seenFaults[k] += w.faults.seen[k]
     }, 90_000)
@@ -65,6 +66,8 @@ describe('關卡：開得過去', () => {
     expect(seenFaults.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(8)
     expect(seenFaults.filter((n) => n > 0).length).toBeGreaterThanOrEqual(4)
     expect(seenFaults[FAULT.TANGLE]).toBe(0)
+    // 冰洞不是每一關都冷到要震冰（種子 2 開過去就融了）
+    expect(shakes).toBeGreaterThanOrEqual(3)
   })
 })
 

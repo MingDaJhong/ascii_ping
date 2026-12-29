@@ -116,9 +116,10 @@ const TEAR_WAVE = 1.5
 export const CHURN = 2.5
 /** 身體最遠到哪裡（公尺；看畫面裡有沒有牠用） */
 const BODY_R = 25
-/** 念力那一圈：船的左右、上下幾公尺 */
+/** 念力抓著船的那一圈：左右、上下幾公尺（抓千眼的那一圈照牠的身體算，yiwen.ts 的 wrap），底下一直有多亮 */
 export const RING_X = 25
 export const RING_Y = 12
+const RING_BASE = 0.05
 /** 缺的那一份：一條邊斷成幾截 */
 export const DASH = 5
 
@@ -158,6 +159,12 @@ export class Look {
   grip = 0
   gx = 0
   gy = 0
+  /** 那一圈左右、上下幾公尺，底下一直有多亮（越大越像完整的一圈，小的只看得到一絲一絲） */
+  gw = RING_X
+  gh = RING_Y
+  gb = RING_BASE
+  /** 出多少力（0～1）：頂點一顆接一顆亮起來，1 = 全部最亮 */
+  power = 0
   /** 遺物 */
   readonly relics: RuneLook[] = Array.from({ length: PARTS }, () => ({ x: 0, y: 0, rune: -1, a: 0, g: 0 }))
   /** 激光：多亮、根部一半多寬（公尺）、多長、往哪裡打；根部那顆能量球在哪裡、多亮、半徑、正在吸多少光進來 */
@@ -181,6 +188,21 @@ export class Look {
   private roll = 0
   private tip = -1
   private goal = 0
+  /** 出力的時候在畫面上轉到幾度了（弧度）：停在哪裡，下次就從哪裡接著 */
+  private twist = 0
+
+  /** 整個身體一秒轉 roll 弧度，自己的翻轉快 fold 倍 */
+  spin(dt: number, roll: number, fold: number): void {
+    this.twist = (this.twist + roll * dt) % (2 * Math.PI)
+    this.lag -= fold * dt
+  }
+
+  /** 念力那一圈回到抓船的大小 */
+  ringShip(): void {
+    this.gw = RING_X
+    this.gh = RING_Y
+    this.gb = RING_BASE
+  }
 
   /** 把一個頂點轉過去對準 (ux, uy)：k 是對準了幾成（1 = 完全對準、不再翻轉）。每一步叫一次 */
   turn(t: number, dt: number, k: number, ux: number, uy: number): void {
@@ -223,11 +245,12 @@ export class Look {
   /** 算 t 秒的時候身體轉到哪裡。同一刻只算一次：CPU、GPU 兩版畫同一格的時候，一樣遠的邊誰先誰後才會一樣 */
   pose(now: number): void {
     const t = now - this.lag
-    if (t === this.at && this.roll === this.rolled) return
+    const roll = this.roll + this.twist
+    if (t === this.at && roll === this.rolled) return
     this.at = t
-    this.rolled = this.roll
-    const cr = Math.cos(this.roll)
-    const sr = Math.sin(this.roll)
+    this.rolled = roll
+    const cr = Math.cos(roll)
+    const sr = Math.sin(roll)
     const { vx, vy, vz, order, far } = this
     const c03 = Math.cos(t * 0.27)
     const s03 = Math.sin(t * 0.27)
@@ -284,7 +307,7 @@ export function yiwenIn(w: World, x0: number, x1: number, y0: number, y1: number
   if (!L) return null
   const hit = (xa: number, xb: number, ya: number, yb: number): boolean => xb > x0 && xa < x1 && yb > y0 && ya < y1
   if (L.on > 0.02 && hit(L.x - BODY_R, L.x + BODY_R, L.y - BODY_R, L.y + BODY_R)) return L
-  if (L.grip > 0.02 && hit(L.gx - RING_X, L.gx + RING_X, L.gy - RING_Y, L.gy + RING_Y)) return L
+  if (L.grip > 0.02 && hit(L.gx - L.gw, L.gx + L.gw, L.gy - L.gh, L.gy + L.gh)) return L
   const b = L.beam
   if (firing(b)) {
     const r = Math.max(beamR(b), ballR(b))
@@ -321,9 +344,12 @@ function edgeLook(L: Look, k: number, lum: number, t: number, mps: number): void
   ed.g = (0.5 + 0.8 * z) * (0.7 + 0.3 * Math.sin(t * 3 + k * 0.7)) * L.lit * (0.25 + 0.75 * p) * L.on * lum
   ed.m = z > 0.42 ? MAT.ZAP : MAT.PLASMA
 }
-/** 頂點多大、多亮 */
-const vertR = (z: number, mps: number): number => Math.max(0.35 + 0.8 * z, 0.6 * mps)
-const vertG = (L: Look, z: number, lum: number): number => (0.35 + 0.85 * z) * (0.3 + 0.7 * L.lit) * L.on * lum
+/** 出力的時候第 k 個頂點亮到幾成：不照順序，東一顆西一顆亮起來 */
+const flare = (L: Look, k: number): number => clamp01(3 * L.power - 2 * (((k * 7) % NV) / NV))
+/** 頂點多大、多亮（p：亮到幾成；出力的時候遠的也一樣亮，開著燈也不會變暗） */
+const vertR = (z: number, p: number, mps: number): number => Math.max(0.35 + 0.8 * z + p * (0.85 - 0.2 * z), 0.6 * mps)
+const vertG = (L: Look, z: number, p: number, lum: number): number =>
+  ((1 - p) * (0.35 + 0.85 * z) * (0.3 + 0.7 * L.lit) * lum + p * (0.95 + 0.3 * z)) * L.on
 const near = (z: number): number => clamp01((z - 0.5) / 1.2)
 /** 還沒完全出現的時候縮在一起 */
 const spread = (L: Look): number => 0.35 + 0.65 * L.on
@@ -334,7 +360,7 @@ const COARSE = 0.12 * RELIC_W
 /** 邊補好幾成放在小數的部分：1 存成多少（不能是 1，會進位） */
 export const PART_Q = 0.499
 /** u_data 裡從哪裡開始（像素）：標頭、念力、激光、粉塵、字、頂點、邊；一共幾個 */
-export const YW_AT = { HEAD: 0, RING: 2, BEAM: 3, DUST: 7, RUNE: 10, VERT: 18, EDGE: 18 + NV }
+export const YW_AT = { HEAD: 0, RING: 2, BEAM: 4, DUST: 8, RUNE: 11, VERT: 19, EDGE: 19 + NV }
 export const YW_TEX = YW_AT.EDGE + 2 * NE
 
 /** 寫進 d（從第 at 個像素開始，一個像素四個數字）。x 一律是離畫面左邊（x0）幾公尺；不畫的亮度寫 0 */
@@ -351,6 +377,7 @@ export function packYiwen(L: Look, lum: number, t: number, mps: number, x0: numb
   put(0, L.x - x0, L.y, (TEAR + TEAR_WAVE * Math.sin(t * 0.9)) * L.on, Math.floor(t * CHURN))
   put(1, lum, t * 1.4, t * 0.35, L.on)
   put(YW_AT.RING, L.gx - x0, L.gy, L.grip, t * 0.9)
+  put(YW_AT.RING + 1, L.gw, L.gh, L.gb, 0)
   const b = L.beam
   put(YW_AT.BEAM, b.x - x0, b.y, b.ux, b.uy)
   put(YW_AT.BEAM + 1, b.k, b.w, flow(t), b.len)
@@ -369,7 +396,8 @@ export function packYiwen(L: Look, lum: number, t: number, mps: number, x0: numb
   }
   for (let k = 0; k < NV; k++) {
     const z = near(L.vz[k])
-    put(YW_AT.VERT + k, L.x - x0 + s * L.vx[k], L.y + s * L.vy[k], vertR(z, mps), vertG(L, z, lum))
+    const p = flare(L, k)
+    put(YW_AT.VERT + k, L.x - x0 + s * L.vx[k], L.y + s * L.vy[k], vertR(z, p, mps), vertG(L, z, p, lum))
   }
   for (let n = 0; n < NE; n++) {
     const k = L.order[n]
@@ -419,9 +447,9 @@ export class YiwenSkin {
     const lum = yiwenLum(w)
     L.pose(t)
     if (L.dust.k > 0.02) this.haze(L.dust, lum)
+    if (L.on > 0.02) this.tear(L, t, lum)
     if (L.grip > 0.02) this.ring(L, t, lum)
     if (L.on > 0.02) {
-      this.tear(L, t, lum)
       this.edges(L, t, lum)
       this.verts(L, lum)
       if (L.rune >= 0) this.letter(L.x, L.y, LETTER_W, L.rune, 0, 1.5 * L.runeK * L.on * lum, OBJ.ALIEN, false)
@@ -432,7 +460,7 @@ export class YiwenSkin {
     }
     const b = L.beam
     if (firing(b)) this.shine(b, t)
-    if (L.grip > 0.02) this.mark(L.gx - RING_X, L.gx + RING_X, L.gy - RING_Y, L.gy + RING_Y)
+    if (L.grip > 0.02) this.mark(L.gx - L.gw, L.gx + L.gw, L.gy - L.gh, L.gy + L.gh)
     if (L.on > 0.02) this.mark(L.x - BODY_R, L.x + BODY_R, L.y - BODY_R, L.y + BODY_R)
     if (firing(b)) {
       const r = Math.max(beamR(b), ballR(b))
@@ -462,22 +490,22 @@ export class YiwenSkin {
     f.so[k] = o
   }
 
-  /** 念力：船的四周一圈淡淡的外星字在流動，抓得越緊越亮 */
+  /** 念力：船（千眼）的四周一圈淡淡的外星字在流動，抓得越緊越亮。蓋在壞掉的畫面上面：不然靠近牠的那一邊會缺一塊 */
   private ring(L: Look, t: number, lum: number): void {
     const { f, x0, y0, mps, noise } = this
-    const i0 = Math.max(0, this.col(L.gx - RING_X))
-    const i1 = Math.min(f.SW - 1, this.col(L.gx + RING_X))
-    const j0 = Math.max(0, this.row(L.gy + RING_Y))
-    const j1 = Math.min(f.H * SY - 1, this.row(L.gy - RING_Y))
+    const i0 = Math.max(0, this.col(L.gx - L.gw))
+    const i1 = Math.min(f.SW - 1, this.col(L.gx + L.gw))
+    const j0 = Math.max(0, this.row(L.gy + L.gh))
+    const j1 = Math.min(f.H * SY - 1, this.row(L.gy - L.gh))
     for (let j = j0; j <= j1; j++) {
       const dy = y0 - (j + 0.5) * mps - L.gy
-      const v = dy / RING_Y
+      const v = dy / L.gh
       for (let i = i0; i <= i1; i++) {
         const dx = x0 + (i + 0.5) * mps - L.gx
-        const u = dx / RING_X
+        const u = dx / L.gw
         const e = 1 - Math.abs(Math.sqrt(u * u + v * v) - 0.82) / 0.18
         if (e <= 0) continue
-        const g = L.grip * e * (0.05 + 0.9 * Math.max(0, noise.at(dx * 0.3 - t * 0.9, dy * 0.45, 311) - 0.55))
+        const g = L.grip * e * (L.gb + 0.9 * Math.max(0, noise.at(dx * 0.3 - t * 0.9, dy * 0.45, 311) - 0.55))
         if (g < 0.03) continue
         this.put(i, j, 0, MAT.PLASMA, g * lum, MAT.PLASMA, OBJ.ALIEN)
       }
@@ -577,8 +605,9 @@ export class YiwenSkin {
     const s = spread(L)
     for (let k = 0; k < NV; k++) {
       const z = near(L.vz[k])
-      const r = vertR(z, mps)
-      const g = vertG(L, z, lum)
+      const p = flare(L, k)
+      const r = vertR(z, p, mps)
+      const g = vertG(L, z, p, lum)
       const cx = L.x + s * L.vx[k]
       const cy = L.y + s * L.vy[k]
       const i0 = Math.max(0, this.col(cx - r))

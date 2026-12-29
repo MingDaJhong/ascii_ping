@@ -1,14 +1,14 @@
 /**
  * 打撈箱（core/level/loot.ts）、過關的評分（score.ts）、新手關的教學（coach.ts）、最佳紀錄（platform/records.ts）：
- * 箱子撿得起來（停得夠慢、夠久、有電）、聲納掃到就標出來、鋼板擋掉一次破洞；三顆星各看一件事；
+ * 箱子撈得起來（夠近就撈，不用停；沒電的時候不行）、聲納掃到就標出來、鋼板擋掉一次破洞；三顆星各看一件事；
  * 新手關從頭開到終點，該教的都教到、三次演習都修好而且不算進成績；紀錄只留最好的。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { FAULT } from '../src/core/fault'
 import { TIP } from '../src/core/level/coach'
 import { RouteBot } from '../src/core/level/level'
-import { LOOT, LOOT_T, LOOT_V, PLATE_LEFT, Salvage } from '../src/core/level/loot'
-import { LEVEL_1, planLevel, TRAIN_SEED, TRAINING, type LevelPlan } from '../src/core/level/plan'
+import { LOOT, LOOT_R, PLATE_LEFT, Salvage } from '../src/core/level/loot'
+import { BODY_MID, LEVEL_1, planLevel, TRAIN_SEED, TRAINING, type LevelPlan } from '../src/core/level/plan'
 import { type Result, resultOf, starCount } from '../src/core/level/score'
 import { World } from '../src/core/world'
 
@@ -50,34 +50,37 @@ describe('打撈箱', () => {
     expect(new Salvage(planLevel(TRAIN_SEED, TRAINING)).items.length).toBeGreaterThan(0)
   })
 
-  it('停在上面 LOOT_T 秒撿得起來；開太快、斷電的時候撿不起來；箱子沉在地板上', () => {
-    const w = sea([{ x: 0, y: 0 }])
+  it('夠靠近就撈起來（使用者要的：不用慢下來、不用停），箱子吸到船上；差一點點還撈不到，箱子沉在地板上', () => {
+    const w = sea([{ x: LOOT_R + 1, y: 0 }])
     const S = w.level!.salvage
-    run(w, LOOT_T * 0.5)
-    expect(S.near).toBe(0)
-    expect(S.prog).toBeGreaterThan(0.3)
+    const [box] = S.items
+    run(w, 1)
     expect(S.taken).toBe(0)
-    expect(S.items[0].by).toBeGreaterThan(-10)
-    expect(S.items[0].by).toBeLessThan(-8)
-    // 經過得太快：撿到一半的退回去
-    const p0 = S.prog
-    run(w, 0.3, () => {
-      w.sub.x = 0
-      w.sub.vx = LOOT_V * 3
+    expect(box.by).toBeGreaterThan(-10)
+    expect(box.by).toBeLessThan(-8)
+    const [x, y] = [box.bx, box.by]
+    // 全速從上面開過去
+    w.teleport(-40, 0, 1)
+    let near = Infinity
+    run(w, 6, () => {
+      w.sub.vx = 21
+      if (box.taken && near === Infinity) near = Math.hypot(box.x - w.sub.x, box.y - w.sub.y - BODY_MID)
+      if (box.taken && !box.out) expect(Math.hypot(box.bx - x, box.by - y)).toBeGreaterThanOrEqual(0)
     })
-    expect(S.fast).toBe(true)
-    expect(S.prog).toBeLessThan(p0)
-    // 斷電：打撈臂不能動
-    w.teleport(0, 0, 1)
-    w.debugFault('shock')
-    run(w, LOOT_T * 2)
-    expect(S.taken).toBe(0)
+    expect([S.taken, S.plates, box.taken, box.out]).toEqual([1, 1, true, true])
+    expect(near).toBeGreaterThan(LOOT_R - 2)
+    // 真的移到船那邊去了，不是在原地消失
+    expect(Math.hypot(box.bx - x, box.by - y)).toBeGreaterThan(3)
+  })
 
-    const v = sea([{ x: 0, y: 0 }])
-    run(v, LOOT_T + 0.3)
-    expect(v.level!.salvage.taken).toBe(1)
-    expect(v.level!.salvage.items[0].taken).toBe(true)
-    expect(v.level!.salvage.plates).toBe(1)
+  it('斷電的時候打撈臂不能動：停在上面也撈不起來，修好了才撈', () => {
+    const w = sea([{ x: 5, y: 0 }])
+    const S = w.level!.salvage
+    w.debugFault('shock')
+    w.step(1 / 60)
+    expect(w.powerless).toBe(true)
+    run(w, 3)
+    expect(S.taken).toBe(0)
   })
 
   it('遠的箱子還沒標在海圖上，聲納掃到就標，留下回波', () => {

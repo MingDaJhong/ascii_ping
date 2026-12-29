@@ -3,7 +3,7 @@
  * 調波的手有反應時間、按了才停；開船的手照水路繞過岩石，靠近了慢下來
  */
 import { CaveShape } from '../../src/core/level/cave'
-import { Cells } from '../../src/core/level/den'
+import { Cells, RELIC } from '../../src/core/level/den'
 import { BODY_MID } from '../../src/core/level/plan'
 import { LONG, type Talk, TALK } from '../../src/core/talk'
 import type { World } from '../../src/core/world'
@@ -133,8 +133,12 @@ export class Pilot {
     for (let k = 0; k < 12 && !w.fitsAt(x, y); k++) y += up * 0.4
     return [x, y]
   }
+  /** 開過去撿：照那一件的看法開燈、關燈、發聲納（用錯了看不見，也撈不起來） */
   relic(i: number): void {
     const [x, y] = this.spot(i)
+    const r = this.w.level!.yiwen!.relics[i]
+    this.w.sub.light = r.kind !== RELIC.DARK
+    if (r.kind === RELIC.SONAR && !r.found) this.w.ping()
     this.go(x, y, 1)
   }
 

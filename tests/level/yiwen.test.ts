@@ -2,6 +2,7 @@
  * 關卡裡的異文（core/level/yiwen.ts）、牠的大廳（den.ts）、激光打的洞（bore.ts）。守住幾件事：
  *   稀有（使用者決定的：一半的關卡或更少）；大廳裡只有牠；三件遺物船真的停得到、洞真的開得過去
  *   不理牠也一定過得了關：關燈溜得過去、不幫牠甩兩次就放行（不撞牆、不扣船殼）、抓住了不會卡死
+ *   千眼追進大廳的話牠會抓住、捏爆（使用者要的：不要又要找遺物又要被攻擊），只管追進來的那一隻
  *   幫牠：用跟玩家一樣的操作從頭玩到尾，好處剛好一塊鋼板、一條捷徑或一間密室；玩到一半存起來接得回來
  * 怎麼對話、調波、打燈在 talk.test.ts
  */
@@ -9,9 +10,10 @@ import { describe, expect, it } from 'vitest'
 import { FAULT } from '../../src/core/fault'
 import { OBJ } from '../../src/core/field'
 import { MAT } from '../../src/core/grid'
+import { CaveShape } from '../../src/core/level/cave'
 import { BoreShape } from '../../src/core/level/bore'
 import { type Den, RELIC, RELICS } from '../../src/core/level/den'
-import { EYE } from '../../src/core/level/eyes'
+import { EYE, NBUB } from '../../src/core/level/eyes'
 import { Level, RouteBot } from '../../src/core/level/level'
 import { LOOT, LOOT_R } from '../../src/core/level/loot'
 import { BODY_MID, type Box, type LevelPlan, planLevel, TRAIN_SEED, TRAINING } from '../../src/core/level/plan'
@@ -107,7 +109,7 @@ describe('異文的大廳：放在哪裡', () => {
     }
   }, 60_000)
 
-  it('三件遺物三種找法各一件，離牠、彼此都有一段路；每一件船都停得到、從牠面前開得過去', () => {
+  it('三件遺物三種看法各一件，離牠、離路線、彼此都有一段路（照路線開過去不會剛好撈到）；每一件船都停得到、從牠面前開得過去', () => {
     for (const [seed, , den] of dens().slice(0, 9)) {
       expect(den.relics.length).toBe(RELICS)
       expect(new Set(den.relics.map((r) => r.kind)).size, `種子 ${seed}`).toBe(RELICS)
@@ -115,8 +117,13 @@ describe('異文的大廳：放在哪裡', () => {
       const { w } = g
       face(g)
       const pilot = new Pilot(w)
+      const p = { x: 0, y: 0 }
       den.relics.forEach((r, i) => {
         const m = `種子 ${seed} 第 ${i} 件`
+        for (let s = den.s0; s <= den.s1; s += 4) {
+          w.level!.pointAt(s, p)
+          expect(Math.hypot(r.x - p.x, r.y - p.y - BODY_MID), m).toBeGreaterThan(LOOT_R)
+        }
         expect(Math.hypot(r.x - den.talk.x, r.y - den.talk.y), m).toBeGreaterThan(45)
         for (const q of den.relics) if (q !== r) expect(Math.hypot(q.x - r.x, q.y - r.y), m).toBeGreaterThan(40)
         // 停的地方：碰撞框放得下，離遺物撿得到
@@ -128,6 +135,12 @@ describe('異文的大廳：放在哪裡', () => {
       })
     }
   }, 60_000)
+
+  it('遺物放在配得上它的地方：開燈的大多在地板上（探照燈照得到），關燈的大多倒掛在洞頂', () => {
+    const up = (kind: number): number => dens().filter(([, , d]) => d.relics.find((r) => r.kind === kind)!.up === 1).length / dens().length
+    expect(up(RELIC.LAMP)).toBeGreaterThan(0.8)
+    expect(up(RELIC.DARK)).toBeLessThan(0.3)
+  })
 
   it('激光打的洞：打以前是一整塊岩石，打開以後船整艘過得去；捷徑接到後面的路上（省一段），密室是封起來的、裡面有一箱鋼板', () => {
     const some = dens()
@@ -171,6 +184,110 @@ describe('異文的大廳：放在哪裡', () => {
       }
     }
   }, 90_000)
+})
+
+describe('千眼追進大廳', () => {
+  /** 船停在牠面前，千眼從畫面外面衝過來（?yiwen=6） */
+  const ambush = (seed: number, k = 0): Run => {
+    const g = open(seed)
+    // 一般 16:9 的畫面
+    g.w.viewW = 107
+    g.w.viewH = 60
+    g.w.level!.eyes.push(...g.w.level!.eyes.splice(0, k))
+    g.Y.debug(g.w, 6)
+    return g
+  }
+
+  it.each([CUTS[0], VAULTS[0], 27])('種子 %i：抓住牠捏五秒爆掉，沒有咬到船、不再回來；念力整圈包住牠，三個都在畫面裡', (seed) => {
+    const { w, Y, den, run } = ambush(seed)
+    const e = w.level!.eyes[0]
+    const L = Y.look
+    w.sub.light = true
+    /** 一路上：點亮幾成、出多少力、轉多快（每個頂點平均一秒幾公尺）、畫面抖多大 */
+    const log: { u: number; power: number; strain: number; spin: number; shake: number }[] = []
+    let t0 = NaN
+    let outside = 0
+    let shown = 0
+    let n = 0
+    const vx = new Float64Array(NV)
+    const vy = new Float64Array(NV)
+    let pan = [0, 0]
+    expect(run(() => e.dead && e.state === EYE.DEAD, 20, () => {
+      if (e.state !== EYE.HELD) return
+      if (Number.isNaN(t0)) t0 = w.t
+      const u = w.t - t0
+      L.pose(w.t)
+      let spin = 0
+      for (let k = 0; k < NV; k++) {
+        spin += Math.hypot(L.vx[k] - vx[k], L.vy[k] - vy[k]) / NV / DT
+        vx[k] = L.vx[k]
+        vy[k] = L.vy[k]
+      }
+      const at = [w.cam.x + w.shake.x, w.cam.y + w.shake.y]
+      log.push({ u, power: L.power, strain: Y.strain, spin: u > 0 ? spin : 0, shake: Math.hypot(at[0] - pan[0], at[1] - pan[1]) })
+      pan = at
+      if (u < 1) return
+      n++
+      // 身體的每一顆泡泡都在圈的裡面
+      for (let k = 0; k < NBUB; k++) {
+        for (let a = 0; a < 6; a++) {
+          const x = e.bx[k] + e.br[k] * Math.cos((a * Math.PI) / 3)
+          const y = e.by[k] + e.br[k] * Math.sin((a * Math.PI) / 3)
+          if (Math.hypot((x - L.gx) / L.gw, (y - L.gy) / L.gh) > 0.8) outside++
+        }
+      }
+      const seen = (x: number, y: number): boolean => Math.abs(x - at[0]) < w.viewW / 2 && Math.abs(y - at[1]) < w.viewH / 2
+      if (seen(e.ox, e.oy) && seen(L.x, L.y) && seen(w.sub.x, w.sub.y + BODY_MID)) shown++
+    })).toBeLessThan(12)
+    expect(log[log.length - 1].u).toBeCloseTo(5, 1)
+    expect(outside).toBe(0)
+    expect(shown / n).toBeGreaterThan(0.9)
+    // 點全部亮起來，越轉越快、越來越抖
+    const mean = (f: (q: (typeof log)[number]) => number, a: number, b: number): number => {
+      const q = log.filter((v) => v.u > a && v.u < b)
+      return q.reduce((sum, v) => sum + f(v), 0) / q.length
+    }
+    expect(mean((q) => q.power, 0, 0.5)).toBeLessThan(0.4)
+    expect(mean((q) => q.power, 2.5, 5)).toBeGreaterThan(0.99)
+    for (const f of [(q: (typeof log)[number]): number => q.strain, (q: (typeof log)[number]): number => q.spin, (q: (typeof log)[number]): number => q.shake]) {
+      expect(mean(f, 3, 4)).toBeGreaterThan(mean(f, 2, 3))
+      expect(mean(f, 4, 5)).toBeGreaterThan(mean(f, 3, 4))
+    }
+    expect(mean((q) => q.spin, 4.5, 5)).toBeGreaterThan(4 * mean((q) => q.spin, 0.5, 1))
+    // 不再回來；異文閃回原來的地方，這時候才抓船、說話
+    expect([e.bites, e.here, Y.grab]).toEqual([0, false, null])
+    expect(run(() => Y.grab !== null, 10)).toBeLessThan(8)
+    expect([L.x, L.y]).toEqual([den.talk.x, den.talk.y])
+    expect(L.power).toBeLessThan(0.05)
+    expect(e.state).toBe(EYE.DEAD)
+  }, 30_000)
+
+  it('只消滅追進來的那一隻：另一隻還在；船在大廳裡的時候牠吵不醒，幫完了、離開以後照樣會醒。存起來接著開，消滅的不會回來', () => {
+    // 有異文、又有兩隻千眼的關
+    const seed = 55
+    const { w, Y, run } = ambush(seed)
+    const L = w.level!
+    const [a, b] = L.eyes
+    expect(L.eyes.length).toBe(2)
+    expect(run(() => a.state === EYE.DEAD, 20)).toBeLessThan(12)
+    expect([b.dead, b.state]).toEqual([false, EYE.SLEEP])
+    expect([Y.hosts(w), b.hush]).toEqual([true, true])
+    L.mark = 0
+    const s = JSON.parse(JSON.stringify(snapshot(w)!))
+    const v = reuse(seed, planOf(seed))
+    expect(resume(v, s)).toBe(true)
+    expect(v.level!.eyes.map((e) => e.dead)).toEqual([true, false])
+    expect(v.level!.eyes[0].here).toBe(false)
+    // 舊的存檔沒有這一項
+    delete s.dead
+    const o = reuse(seed, planOf(seed))
+    expect(resume(o, s)).toBe(true)
+    expect(o.level!.eyes.map((e) => e.dead)).toEqual([false, false])
+    // 離開大廳：吵得醒了
+    w.teleport(b.ox + 60, b.oy, -1, true)
+    run(() => false, 0.2)
+    expect(b.hush).toBe(false)
+  }, 30_000)
 })
 
 describe('不理牠也過得了關', () => {
@@ -278,27 +395,6 @@ describe('不理牠也過得了關', () => {
     expect(h.Y.talk!.line).toBe(1)
   }, 60_000)
 
-  it('抓船的時候追過來的千眼也被趕走（整團散掉，之後回窩）：不會一邊被咬、一邊動不了；睡著的不理牠', () => {
-    const g = open(CUTS[0])
-    const { w } = g
-    const [e] = w.level!.eyes
-    let told = 0
-    const { shoo } = e
-    e.shoo = (t) => {
-      told++
-      shoo.call(e, t)
-    }
-    caught(g)
-    expect(told).toBe(1)
-    expect(e.state).toBe(EYE.SLEEP)
-    e.state = EYE.HUNT
-    e.shoo(w.t)
-    expect(e.state).toBe(EYE.BURST)
-    // 散掉的、已經在回家路上的不重來
-    e.state = EYE.BACK
-    e.shoo(w.t)
-    expect(e.state).toBe(EYE.BACK)
-  })
 })
 
 describe('幫牠找東西', () => {
@@ -310,76 +406,60 @@ describe('幫牠找東西', () => {
     const r = g.Y.relics[i]
     g.w.level!.eyes.length = 0
     g.Y.state = YW.SEEK
+    g.Y.lines = RELICS
     g.w.teleport(r.hx - 46, r.hy + 4, 1, true)
     return { ...g, i }
   }
-  const still = 1.5
 
-  it('三種找法：聲納掃得到、關燈看得到微光、開燈照得到；別的方法找不到，靠很近一定看得到一點光', () => {
-    const lamp = (g: Run, on: boolean): void => { g.w.sub.light = on }
-    const a = pond(RELIC.SONAR)
-    lamp(a, true)
-    a.run(() => false, still)
-    lamp(a, false)
-    a.run(() => false, 8)
-    expect(a.Y.relics[a.i].found).toBe(false)
-    a.w.ping()
-    a.run(() => false, 3)
-    expect(a.Y.relics[a.i].found).toBe(true)
-
-    const b = pond(RELIC.DARK)
-    lamp(b, true)
-    b.w.ping()
-    b.run(() => false, 3)
-    expect(b.Y.relics[b.i].found).toBe(false)
-    lamp(b, false)
-    expect(b.run(() => b.Y.relics[b.i].found, 20)).toBeLessThan(15)
-
-    const c = pond(RELIC.LAMP)
-    lamp(c, false)
-    c.w.ping()
-    c.run(() => false, 8)
-    expect(c.Y.relics[c.i].found).toBe(false)
-    lamp(c, true)
-    c.run(() => false, still)
-    expect(c.Y.relics[c.i].found).toBe(true)
-
-    // 圈的中間附近一定找得到：靠近了哪一種都有光
-    const d = pond(RELIC.SONAR)
-    lamp(d, true)
-    const r = d.Y.relics[d.i]
-    d.w.teleport(r.hx - 18, r.hy, 1, true)
-    d.run(() => false, 0.2)
-    expect(r.found).toBe(true)
-    expect(d.Y.look.relics[d.i].g).toBeGreaterThan(0.2)
+  /** 每一種怎麼看才看得到、怎麼看都看不到 */
+  const views: [string, number, (w: World) => void, (w: World) => void][] = [
+    ['聲納', RELIC.SONAR, (w) => void w.ping(), (w) => void (w.sub.light = Math.floor(w.t) % 6 < 3)],
+    ['關燈', RELIC.DARK, (w) => void (w.sub.light = false), (w) => {
+      w.sub.light = true
+      w.ping()
+    }],
+    ['開燈', RELIC.LAMP, (w) => void (w.sub.light = true), (w) => {
+      w.sub.light = false
+      w.ping()
+    }],
+  ]
+  it.each(views)('%s才看得到的：用別的看法完全看不見、開到旁邊也撈不起來（寫要換哪一種看法），換對了就撈起來', (_, kind, right, wrong) => {
+    const g = pond(kind)
+    const { w, Y, run, i } = g
+    const r = Y.relics[i]
+    const o = Y.look.relics[i]
+    wrong(w)
+    run(() => false, 6, () => wrong(w))
+    expect([o.a, o.g, r.found]).toEqual([0, 0, false])
+    // 就在旁邊
+    w.teleport(r.hx + 1.6 - LOOT_R + 4, r.hy - BODY_MID, 1, true)
+    run(() => false, 7, () => wrong(w))
+    expect([r.st, o.a, o.g, Y.near]).toEqual([REL.HOME, 0, 0, i])
+    expect(run(() => r.st === REL.CARRY, 8, () => right(w))).toBeLessThan(6)
+    expect(Y.near).toBe(-1)
+    // 說過在哪裡的才標在海圖上
+    Y.lines = 1
+    expect([Y.told(0), Y.told(1)]).toEqual([true, false])
   })
 
-  it('海圖上的圈只圈出大概：真正的地方一定在圈裡，可是不在正中間', () => {
-    let off = 0
-    for (const [seed] of dens().slice(0, 6)) {
-      const { Y } = open(seed)
-      for (const r of Y.relics) {
-        const d = Math.hypot(r.cx - r.hx, r.cy - r.hy)
-        expect(d, `種子 ${seed}`).toBeLessThan(20)
-        off += d
-      }
-      expect(Y.told(0)).toBe(false)
-      Y.lines = 1
-      expect([Y.told(0), Y.told(1)]).toEqual([true, false])
-    }
-    expect(off / (6 * RELICS)).toBeGreaterThan(5)
-  }, 30_000)
-
-  it('撿起來：開太快不算；帶在船上，離開大廳很遠就自己回到原來的地方（撿的東西帶不出去）', () => {
-    const g = pond(RELIC.SONAR)
+  it('夠靠近就撈起來，不用停；帶在船上，離開大廳很遠就自己回到原來的地方（撿的東西帶不出去）', () => {
+    const g = pond(RELIC.LAMP)
     const { w, Y, den, run, i } = g
     const r = Y.relics[i]
-    w.teleport(r.hx + 1.6, r.hy + 6 - BODY_MID, 1, true)
-    w.sub.vx = 0
-    expect(run(() => r.st === REL.CARRY, 6)).toBeLessThan(4)
+    w.sub.light = true
+    let at = NaN
+    // 全速從旁邊開過去
+    run(() => r.st === REL.CARRY, 6, () => {
+      w.sub.vx = 20
+      w.sub.vy = 0
+      at = Math.hypot(r.hx - w.sub.x + 1.6, r.hy - w.sub.y - BODY_MID)
+    })
+    expect(at).toBeGreaterThan(LOOT_R - 2)
+    expect(at).toBeLessThan(LOOT_R + 2)
     expect(Y.carrying).toBe(1)
-    run(() => false, 1)
-    // 跟著船飄
+    w.sub.vx = 0
+    // 跟著船飄（牠就在附近：再久一點就飛去給牠了）
+    run(() => false, 0.6)
     expect(Math.hypot(r.x - w.sub.x, r.y - w.sub.y)).toBeLessThan(32)
     w.teleport(den.box.x1 + 200, den.box.y1, 1, true)
     run(() => false, 0.1)
@@ -522,6 +602,21 @@ describe('從頭玩到尾', () => {
     expect(Y.stamp).toBeGreaterThanOrEqual(0)
     expect(TALK.END).toBeGreaterThan(TALK.PULL)
   })
+
+  it('往上、往下打的時候，能量球到岩壁不會太遠：一個畫面放得下（使用者回報過，球被畫面下緣切掉）', () => {
+    for (const [seed, p, { shot, bore }] of dens()) {
+      const cave = new CaveShape(p)
+      const len = Math.hypot(bore.bx - bore.ax, bore.by - bore.ay)
+      const [ux, uy] = [(bore.bx - bore.ax) / len, (bore.by - bore.ay) / len]
+      let far = 0
+      while (far < 200) {
+        cave.column(shot.x + ux * far)
+        if (cave.density(shot.x + ux * far, shot.y + uy * far) > 0) break
+        far += 2
+      }
+      expect(Math.abs(uy) * (far - 10), `種子 ${seed}`).toBeLessThan(50)
+    }
+  }, 30_000)
 
   // 斜斜往上、往正上方、往下打的
   it.each([7, 27, 17])('種子 %i：蓄滿的時候一個頂點剛好對準，從那裡打出來；噴完光束馬上沒了、牠完全消失，只剩粉塵', (seed) => {

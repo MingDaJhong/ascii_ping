@@ -1391,6 +1391,12 @@ html[data-input="touch"] .menu-btn {
   animation: mark-blink 0.4s steps(2, jump-none) infinite;
 }
 
+/* 牠看到你的探照燈了：要關燈 */
+.ear .lit {
+  color: #ffe9a8;
+  text-shadow: 0 0 8px rgba(255, 233, 168, 0.9);
+}
+
 /* 咬了幾口（✕✕·）：三口船就壞掉 */
 .ear .bites {
   color: #ff9a8a;
@@ -3001,29 +3007,20 @@ html[data-input="touch"] .perf {
   text-shadow: none;
 }
 
-/* 遺物：還沒看到的字在圈的中間、暗暗的；看到了就亮起來，標在那一點的上面 */
+/* 遺物：標在那一點的上面 */
 .chart .tag.c-rune {
   display: flex;
   align-items: center;
   gap: 0.35em;
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, calc(-100% - 12px));
   background: rgba(0, 4, 6, 0.6);
   color: #cdb2ff;
-}
-
-.chart .tag.c-rune.at {
-  transform: translate(-50%, calc(-100% - 12px));
 }
 
 .chart .tag.c-rune > svg {
   width: 0.62em;
   height: 1.24em;
   fill: #ff60d6;
-  opacity: 0.65;
-}
-
-.chart .tag.c-rune.at > svg {
-  opacity: 1;
 }
 
 .chart .tag.c-rune > i {

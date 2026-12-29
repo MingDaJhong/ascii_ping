@@ -26,7 +26,7 @@ function* along(L: Level, s0: number, s1: number, step: number): Generator<{ x: 
 }
 
 /** 有兩、三隻的關卡 */
-const PACKS = [13, 15, 35, 90]
+const PACKS = [5, 13, 35, 90]
 
 describe('千眼的窩：放在哪裡', () => {
   it('一關通常一隻，有時候兩隻（使用者決定的）；每一關都有，新手關沒有；同一個種子每次一樣', () => {
@@ -39,7 +39,7 @@ describe('千眼的窩：放在哪裡', () => {
     expect(planLevel(7).lairs).toEqual(planLevel(7).lairs)
   }, 60_000)
 
-  it('兩、三隻的關卡：地盤在路線上隔兩百多公尺，在一隻的地盤裡發聲納掃不到另一隻（不會一次吵醒兩隻）；進關卡的提示講得出有幾隻', () => {
+  it('兩、三隻的關卡：地盤在路線上隔四百公尺以上，在一隻的地盤裡發聲納掃不到另一隻（不會一次吵醒兩隻）；進關卡的提示講得出有幾隻', () => {
     expect(PACKS.map((s) => planLevel(s).lairs.length)).toEqual([2, 2, 2, 3])
     for (const seed of PACKS) {
       const p = planLevel(seed)
@@ -48,12 +48,30 @@ describe('千眼的窩：放在哪裡', () => {
       for (const a of p.lairs) {
         for (const b of p.lairs) {
           if (a === b) continue
-          expect(Math.max(b.s0 - a.s1, a.s0 - b.s1), `種子 ${seed}`).toBeGreaterThan(200)
+          expect(Math.max(b.s0 - a.s1, a.s0 - b.s1), `種子 ${seed}`).toBeGreaterThanOrEqual(400)
           for (const q of along(L, a.s0, a.s1, 8)) expect(Math.hypot(b.x - q.x, b.y - q.y), `種子 ${seed}`).toBeGreaterThan(RANGE)
         }
       }
     }
   })
+
+  it('有異文的關卡：千眼的地盤離牠的大廳也隔四百公尺以上，窩也不會只隔一道牆（使用者決定的：不要又要找遺物又要被攻擊，開一段路再遇到才合理）', () => {
+    let n = 0
+    for (let seed = 1; seed <= 60; seed++) {
+      const { den, lairs } = planLevel(seed)
+      if (!den) continue
+      n++
+      const b = den.box
+      for (const l of lairs) {
+        const m = `種子 ${seed}（${l.x.toFixed(0)}, ${l.y.toFixed(0)}）`
+        expect(Math.max(l.s0 - den.s1, den.s0 - l.s1), m).toBeGreaterThanOrEqual(400)
+        expect(Math.hypot(Math.max(b.x0 - l.x, 0, l.x - b.x1), Math.max(b.y0 - l.y, 0, l.y - b.y1)), m).toBeGreaterThanOrEqual(150)
+        // 捷徑一出去也不會馬上遇到
+        if (den.bore.to >= 0 && l.s0 > den.bore.to) expect(l.s0 - den.bore.to, m).toBeGreaterThanOrEqual(250)
+      }
+    }
+    expect(n).toBeGreaterThan(9)
+  }, 60_000)
 
   it('不在冰洞、不在火山旁邊，不在開頭三百多公尺、不在終點前面；窩四周是水', () => {
     for (let seed = 1; seed <= 30; seed++) {

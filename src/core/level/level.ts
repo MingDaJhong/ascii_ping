@@ -204,7 +204,20 @@ export class Level {
   pinged(p: Ping, r0: number, r1: number, blips: Blips): void {
     this.salvage.pinged(p, r0, r1, blips)
     this.yiwen?.pinged(p, r0, r1, blips)
-    for (let k = 0; k < this.eyes.length; k++) this.eyes[k].pinged(p, r0, r1, blips)
+    for (let k = 0; k < this.eyes.length; k++) {
+      this.eyes[k].hush = this.hushed(k)
+      this.eyes[k].pinged(p, r0, r1, blips)
+    }
+  }
+
+  /** 船在異文的大廳裡（牠還在的時候） */
+  private visiting = false
+
+  /** 第 k 隻千眼現在吵不醒：同一時間只會有一個王（使用者決定的），別隻醒著、船正在異文那裡的時候都不行 */
+  private hushed(k: number): boolean {
+    if (this.visiting) return true
+    for (let i = 0; i < this.eyes.length; i++) if (i !== k && this.eyes[i].astir) return true
+    return false
   }
 
   /** 離船最近的一隻千眼（散掉了、離得很遠的不算；沒有 = null）：圖標、聲音、第一次遇到的教學用 */
@@ -286,7 +299,11 @@ export class Level {
     }
     this.salvage.step(w, dt)
     this.coach?.step(w)
-    for (let k = 0; k < this.eyes.length; k++) this.eyes[k].step(w, dt)
+    this.visiting = this.yiwen !== null && this.yiwen.hosts(w)
+    for (let k = 0; k < this.eyes.length; k++) {
+      this.eyes[k].hush = this.hushed(k)
+      this.eyes[k].step(w, dt)
+    }
     if (this.goalDist(w.sub.x, w.sub.y) < GOAL_R) {
       this.doneAt = w.t
       this.result = resultOf(w)

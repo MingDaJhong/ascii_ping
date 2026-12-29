@@ -1,26 +1,30 @@
 /**
  * 千眼（core/level/eyes.ts）的行為。規則只有一句：聲納是你的眼睛，也是牠的耳朵。
- *   吵兩次才會追、游去聲音發出來的地方；咬完留一隻小眼睛跟著船，停下來、關聲納才甩得掉；咬滿三口船壞掉。
+ *   吵兩次才會追、游去聲音發出來的地方，比船快、逃不掉；咬完留一隻小眼睛跟著船，停下來、關聲納、關燈才甩得掉；咬滿三口船壞掉。
+ *   眼睛張開著就看得到探照燈（閉著眼睛睡著才沒反應）；同一時間只會醒一隻。
  * 大部分在一大片水裡測（pond：一隻睡在 (0, 0)，船停在旁邊），只看規則；真的關卡裡的在 eyes-level.test.ts，一隻開到底的在 drive.test.ts
  */
 import { describe, expect, it } from 'vitest'
 import { newVentNow, ventNow } from '../../src/core/level/env'
 import { BITES, EYE, type Eyes, LOUD_V, NBUB, NOISE_R, noiseOf, seenV } from '../../src/core/level/eyes'
 import type { Lair } from '../../src/core/level/lair'
-import { BODY_MID, type LevelPlan, planLevel, type Vent } from '../../src/core/level/plan'
+import { BODY_MID, type Box, type LevelPlan, planLevel, type Vent } from '../../src/core/level/plan'
 import { Blips } from '../../src/core/ocean'
 import { type Ping, RANGE } from '../../src/core/sonar'
 import { BITE_DENT, PING_CHARGE, World } from '../../src/core/world'
 import { run, until } from './util'
 
-/** 一大片水，窩在 (0, 0)：上面 30 公尺有一條橫的水路（頭朝上睡），船停在 (x, y) */
+const WIDE: Box = { x0: -4000, x1: 4000, y0: -900, y1: 900 }
+/** 窩在 (x, 0)：上面 30 公尺有一條橫的水路（頭朝上睡） */
+const nest = (x: number, box = WIDE): Lair => ({
+  x, y: 0, s0: 0, s1: 400, turf: [box], hall: box, seed: 5, home: 3, nook: { x, y: -15 },
+  nodes: [{ x: x - 200, y: 30 }, { x, y: 30 }, { x: x + 200, y: 30 }, { x, y: 0 }], links: [[1], [0, 2, 3], [1], [1]],
+})
+
+const BASE = planLevel(1)
+/** 一大片水，一隻千眼睡在 (0, 0)，船關著燈停在 (x, y) */
 function pond(x: number, y: number, o: Partial<LevelPlan> = {}): { w: World; e: Eyes } {
-  const box = { x0: -4000, x1: 4000, y0: -900, y1: 900 }
-  const lair: Lair = {
-    x: 0, y: 0, s0: 0, s1: 400, turf: [box], hall: box, seed: 5, home: 3, nook: { x: 0, y: -15 },
-    nodes: [{ x: -200, y: 30 }, { x: 0, y: 30 }, { x: 200, y: 30 }, { x: 0, y: 0 }], links: [[1], [0, 2, 3], [1], [1]],
-  }
-  const w = new World(1, 0, { ...planLevel(1), vents: [], volcanoes: [], floes: [], veils: [], zones: [], charges: [], cliffs: [], caches: [], lairs: [lair], ...o })
+  const w = new World(1, 0, { ...BASE, vents: [], volcanoes: [], floes: [], veils: [], zones: [], charges: [], cliffs: [], caches: [], lairs: [nest(0)], ...o })
   const T = w.terrain
   T.sdf = T.sdfLoaded = () => 100
   T.loadedAt = () => true
@@ -30,6 +34,7 @@ function pond(x: number, y: number, o: Partial<LevelPlan> = {}): { w: World; e: 
     n.y = 1
   }
   w.autoPing = false
+  w.sub.light = false
   w.teleport(x, y)
   return { w, e: w.level!.eyes[0] }
 }
@@ -49,16 +54,25 @@ function bite(w: World, e: Eyes): void {
 const ahead = (w: World) => (): void => void (w.input.x = 1)
 
 describe('千眼：聽', () => {
-  it('第一聲聲納只睜開幾隻眼睛看過來，安靜十幾秒就睡回去；再一聲才醒過來追', () => {
+  it('第一聲聲納只睜開幾隻眼睛，慢慢游去那裡找；船已經走了、沒有再吵牠就回去睡。再一聲才整團醒過來追', () => {
     const { w, e } = pond(60, 0)
     run(w, 1)
     expect(e.state).toBe(EYE.SLEEP)
     w.ping()
-    run(w, 2.5)
+    run(w, 2.2)
     expect(e.state).toBe(EYE.STIR)
-    expect(e.awake).toBeGreaterThan(0.2)
-    run(w, 14)
-    expect(e.state).toBe(EYE.SLEEP)
+    expect(e.awake).toBeGreaterThan(0.1)
+    expect(e.awake).toBeLessThan(0.5)
+    w.teleport(-120, -80)
+    let near = Infinity
+    let top = 0
+    expect(until(w, 60, () => e.state === EYE.SLEEP, () => {
+      near = Math.min(near, Math.hypot(e.x - 60, e.y - BODY_MID))
+      if (e.state === EYE.HUNT) top++
+    })).toBe(true)
+    expect(near).toBeLessThan(8)
+    expect([top, e.bites]).toEqual([0, 0])
+    w.teleport(60, 0)
     wake(w)
     expect(until(w, 3, () => e.state === EYE.HUNT)).toBe(true)
     expect(e.awake).toBeGreaterThan(0.8)
@@ -80,17 +94,17 @@ describe('千眼：聽', () => {
     expect(blips.n).toBeGreaterThan(3)
   })
 
-  it('螺旋槳開越快越吵：慢慢開（7 公尺／秒以下）完全聽不到，全速六十幾公尺外聽得到，還是比聲納近', () => {
-    expect(noiseOf(7)).toBe(0)
+  it('螺旋槳開越快越吵：慢慢開（5 公尺／秒以下）完全聽不到，全速一百多公尺外聽得到，還是比聲納近', () => {
+    expect(noiseOf(5)).toBe(0)
     expect(noiseOf(LOUD_V)).toBe(1)
     expect(NOISE_R).toBeLessThan(RANGE)
     let last = 0
-    for (let v = 7; v <= LOUD_V; v += 0.5) {
+    for (let v = 5; v <= LOUD_V; v += 0.5) {
       expect(noiseOf(v)).toBeGreaterThanOrEqual(last)
       last = noiseOf(v)
     }
-    // 開一半快（9.5）：十公尺以內才聽得到
-    expect(NOISE_R * noiseOf(9.5)).toBeLessThan(10)
+    // 開一半快（9.5）：二十幾公尺以內才聽得到
+    expect(NOISE_R * noiseOf(9.5)).toBeLessThan(25)
     /** 從牠上面 30 公尺開過去，速度維持在 v；回傳牠最後怎樣 */
     const pass = (v: number): { w: World; e: Eyes; top: number } => {
       const { w, e } = pond(-110, 30)
@@ -101,7 +115,7 @@ describe('千眼：聽', () => {
       })
       return { w, e, top }
     }
-    expect(pass(6.5).top).toBe(EYE.SLEEP)
+    expect(pass(4.5).top).toBe(EYE.SLEEP)
     expect(pass(30).top).toBeGreaterThanOrEqual(EYE.WAKE)
   })
 
@@ -114,7 +128,7 @@ describe('千眼：聽', () => {
   })
 
   it('撞岩壁很大聲：睡很久了也聽得到（刮著岩壁一直響算同一聲），再撞一次才醒過來', () => {
-    const { w, e } = pond(60, 0)
+    const { w, e } = pond(100, 0)
     const steps = (sec: number, knock: number): void => {
       for (let k = 0; k < sec * 30; k++) {
         w.t += 1 / 30
@@ -149,6 +163,116 @@ describe('千眼：聽', () => {
     expect(e.bites).toBe(0)
     // 身體躺回窩裡（頭朝裡面），沒有一截拖在水路上
     for (let k = 0; k < NBUB; k++) expect(Math.hypot(e.bx[k], e.by[k])).toBeLessThan(28)
+  })
+})
+
+describe('千眼：看得到燈', () => {
+  it('閉著眼睛睡著的時候看不到：開著燈停在旁邊，牠一直睡', () => {
+    const { w, e } = pond(45, 0)
+    w.sub.light = true
+    run(w, 25)
+    expect(e.state).toBe(EYE.SLEEP)
+  })
+
+  it('一睜開眼睛就開始找船：朝著燈游過來，連續看到快兩秒就追（船停著、不出聲也一樣）；馬上關燈就來得及', () => {
+    const go = (off: number): { e: Eyes; top: number } => {
+      const { w, e } = pond(90, 0)
+      w.sub.light = true
+      w.ping()
+      expect(until(w, 5, () => e.lit)).toBe(true)
+      expect(e.state).toBe(EYE.STIR)
+      let top = 0
+      const t0 = w.t
+      run(w, 14, () => {
+        if (w.t - t0 > off) w.sub.light = false
+        if (e.state === EYE.WAKE || e.state === EYE.HUNT) top = Math.max(top, e.state)
+      })
+      return { e, top }
+    }
+    const lit = go(Infinity)
+    expect(lit.top).toBe(EYE.HUNT)
+    expect(lit.e.bites).toBeGreaterThan(0)
+    const dark = go(0.8)
+    expect(dark.top).toBe(0)
+    expect(dark.e.bites).toBe(0)
+  })
+})
+
+describe('千眼：追', () => {
+  it('全速直直開走也追得上：醒過來以後逃不掉，只能躲（使用者要的）', () => {
+    const { w, e } = pond(70, 0)
+    wake(w)
+    expect(until(w, 25, () => e.bites === 1, ahead(w))).toBe(true)
+  })
+
+  it('追出地盤：看得到船就繼續跟；看不到就不追出去', () => {
+    const small: Box = { x0: -160, x1: 160, y0: -120, y1: 120 }
+    for (const open of [true, false]) {
+      const { w, e } = pond(70, 0, { lairs: [nest(0, small)] })
+      // 地盤外面隔著岩石
+      if (!open) w.terrain.sdf = w.terrain.sdfLoaded = (x) => 260 - x
+      wake(w)
+      if (!open) w.teleport(400, 0)
+      let far = 0
+      run(w, 25, () => {
+        w.input.x = 1
+        far = Math.max(far, e.x)
+      })
+      if (open) {
+        expect(e.bites).toBeGreaterThan(0)
+        expect(far).toBeGreaterThan(300)
+      } else {
+        expect(e.bites).toBe(0)
+        expect(far).toBeLessThan(230)
+      }
+    }
+  })
+
+  it('撞過來是一路越來越快（指數）：先往後縮，後半段加的速度比前半段多很多；撞到的時候畫面晃一下就停', () => {
+    const { w, e } = pond(60, 0)
+    bite(w, e)
+    const go = ahead(w)
+    expect(until(w, 30, () => e.state === EYE.WAKE, go)).toBe(true)
+    // 往後縮，離船更遠
+    expect(until(w, 4, () => e.state === EYE.HUNT, go)).toBe(true)
+    expect(e.near).toBeGreaterThan(25)
+    const v: number[] = []
+    expect(until(w, 8, () => e.bites === 2, () => {
+      go()
+      v.push(Math.hypot(e.vx, e.vy))
+    })).toBe(true)
+    const top = Math.max(...v)
+    const end = v.indexOf(top)
+    expect(top).toBeGreaterThan(45)
+    expect(top - v[end >> 1]).toBeGreaterThan(1.3 * (v[end >> 1] - v[0]))
+    let shake = 0
+    run(w, 0.3, () => { shake = Math.max(shake, Math.hypot(w.shake.x, w.shake.y)) })
+    expect(shake).toBeGreaterThan(0.5)
+    expect(shake).toBeLessThan(5)
+    run(w, 1.5)
+    expect(Math.hypot(w.shake.x, w.shake.y)).toBeLessThan(0.1)
+  })
+
+  it('同一時間只會醒一隻：一隻醒著的時候，聲納掃到另一隻也吵不醒；第一隻睡了、被消滅了才輪到牠', () => {
+    const { w } = pond(60, 0, { lairs: [nest(0), nest(130)] })
+    const [a, b] = w.level!.eyes
+    let two = 0
+    const each = (): void => {
+      if (a.astir && b.astir) two++
+    }
+    w.ping()
+    run(w, 3.2, each)
+    w.ping()
+    run(w, 3, each)
+    expect([a.astir, b.astir].filter(Boolean).length).toBe(1)
+    const [up, down] = a.astir ? [a, b] : [b, a]
+    expect(until(w, 90, () => up.state === EYE.SLEEP, each)).toBe(true)
+    expect(down.state).toBe(EYE.SLEEP)
+    expect(two).toBe(0)
+    up.bury()
+    expect([up.dead, up.here]).toEqual([true, false])
+    w.ping()
+    expect(until(w, 4, () => down.astir)).toBe(true)
   })
 })
 
@@ -188,7 +312,7 @@ describe('千眼：咬、跟著、甩掉', () => {
     expect(e.here).toBe(false)
   })
 
-  it('停下來、不發聲納：幾秒就跟丟；牠在附近遊蕩、重組、巡邏，再回去睡，從旁邊游過去也不會再咬', () => {
+  it('停下來、不發聲納、關燈：幾秒就跟丟；牠在附近遊蕩、重組、巡邏，再回去睡，從旁邊游過去也不會再咬', () => {
     for (const [x, y] of [[60, 0], [10, 65], [75, -40], [30, -60]]) {
       const { w, e } = pond(x, y)
       const m = `船在 (${x}, ${y})`
@@ -206,8 +330,17 @@ describe('千眼：咬、跟著、甩掉', () => {
     }
   })
 
-  it('躲著的時候發聲納、開船，又被牠發現', () => {
-    for (const loud of [(w: World): void => void w.ping(), ahead]) {
+  it('被咬一次一定要停下來、關燈：慢慢溜走也看得到，停著可是開著燈也看得到，一直跟到長滿再咬', () => {
+    for (const each of [(w: World): void => void (w.input.x = w.sub.vx < 4.5 ? 1 : 1e-4), (w: World): void => void (w.sub.light = true)]) {
+      const { w, e } = pond(60, 0)
+      bite(w, e)
+      expect(until(w, 40, () => e.bites === 2, () => each(w))).toBe(true)
+    }
+  })
+
+  it('躲著的時候發聲納、開船、開燈，又被牠發現', () => {
+    const light = (w: World): void => void (w.sub.light = true)
+    for (const loud of [(w: World): void => void w.ping(), ahead, light]) {
       const { w, e } = pond(60, 0)
       bite(w, e)
       expect(until(w, 12, () => e.state === EYE.ROAM)).toBe(true)
@@ -244,7 +377,7 @@ describe('千眼：咬、跟著、甩掉', () => {
     const o = newVentNow()
     // 噴得夠久的熱泉、它開始噴的時間
     let at = NaN
-    const v: Vent = planLevel(1).vents.find((q) => {
+    const v: Vent = BASE.vents.find((q) => {
       if (q.dir < 0) return false
       for (let t = 5; t < 200; t += 0.25) {
         if (ventNow(q, t, o).a > 0.8 && ventNow(q, t + 2.5, o).a > 0.8) {
@@ -254,9 +387,12 @@ describe('千眼：咬、跟著、甩掉', () => {
       }
       return false
     })!
-    const { w, e } = pond(75, 0, { vents: [{ ...v, x: 35, y: -30, floor: -34, h: 90 }] })
-    // 兩聲聲納、醒過來、游到熱泉那裡大約 8 秒
-    w.t = at - 8.2
+    // 先看沒有熱泉的時候，發兩聲聲納以後幾秒衝到那裡
+    const dry = pond(95, 0)
+    wake(dry.w)
+    expect(until(dry.w, 12, () => dry.e.state === EYE.HUNT && dry.e.x > 52)).toBe(true)
+    const { w, e } = pond(95, 0, { vents: [{ ...v, x: 60, y: -30, floor: -34, h: 90 }] })
+    w.t = at + 0.5 - dry.w.t
     wake(w)
     expect(until(w, 12, () => e.state === EYE.BURST)).toBe(true)
     expect(e.bites).toBe(0)

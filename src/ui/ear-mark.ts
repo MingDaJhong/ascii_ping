@@ -9,10 +9,11 @@
  *
  * 咬過一口以後：
  *
- *   ◑━┃──────── ✕··
+ *   ◑━┃──────── ▬◗ ✕··
  *
  *   ○◔◑◕●  小眼睛後面的身體長回來幾成：滿了就撞過來（紅：正在跟著你；黃：跟丟了，在附近遊蕩）
  *   ━━━    換成你動得多快（牠看得到船在動）；線幾乎貼著左邊：要停下來才不會超過
+ *   ▬◗     牠看到你的探照燈了（醒著、中間沒有岩石擋住；咬之前也會出現）：量表再短也沒用，要關燈才會不見
  *   ✕··    咬了幾口：三口船就壞掉
  *
  * 不寫字：眼睛的顏色、量表有沒有超過線，看一眼就知道現在能不能開快。不告訴你牠在哪裡（要發聲納才看得到，發了牠也聽得到）。
@@ -29,8 +30,8 @@ const BAR_N = 10
 /** 標在船的原點往右幾公尺（跟船溫的圖標同一個地方） */
 const SIDE = 19
 /** 睡著的時候多近才出現、多遠藏起來（公尺；中間不變，在邊上開來開去不會一直閃） */
-const SHOW = 95
-const HIDE = 110
+const SHOW = 120
+const HIDE = 135
 /** 醒著的時候這麼遠都看得到（再遠就藏起來：早就甩掉了） */
 const FAR = 230
 /** 發聲納、撞到的那一下：量表停多久、再幾秒掉下來 */
@@ -45,6 +46,9 @@ const GROW = ['○', '◔', '◑', '◕', '●']
 /** 咬了幾口（0～BITES） */
 const BITTEN: string[] = ['']
 for (let k = 1; k <= BITES; k++) BITTEN.push(` ${'✕'.repeat(k)}${'·'.repeat(BITES - k)}`)
+
+/** 看到你的燈了：跟左上角探照燈的圖標（switch-mark.ts）同一個樣子 */
+const LAMP = ' ▬◗'
 
 /** 量表的粗線、細線（先排好，每一格不組字串） */
 const FULL: string[] = []
@@ -71,6 +75,7 @@ export class EarMark {
   private readonly b = h('i', { class: 'r' })
   private readonly c = h('i', {})
   private readonly d = h('i', { class: 'r' })
+  private readonly lamp = h('i', { class: 'lit' })
   private readonly bites = h('i', { class: 'bites' })
   // 上一次寫進 DOM 的
   private cls = 'ear off'
@@ -84,7 +89,7 @@ export class EarMark {
   private hitT = -Infinity
 
   constructor() {
-    this.body = h('b', {}, this.icon, this.a, this.b, h('i', { class: 'm' }, '┃'), this.c, this.d, this.bites)
+    this.body = h('b', {}, this.icon, this.a, this.b, h('i', { class: 'm' }, '┃'), this.c, this.d, this.lamp, this.bites)
     this.el = h('div', { class: this.cls, 'aria-hidden': 'true' }, this.body)
   }
 
@@ -111,10 +116,11 @@ export class EarMark {
     const burst = e.state === EYE.BURST
     this.setCls(CLS[burst ? EYE.TAIL : e.state])
     setText(this.icon, e.tailing ? GROW[burst ? 0 : Math.min(GROW.length - 1, Math.floor(e.form * GROW.length))] : ICON[e.state])
+    setText(this.lamp, e.lit ? LAMP : '')
     setText(this.bites, BITTEN[Math.min(BITES, e.bites)])
     // 平常是螺旋槳多吵；牠看得到船在動的時候是動得多快（線就是離這麼遠最多可以動多快）
     const v = Math.max(e.looks ? Math.min(1, w.slip / LOUD_V) : w.noise, fade(t - w.lastPing), this.hit * fade(t - this.hitT))
-    const at = Math.min(1, e.looks ? seenV(e.near) / LOUD_V : Math.max(0, e.near) / NOISE_R)
+    const at = Math.min(1, e.looks ? seenV(e.near) / LOUD_V : Math.max(0, e.near) / e.earR)
     const m = Math.round(at * BAR_N)
     const q = Math.round(v * BAR_N)
     setText(this.a, FULL[Math.min(q, m)])
