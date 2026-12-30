@@ -21,7 +21,7 @@
  */
 import { MAT } from '../grid'
 import { AXIAL, M_HEAVE, MASS, NSTRIP, SPIN_K, STRIP_R, STRIP_U, STRIP_W, U_G } from '../hydro'
-import { fbm1, hash2, vnoise1, VNoise } from '../noise'
+import { fbm1, hash2, hashInt, vnoise1, VNoise } from '../noise'
 import { blink } from '../sub'
 import { wallFrame, type WallMap } from './icewall'
 import type { Loot } from './loot'
@@ -1414,7 +1414,8 @@ export function frameEnv(
     for (let i = 0; i < loot.length && E.nCrate < NCRATE; i++) {
       const l = loot[i]
       if (l.out || Number.isNaN(l.by)) continue
-      if (l.bx + CRATE_R < x0 || l.bx - CRATE_R > x1 || l.by - 1 > yt || l.by + CRATE_R < yb) continue
+      // 燈照得到的岩石比箱子大一圈：箱子還沒進畫面，照亮的地板就先看得到
+      if (l.bx + CRATE_LIT < x0 || l.bx - CRATE_LIT > x1 || l.by + CRATE_LAMP - CRATE_LIT > yt || l.by + CRATE_LAMP + CRATE_LIT < yb) continue
       const o = E.crates[E.nCrate++]
       o.x = l.bx
       o.y = l.by
@@ -2023,6 +2024,34 @@ export function crateAt(E: EnvFrame, k: number, x: number, y: number, o: Spot): 
     o.mat = MAT.LOOT
   }
   return o
+}
+
+/** 打撈箱的燈照亮旁邊的岩石：照多遠、照進表面多深（公尺）、平常多亮、閃的那一下再加多少、側面照到多少 */
+export const CRATE_LIT = 11
+export const CRATE_SKIN = 1.2
+export const CRATE_DIM = 0.45
+export const CRATE_FLASH = 0.35
+export const CRATE_SIDE = 0.35
+
+/**
+ * 打撈箱的燈照到的岩石多亮（GLSL 照抄）：(x, y) 在岩石裡，ds 是離表面多遠（負的），(nx, ny) 是往外的法向量，
+ * ca、cb 是地形格（顆粒用）。自動聲納五秒才掃一次，船又開得快：沒有它的話，箱子底下的地板大半的時間是黑的，
+ * 看起來還是浮在水裡。背對著燈的那一面照不到：隔壁洞的岩壁才不會跟著亮，凸出來的石頭也不會整顆亮成一團
+ */
+export function crateLit(E: EnvFrame, x: number, y: number, ds: number, nx: number, ny: number, ca: number, cb: number): number {
+  let best = 0
+  for (let k = 0; k < E.nCrate; k++) {
+    const n = E.crates[k]
+    const dx = n.x - x
+    const dy = n.y + CRATE_LAMP - y
+    const d2 = dx * dx + dy * dy
+    if (d2 >= CRATE_LIT * CRATE_LIT) continue
+    const q = 1 - d2 / (CRATE_LIT * CRATE_LIT)
+    const face = CRATE_SIDE + ((1 - CRATE_SIDE) * (nx * dx + ny * dy)) / Math.max(0.1, Math.sqrt(d2))
+    best = Math.max(best, (CRATE_DIM + CRATE_FLASH * blink(E.t, 1.8, 0.25, n.seed)) * q * q * face)
+  }
+  if (best <= 0) return 0
+  return best * (1 + ds / CRATE_SKIN) * (0.5 + (hashInt(ca, cb, 29) >>> 22) / 1023)
 }
 
 /** 一顆熔岩碎塊在哪裡、多亮 */

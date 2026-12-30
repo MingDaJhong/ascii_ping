@@ -43,4 +43,6 @@
 
 **異文開砲**（`yiwen=4`；`?level=27` 往正上方打）：在 console 設 `w = __sonar.world; Y = w.level.yiwen; Y.lamp(true, w.t)`，`w.step(1/60)` 走三秒，再 `Y.lamp(false, w.t)`。要在同一次輸入裡做完，不然畫面會把燈放掉。蓄滿、噴到一半、噴完 0.3 秒、只剩粉塵都要比。
 
+**打撈箱**（燈照到的岩石；`?level=2`，冰洞裡的 `?level=5`）：在 console 設 `w = __sonar.world; c = w.level.plan.caches.find((c) => c.nook); w.teleport(c.x, c.y - 32, 1)`，再 `w.step(1/60)` 幾次。燈亮、燈暗都要比。
+
 **據點**（`?level=9`）：在 console 設 `w = __sonar.world; g = w.level.plan.goal; w.teleport(g.x, g.y, w.level.plan.home.dir)`，再 `w.step(1/60)` 幾次。門開到一半、開好、關上蓋住船都要比。

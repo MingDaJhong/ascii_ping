@@ -4,6 +4,9 @@
  * 為什麼要有：死路以前是空的，開進去只是浪費時間。現在繞進去有東西拿，要不要花時間、冒險繞路就變成一個選擇
  * （過關的評分有一顆星看打撈幾箱，有一顆看時間，兩個互相拉扯，見 score.ts）。
  *
+ * 放在哪裡：小房間的地板上。往上的死路盡頭是直直的井，底下是空的水，箱子放在井頂旁邊挖的凹室裡（plan.ts 的 nook）：
+ * 船開不進去，在那口井裡開到差不多高就撈起來（NOOK_DY）。
+ *
  * 怎麼撿：開到離箱子 LOOT_R 公尺以內就撈起來（使用者要的：夠近就撈，不用慢下來、不用停），不用另外按鍵。沒電的時候打撈臂不能動。
  * 三種：
  * - 鋼板（PLATE）：帶在船上。船殼、船底的損傷滿了、要破洞的那一下自動補上（World.damage）：不破洞，量表退到 PLATE_LEFT。
@@ -28,6 +31,13 @@ export const LOOT_NAME = ['備用鋼板', '資料核心', '一瓶酒']
 export const LOOT_R = 18
 /** 撈起來的箱子幾秒吸到船上 */
 const HAUL_T = 0.5
+/**
+ * 凹室裡的箱子（往上的死路，plan.ts 的 nook）在井的旁邊，船身中間最近只能到二十幾公尺：不看離多遠，
+ * 船在這口井裡（離井的中間 NOOK_DX 公尺以內）、上下差 NOOK_DY 公尺以內就撈（離箱子大約 25 公尺）。
+ * 認井不認箱子：隔壁的洞離凹室可能很近，不能隔著岩石撈走
+ */
+const NOOK_DX = 8
+const NOOK_DY = 11
 /** 靠近到這麼近（公尺）就算看到了（沒發聲納也標在海圖上） */
 const LOOT_SEE = 26
 /** 鋼板補上以後船殼的損傷剩多少 */
@@ -58,6 +68,8 @@ export interface Loot {
   /** 異文的密室裡那一箱：不算進打撈的箱數（不是每一關都有）；洞還沒打開（locked）以前不算在那裡 */
   bonus: boolean
   locked: boolean
+  /** 在井頂旁邊的凹室裡（往上的死路）：這口井的中間在哪裡（左右）；x、y 是凹室裡面 */
+  nook?: number
 }
 
 export class Salvage {
@@ -79,6 +91,10 @@ export class Salvage {
     }))
     if (this.items.length > 0 && !this.items.some((l) => l.kind === LOOT.PLATE)) this.items[0].kind = LOOT.PLATE
     this.all = this.items.length
+    // 往上的死路：盡頭底下是井，箱子在旁邊的凹室裡
+    plan.caches.forEach(({ x, nook }, i) => {
+      if (nook) Object.assign(this.items[i], { x: nook.x, y: nook.y, bx: nook.x, nook: x })
+    })
     // 異文的激光打開的密室：裡面一箱鋼板（一定在最後面，存檔照號碼記）
     const room = plan.den?.bore.room
     if (room) this.items.push({ x: room.x, y: room.y, by: NaN, bx: room.x, kind: LOOT.PLATE, seed: 0.4, found: false, taken: false, since: 0, out: false, bonus: true, locked: true })
@@ -110,9 +126,11 @@ export class Salvage {
       const dx = l.x - s.x
       if (Math.abs(dx) > SETTLE_X) continue
       if (Number.isNaN(l.by)) this.settle(w, l)
-      const d = Math.hypot(dx, l.y - my)
+      const dy = l.y - my
+      const d = Math.hypot(dx, dy)
       if (d < LOOT_SEE) l.found = true
-      if (d < LOOT_R && !w.powerless) this.grab(w, l)
+      const near = l.nook === undefined ? d < LOOT_R : Math.abs(l.nook - s.x) < NOOK_DX && Math.abs(dy) < NOOK_DY
+      if (near && !w.powerless) this.grab(w, l)
     }
   }
 
@@ -148,6 +166,8 @@ export class Salvage {
     if (!T.loadedAt(l.x, y) || !T.loadedAt(l.x, y - 30)) return
     for (let k = 0; k < 120 && T.sdf(l.x, y) > 0.15; k++) y -= 0.25
     l.by = y + LOOT_UP
+    // 地板特別低的房間：箱子不動，撈的中心往下挪到離箱子 LOOT_R 以內（不然停在箱子旁邊也撈不到）
+    l.y = Math.min(l.y, l.by + LOOT_R - 1)
   }
 
   /** 這個 ping 的波前從 r0 掃到 r1：掃到的箱子留下回波，從此標在海圖上 */

@@ -38,7 +38,7 @@ import {
 import { CHUNK, CHUNK_H, CHUNK_HM, CHUNK_M, DMAX, SKIN, STRIDE, TEX, VSTRIDE } from '../../core/terrain'
 import {
   BOMB_G, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE, DOUBLE, EMBERS, FLOE_A, FOG_F, JET_CORE, MURK, NCLIFF, NFLOE,
-  CRATE_H, CRATE_LAMP, CRATE_R, CRATE_W, MARK_R, MARK_T, NCRATE, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SHAFT_ON, SHAFT_V, SOOT, STREAK_F, WHITEOUT,
+  CRATE_DIM, CRATE_FLASH, CRATE_H, CRATE_LAMP, CRATE_LIT, CRATE_R, CRATE_SIDE, CRATE_SKIN, CRATE_W, MARK_R, MARK_T, NCRATE, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SHAFT_ON, SHAFT_V, SOOT, STREAK_F, WHITEOUT,
   GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
 } from '../../core/level/env'
 import { NBUB, NEYE } from '../../core/level/eyes'
@@ -2338,6 +2338,23 @@ uniform sampler2D u_relief; // 煙團、冰的切面的圖樣（core/level/relie
 uniform bool u_dark;        // 解夢：外面的世界全黑了，只畫船（level/dreamskin.ts 的 DreamFrame.dark）
 out vec4 o; // 亮度、材質 + 32 × 是什麼東西
 
+/** 打撈箱的燈照到的岩石多亮（env.ts 的 crateLit）：n 是往外的法向量，ca、cb 是地形格（顆粒用） */
+float crateLit(float x, float y, float ds, vec2 n, int ca, int cb) {
+  float best = 0.0;
+  for (int k = 0; k < NCRATE; k++) {
+    if (k >= u_nCrate) break;
+    float dx = u_crate[k].x - x;
+    float dy = u_crate[k].y + ${f(CRATE_LAMP)} - y;
+    float d2 = dx * dx + dy * dy;
+    if (d2 >= ${f(CRATE_LIT * CRATE_LIT)}) continue;
+    float q = 1.0 - d2 / ${f(CRATE_LIT * CRATE_LIT)};
+    float face = ${f(CRATE_SIDE)} + (${f(1 - CRATE_SIDE)} * (n.x * dx + n.y * dy)) / max(0.1, sqrt(d2));
+    best = max(best, (${f(CRATE_DIM)} + ${f(CRATE_FLASH)} * blink(u_et, 1.8, 0.25, u_crate[k].z)) * q * q * face);
+  }
+  if (best <= 0.0) return 0.0;
+  return best * (1.0 + ds / ${f(CRATE_SKIN)}) * (0.5 + float(hashU(ca, cb, 29) >> 22u) / 1023.0);
+}
+
 /** 岩石表面發光的路標（render.ts 的 lumeAt）：ca、cb 是地形格（雜湊用） */
 float lumeAt(float x, float y, float ds, int ca, int cb) {
   float w = 0.0;
@@ -2445,6 +2462,7 @@ void main() {
     bool chg = false;
     bool iced = false;
     vec2 lav = vec2(0.0);
+    float crate = 0.0; // 打撈箱的燈照到的（env.ts 的 crateLit）
     if (on) {
       ivec2 e = ivec2(g - u_e0.x, b - u_e0.y);
       if (e.x >= 0 && e.y >= 0 && e.x < u_eN.x && e.y < u_eN.y) {
@@ -2458,7 +2476,7 @@ void main() {
         }
       }
       bool hot = u_nVolc > 0 && ds > -SKIN_FADE;
-      if (rq > 0.004 || hot || (u_chg && ds > -CHG_SKIN) || (u_icy && ds > -${f(ICE_SKIN)})) {
+      if (rq > 0.004 || hot || (u_chg && ds > -CHG_SKIN) || (u_icy && ds > -${f(ICE_SKIN)}) || (u_nCrate > 0 && ds > -${f(CRATE_SKIN)})) {
         vec4 T = terrAt(kr, a, b);
         ice = T.a > 0.5 && T.a < 1.5;
         ore = T.a > 1.5 && T.a < 2.5;
@@ -2466,6 +2484,7 @@ void main() {
         iced = T.a > 3.5;
         if (ore || iced) glint = (hashU(u_gBase.x + g, u_gBase.y + b, 31) >> 24u) < (ore ? ORE_GLINT : ${ICED.GLINT}u);
         if (hot) lav = lavaAt(x, y, ds, T.g, T.b);
+        if (u_nCrate > 0 && ds > -${f(CRATE_SKIN)}) crate = crateLit(x, y, ds, T.gb, u_gBase.x + g, u_gBase.y + b);
         if (rq > 0.004) {
           float ex = x - u_lampP.x;
           float ey = y - u_lampP.y;
@@ -2531,6 +2550,7 @@ void main() {
       }
       else if (layer) lit *= 1.12;
     }
+    lit += crate;
     // 帶電的礦石自己發的光（render.ts 的 base）
     float cg = 0.0;
     bool spark = false;

@@ -1,19 +1,21 @@
 /**
  * 打撈箱（core/level/loot.ts）、過關的評分（score.ts）、新手關的教學（coach.ts）、最佳紀錄（platform/records.ts）：
- * 箱子撈得起來（夠近就撈，不用停；沒電的時候不行）、聲納掃到就標出來、鋼板擋掉一次破洞；三顆星各看一件事；
+ * 箱子撈得起來（夠近就撈，不用停；沒電的時候不行）、每一箱都坐在岩石上（往上的死路在井頂的凹室裡）、
+ * 聲納掃到就標出來、鋼板擋掉一次破洞；三顆星各看一件事；
  * 新手關從頭開到終點，該教的都教到、三次演習都修好而且不算進成績；紀錄只留最好的。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { FAULT } from '../src/core/fault'
 import { TIP } from '../src/core/level/coach'
 import { RouteBot } from '../src/core/level/level'
-import { LOOT, LOOT_R, PLATE_LEFT, Salvage } from '../src/core/level/loot'
+import { LOOT, LOOT_R, type Loot, PLATE_LEFT, Salvage } from '../src/core/level/loot'
 import { BODY_MID, LEVEL_1, planLevel, TRAIN_SEED, TRAINING, type LevelPlan } from '../src/core/level/plan'
 import { type Result, resultOf, starCount } from '../src/core/level/score'
 import { World } from '../src/core/world'
+import { reuse } from './level/util'
 
 /** 地板在 y = -10 的一片海，只有指定的箱子（房間的中心），沒有別的危險 */
-function sea(caches: { x: number; y: number }[]): World {
+function sea(caches: LevelPlan['caches']): World {
   const plan: LevelPlan = { ...planLevel(1), vents: [], volcanoes: [], floes: [], veils: [], zones: [], charges: [], cliffs: [], caches }
   const w = new World(1, 0, plan)
   w.terrain.sdf = (_x, y) => y + 10
@@ -81,6 +83,60 @@ describe('打撈箱', () => {
     expect(w.powerless).toBe(true)
     run(w, 3)
     expect(S.taken).toBe(0)
+  })
+
+  // 使用者回報過：往上的死路（直直的井）盡頭底下是空的水，箱子浮在井中間，撿得到的地方還在箱子上面 31 公尺
+  it('每一箱都坐在岩石上，左右兩個下角都踩得到；畫的位置離撈得到的中心不超過 LOOT_R', () => {
+    let up = 0
+    // 後面幾個是井壁在凹室那裡剛好彎出去、凸出來的（以前掉到下面、卡進岩石裡過）；1～120 都查過一次
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 25, 44, 51, 62, 91, 107, 112]) {
+      const p = planLevel(seed)
+      const w = reuse(seed, p)
+      const S = w.level!.salvage
+      const T = w.terrain
+      p.caches.forEach((c, i) => {
+        const l = S.items[i]
+        ;(S as unknown as { settle(w: World, l: Loot): void }).settle(w, l)
+        const at = `種子 ${seed} 第 ${i} 箱 (${l.bx.toFixed(0)}, ${l.by.toFixed(0)})`
+        expect(Math.hypot(l.bx - l.x, l.by - l.y), at).toBeLessThanOrEqual(LOOT_R)
+        // 箱子底下（中心下面 1.2 公尺）一定是岩石；凹室裡的地板是平的，兩個下角底下最多空一公尺多
+        expect(T.sdf(l.bx, l.by - 1.2), at).toBeLessThan(0.2)
+        if (!c.nook) return
+        up++
+        for (const u of [-1.2, 1.2]) expect(T.sdf(l.bx + u, l.by - 2.4), at).toBeLessThan(0.2)
+        // 真的在凹室裡（沒有掉到井底），上面、往井那邊都是水
+        expect(Math.abs(l.by - c.nook.y), at).toBeLessThan(5)
+        for (let u = 0; u <= 1; u += 0.1) expect(T.sdf(c.x + (l.bx - c.x) * u, l.by + 3), at).toBeGreaterThan(1)
+      })
+    }
+    // 往上的死路很多（一關兩、三條），這個測試才有意義
+    expect(up).toBeGreaterThan(36)
+  })
+
+  it('凹室裡的箱子：船在那口井裡、快到井頂就撈，離箱子大約 25 公尺；隔壁洞再近也不會隔著岩石撈走', () => {
+    const w = sea([{ x: 0, y: 40, nook: { x: 23.5, y: 40 } }])
+    const box = w.level!.salvage.items[0]
+    // 隔壁的洞：一樣高、離箱子一樣遠，可是在井的外面
+    w.teleport(47, 40 - BODY_MID, 1)
+    run(w, 1)
+    expect(box.taken).toBe(false)
+    w.teleport(0, 10, 1)
+    let near = NaN
+    run(w, 6, () => {
+      w.sub.vy = 8
+      if (!box.taken) near = Math.hypot(box.x - w.sub.x, box.y - 3 - w.sub.y - BODY_MID)
+    })
+    expect(box.taken).toBe(true)
+    expect(near).toBeGreaterThan(22)
+    expect(near).toBeLessThan(28)
+  })
+
+  it('地板特別低的房間：箱子沉在很下面，開到箱子旁邊一樣撈得到', () => {
+    const w = sea([{ x: 10, y: 15 }])
+    const box = w.level!.salvage.items[0]
+    w.teleport(0, -6, 1)
+    run(w, 0.5)
+    expect(box.taken).toBe(true)
   })
 
   it('遠的箱子還沒標在海圖上，聲納掃到就標，留下回波', () => {
