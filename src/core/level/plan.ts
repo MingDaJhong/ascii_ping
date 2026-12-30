@@ -130,7 +130,7 @@ export interface Blob {
   rx: number
   ry: number
   ice: boolean
-  /** 故意浮在水裡的（超大洞窟）：不用接到岩壁上（settle.ts） */
+  /** 照藍圖的位置放，不用接到岩壁上（settle.ts）：故意浮在水裡的（超大洞窟）、凹室的地板（Builder.nook） */
   free?: boolean
 }
 
@@ -381,8 +381,8 @@ export interface LevelPlan {
   acts: string[]
   /** 路線的每一格 */
   legs: Leg[]
-  /** 死路盡頭的小房間（打撈箱放在這裡，loot.ts） */
-  caches: { x: number; y: number }[]
+  /** 死路盡頭的小房間（打撈箱放在這裡，loot.ts）；往上的死路箱子在井頂旁邊的凹室裡（nook，見 Builder.nook） */
+  caches: { x: number; y: number; nook?: { x: number; y: number } }[]
   /** 發光的路標（只有關燈才看得到） */
   lumes: Lume[]
   /** 冰洞裡火山的熱傳得到的地方：冰退掉了，變成普通的岩石（melt.ts） */
@@ -729,7 +729,33 @@ class Builder {
       }
     }
   }
+
+  /**
+   * 往上的死路（盡頭在 (x, y)，井壁離中間 wall 公尺）：盡頭底下就是井，沒有地板可以放打撈箱（以前箱子浮在井的半空中）。
+   * 井頂旁邊往岩石裡挖一個小凹室，箱子放在它的地板上（使用者挑的做法）。左右照雜湊、不用亂數：後面的路段才不會全部換位置
+   */
+  nook(x: number, y: number, wall: number): void {
+    const { caches, seed } = this.plan
+    const side = hash1(caches.length, seed + 6217) < 0.5 ? -1 : 1
+    const w = x + side * wall
+    const floor = Math.max(this.band.lo, y - NOOK_DOWN)
+    this.room({
+      x0: Math.min(w - side * NOOK_IN, w + side * NOOK_D), x1: Math.max(w - side * NOOK_IN, w + side * NOOK_D),
+      y0: floor, y1: floor + NOOK_H, r: 3, rough: 0,
+    })
+    // 房間的角落會磨圓、井壁又有起伏，凹室口的地板常常缺一塊：從井壁裡面到外面鋪一塊扁扁的石頭，箱子才有平的地方放。
+    // free：照這個位置放，settle.ts 不要移它（移走的話箱子就沒地方坐了）
+    this.plan.blobs.push({ x: w + side * 4.5, y: floor - 2, rx: 7, ry: 2.2, ice: false, free: true })
+    caches[caches.length - 1].nook = { x: w + side * NOOK_BOX, y: floor + 4 }
+  }
 }
+
+/** 凹室：地板比死路的盡頭低幾公尺、裡面多高、多深，往井裡多挖幾公尺（跟井接起來），箱子離井壁多遠 */
+const NOOK_DOWN = 4
+const NOOK_H = 10
+const NOOK_D = 9
+const NOOK_IN = 4
+const NOOK_BOX = 2.5
 
 /** 路線的一段在 x 的高度（直的那段回傳中間） */
 export function yOn(seg: Seg, x: number): number {
@@ -2163,6 +2189,7 @@ function build(seed: number, def: LevelDef, salt: number, forceUp: boolean, forc
       // 盡頭的小房間在 q 那一層
       b.band = { lo: rb.lo, hi: rb.hi }
       b.pocket(A.x, ey, b.chance(0.7), inIce(A.x, ey), 0)
+      if (ey > A.y) b.nook(A.x, ey, EL + sp.segs[0].padX)
     }
     use[q] = 3
     edges.add(edgeKey(k, q))

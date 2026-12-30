@@ -33,7 +33,7 @@ import { ATTEN, blipDecay, echoDecayFast, ORE_FADE, RANGE, RING_TAIL, ringAmp, r
 import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
 import { CHUNK, CHUNK_M, STRIDE, TEX, CHUNK_H, TMAT, Y0 } from './terrain'
 import {
-  ACOUSTIC, beaconAt, crateAt, CRATE_H, CRATE_LAMP, CRATE_R, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE,
+  ACOUSTIC, beaconAt, crateAt, CRATE_H, CRATE_LAMP, crateLit, CRATE_R, CRATE_SKIN, BOMBS, BURST, CLIFF_BAND, CLIFF_ECHO, CLIFF_FRONT, CLIFF_KEEP, CLIFF_WAVE,
   cliffDash, cliffXL, cliffXR, cliffYB, cliffYT, DOUBLE, EMBERS, emberAt, envCell, envCols, EnvFrame, floeAt, floeCell, FloeCells, frameEnv, JET_CORE, jetAt, lavaAt, MARK_R, MARK_T, NVENT, NVOLC, plumeHalfW, plumeSway,
   ventHalfW, ventSway, type Ember, type EnvCell, type FloeHit, type Lava, type Spot,
 } from './level/env'
@@ -752,6 +752,7 @@ export class Renderer {
             let ca = 0
             let cb = 0
             lava.g = lava.l = 0
+            let crate = 0 // 打撈箱的燈照到的（env.ts 的 crateLit）
             if (ch) {
               const a = colN[c]
               const b = rowN[sy] // 第幾個地形格（整個世界算，擲雜湊用）
@@ -768,6 +769,7 @@ export class Renderer {
               if (ore || iced) glint = hashInt(a + kk * CHUNK, b, 31) >>> 24 < (ore ? ORE_GLINT : ICED.GLINT)
               // 火山口的熔岩、被照紅的岩壁（只在表面：跟回波一樣 SKIN_FADE 以內）
               if (E.nVolc > 0 && ds > -SKIN_FADE) lavaAt(E, x, y, ds, ch.nx[o], ch.ny[o], lava)
+              if (E.nCrate > 0 && ds > -CRATE_SKIN) crate = crateLit(E, x, y, ds, ch.nx[o], ch.ny[o], ca, cb)
               const A = echo ? ch.echoA[e] : 0
               if (A > 0) {
                 // 礦石的回波消散得非常快：照 ORE_FADE 倍的時間褪（剛打到那一下的亮綠色也短很多）
@@ -839,6 +841,7 @@ export class Renderer {
                 else if (layer) lit *= 1.12
               }
             }
+            lit += crate
             // 帶電的礦石自己發的光（表面 CHG_SKIN 以內）：礦脈、呼吸、船靠近更亮、火花
             let cg = 0
             let spark = false
