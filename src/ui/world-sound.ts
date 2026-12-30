@@ -40,6 +40,9 @@ const GROAN_GAP = 1.1
 const DRAG_K = 0.2
 const DRAG_GAP = 5
 
+/** 井主把船拍碎：觸手合過來的聲音早幾秒響（從牠縮回去那一刻算），最後那一下抽下來剛好是船碎掉的時候（lord.ts 的 WIND、SNAP） */
+const SNAP_LEAD = 0.16
+
 /** 過關以後不響的底 */
 const DANGER_BEDS = [BED.RUMBLE, BED.HISS, BED.LEAK, BED.PUMP] as const
 
@@ -77,9 +80,9 @@ export class WorldSound {
   private charging = false
   // 井主：現在在做什麼、硬灌、答對、答錯；下一次心跳
   private lordS = 0
-  private gulpT = 0
-  private okT = 0
-  private wrongT = 0
+  /** 井主的事聽到什麼時候了：上一格、這一格 */
+  private lordFrom = 0
+  private lordT = 0
   private lordBeat = 0
   /** 下一次無線電、悶響是什麼時候（世界時間） */
   private radioAt = 0
@@ -103,7 +106,7 @@ export class WorldSound {
     this.tossed = Y?.tossed ?? 0
     this.relicT = this.giveT = this.fireT = this.gripT = this.crushT = this.dragT = w.t
     this.lordS = w.level?.lord?.state ?? 0
-    this.gulpT = this.okT = this.wrongT = w.t
+    this.lordFrom = this.lordT = w.t
     this.lordBeat = w.level?.lord?.beats ?? 0
     this.radioAt = w.t + 9
     this.farAt = w.t + 20
@@ -287,35 +290,50 @@ export class WorldSound {
     }
   }
 
-  /** 井主：越瘋心跳越快越大聲；硬灌、拖進夢裡、答對答錯、拍碎、送船（先借用別人的聲音，之後重做音效的時候再換） */
+  /** 井主：越瘋心跳越快越大聲；盯上船、撲過來、撲空、抓到、被打跑；拖進夢裡、按對按錯、拍碎、送船（大多先借用別人的聲音，之後重做音效的時候再換） */
   private lord(w: World, L: Lord): void {
     const S = this.sound
     const was = this.lordS
+    this.lordFrom = this.lordT
+    this.lordT = w.t
     if (L.state !== was) {
       this.lordS = L.state
       if (L.state === LORD.STALK && was === LORD.AWAY) S.distant()
-      else if (L.state === LORD.DREAM) S.seize()
-      else if (L.state === LORD.CARRY) S.fling()
-      else if (was === LORD.CRUSH) S.bite()
-      else if (L.state === LORD.LEAVE && was === LORD.DREAM) S.heed()
+      else if (L.state === LORD.DREAM || L.state === LORD.GRAB) S.seize()
+      else if (was === LORD.DREAM && L.state !== LORD.CRUSH && L.state !== LORD.SHED) S.heed()
     }
-    if (L.gulpT > this.gulpT || L.pourT > this.gulpT) {
-      this.gulpT = w.t
-      S.stir(0)
+    // 解夢的結束接著畫面走。解開：先吸緊，衝過瞳孔的時候剛好炸開；沒解開：觸手縮回去再合過來，拍中的那一刻船才碎
+    if (this.fresh(L.fullT)) S.fling()
+    if (L.state === LORD.CRUSH && this.fresh(L.since + SNAP_LEAD)) S.lash()
+    if (this.fresh(L.crushT)) S.bite()
+    // 沒解開的另一種：項鍊斷掉（聚成千眼以後的叫聲跟別隻一樣，在 sonar-scene.ts）
+    if (this.fresh(L.cutT)) S.beads()
+    // 項鍊缺的眼睛：從千眼的窩裡拿走、裝回墜子
+    if (L.gem) {
+      if (this.fresh(L.gem.takeT)) S.pluck()
+      if (this.fresh(L.gem.backT)) S.mend()
     }
-    if (L.okT > this.okT) {
-      this.okT = L.okT
-      S.good()
-    }
-    if (L.wrongT > this.wrongT) {
-      this.wrongT = L.wrongT
-      S.bad()
-    }
+    const near = Math.hypot(L.x - w.sub.x, L.y - w.sub.y)
+    if (this.fresh(L.aimT)) S.stir(near)
+    if (this.fresh(L.shootT)) S.lash()
+    if (this.fresh(L.missT)) S.distant()
+    if (this.fresh(L.beatT)) S.cry(near)
+    if (this.fresh(Math.max(L.gulpT, L.pourT))) S.stir(0)
+    if (this.fresh(L.okT)) S.good()
+    if (this.fresh(L.wrongT)) S.bad()
     // 跟畫面四周的暗角同一下（ui/lord-mark.ts 的 MadView）
     if (L.beats !== this.lordBeat) {
       this.lordBeat = L.beats
       if (L.san > 0) S.beat(0.3 + 0.7 * L.san)
     }
+  }
+
+  /**
+   * 井主的事是不是這一格發生的。按鍵是在兩格之間進來的，記的時間跟上一格最後一刻一模一樣，所以從上一格那一刻算起
+   * （以前要比它晚才算，按對、按錯從來沒響過）；剛好是現在這一刻的留到下一格，才不會響兩次
+   */
+  private fresh(t: number): boolean {
+    return t >= this.lordFrom && t < this.lordT
   }
 
   /** 異文：等人的時候叫、遺物、甩船、蓄力和開砲 */

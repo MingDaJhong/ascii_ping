@@ -105,6 +105,8 @@ export class BeastSkin {
   protected mps = 1
   protected t = 0
   protected lum = 1
+  /** 畫上去的取樣點記成什麼東西（OBJ） */
+  protected readonly kind: number = OBJ.BEAST
   /** 正在掃過牠、剛掃過去的那幾次聲納 */
   protected readonly pings: Ping[] = []
 
@@ -163,7 +165,7 @@ export class BeastSkin {
     }
     f.sv[k] = v
     f.sm[k] = mat
-    f.so[k] = OBJ.BEAST
+    f.so[k] = this.kind
   }
 
   /** 哪幾格換成牠的畫風（skin）：有牠、沒有船，岩石沒有比牠多（glsl.ts 的 CELL_FRAG 一樣） */
@@ -201,13 +203,15 @@ export class EyeSkin extends BeastSkin {
   private readonly row = new Int32Array(NBUB)
   private readonly list: Eyes[] = []
   private readonly grain = new VNoise()
+  /** 這一格畫了幾隻 */
+  private shown = 0
   /** 上一格有畫（Field.alt 要清掉） */
   private used = false
 
   /** 回傳 Field.alt 這一格清過了沒（異文也用它，yiwenskin.ts） */
   draw(f: Field, w: World, x0: number, y0: number, mps: number, beam: Float32Array): boolean {
     const SH = f.H * SY
-    const n = eyesIn(w, x0, x0 + f.SW * mps, y0 - SH * mps, y0, this.list)
+    const n = (this.shown = eyesIn(w, x0, x0 + f.SW * mps, y0 - SH * mps, y0, this.list))
     const wipe = this.used || n > 0
     if (wipe) {
       if (!f.alt || f.alt.length !== f.W * f.H) f.alt = new Uint8Array(f.W * f.H)
@@ -223,8 +227,12 @@ export class EyeSkin extends BeastSkin {
       this.body(e)
       for (let q = 0; q < NEYE; q++) if (e.eo[q] > 0) this.eye(e, q)
     }
-    for (let k = 0; k < n; k++) this.mark(this.list[k], SKIN.HALFTONE)
     return true
+  }
+
+  /** 哪幾格用圓點畫。井主畫完才算：牠蓋住千眼的地方照牠自己的畫法 */
+  dots(): void {
+    for (let k = 0; k < this.shown; k++) this.mark(this.list[k], SKIN.HALFTONE)
   }
 
   /**

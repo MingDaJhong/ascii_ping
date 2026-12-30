@@ -9,7 +9,7 @@
  * - 鋼板（PLATE）：帶在船上。船殼、船底的損傷滿了、要破洞的那一下自動補上（World.damage）：不破洞，量表退到 PLATE_LEFT。
  *   破洞是全遊戲最難修的故障，所以每一片都值得繞路去拿
  * - 資料核心（CORE）：只算進打撈的箱數
- * - 酒（WINE）：有井主的關卡，資料核心換成酒（lord.ts）
+ * - 酒（WINE）：有井主的關卡，資料核心換成酒（先拔掉了：lord.ts 的 WINE_ON）
  *
  * 聲納掃到箱子會有回波（跟魚一樣記進 Blips），而且從此標在海圖、小地圖上（found）；沒掃到、沒靠近的不標。
  * 位置、種類照雜湊（同一個種子每次一樣）；每一步不配置記憶體
@@ -18,6 +18,7 @@ import { hash1 } from '../noise'
 import type { Blips } from '../ocean'
 import { type Ping, ringAmp, SPEED } from '../sonar'
 import type { World } from '../world'
+import { WINE_ON } from './lord'
 import { BODY_MID, type LevelPlan } from './plan'
 
 export const LOOT = { PLATE: 0, CORE: 1, WINE: 2 } as const
@@ -73,7 +74,7 @@ export class Salvage {
 
   constructor(plan: LevelPlan) {
     this.items = plan.caches.map((c, i) => ({
-      x: c.x, y: c.y + BODY_MID, by: NaN, bx: c.x, kind: hash1(i * 7 + 3, plan.seed + 6151) < PLATE_P ? LOOT.PLATE : plan.well ? LOOT.WINE : LOOT.CORE,
+      x: c.x, y: c.y + BODY_MID, by: NaN, bx: c.x, kind: hash1(i * 7 + 3, plan.seed + 6151) < PLATE_P ? LOOT.PLATE : plan.well && WINE_ON ? LOOT.WINE : LOOT.CORE,
       seed: i * 0.63, found: false, taken: false, since: 0, out: false, bonus: false, locked: false,
     }))
     if (this.items.length > 0 && !this.items.some((l) => l.kind === LOOT.PLATE)) this.items[0].kind = LOOT.PLATE

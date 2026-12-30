@@ -682,6 +682,61 @@ export class Sound {
     this.hush(ctx, out, this.brown, 640, 130, 0.6, 2.4, t0 + 1.4, 2.2, 0.35)
   }
 
+  /** 井主的觸手撲過來：水被很快地劃開，越來越快、越來越高，最後一下抽在前面 */
+  lash(): void {
+    const v = this.voice(1, 1500, 0.55)
+    if (!v || !this.brown || !this.white) return
+    const { ctx, out, t0 } = v
+    this.hush(ctx, out, this.brown, 130, 900, 0.9, 2.6, t0, 0.42, 0.26)
+    this.hush(ctx, out, this.white, 500, 1700, 1.2, 0.22, t0 + 0.1, 0.32, 0.18)
+    this.note(ctx, out, 'sine', 48, 96, 0.55, t0, 0.32, 0.24)
+    this.note(ctx, out, 'sine', 88, 30, 0.7, t0 + 0.28, 0.5, 0.01)
+  }
+
+  /** 拿走井主的項鍊缺的眼睛：黏在千眼旁邊的東西被扯下來，濕濕悶悶的一聲，斷掉的鍊子拖過去輕輕碰一下 */
+  pluck(): void {
+    const v = this.voice(0.5, 2600, 0.7)
+    if (!v || !this.brown) return
+    const { ctx, out, t0 } = v
+    this.splat(ctx, out, WET.JELLY, 0.9, 0.6, t0, 0.8)
+    this.splat(ctx, out, WET.MUD, 0.5, 0.9, t0 + 0.17, 0.9)
+    this.note(ctx, out, 'sine', 92, 41, 0.5, t0, 0.55, 0.02)
+    this.metal(ctx, out, 112, 0.15, t0 + 0.34, 0.6)
+  }
+
+  /** 眼睛裝回井主的項鍊：扣進去沉沉一聲，整條鍊子跟著醒過來（很低的和聲，跟著亮起來的眼珠一層一層疊上去） */
+  mend(): void {
+    const v = this.voice(0.5, 820, 0.8)
+    if (!v || !this.brown) return
+    const { ctx, out, t0 } = v
+    this.note(ctx, out, 'sine', 74, 36, 0.55, t0, 0.7, 0.01)
+    this.metal(ctx, out, 82, 0.3, t0, 1.1)
+    this.hush(ctx, out, this.brown, 160, 420, 0.7, 1.6, t0 + 0.1, 0.9, 0.5)
+    ;[49, 73.5, 98.4, 147].forEach((f, k) => {
+      const at = 0.12 + 0.22 * k
+      this.note(ctx, out, 'sawtooth', f, f, 0.42 - 0.09 * k, t0 + at, 2.5 - at, 0.24)
+      this.note(ctx, out, 'sawtooth', f * 1.012, f * 1.012, 0.26 - 0.05 * k, t0 + at, 2.5 - at, 0.24)
+    })
+  }
+
+  /** 井主的項鍊斷了：繃緊的鍊子一聲斷開，眼珠一顆一顆濕濕地滑下來、越掉越快，最後黏成一大坨 */
+  beads(): void {
+    const v = this.voice(0.5, 5200, 0.9)
+    if (!v || !this.brown) return
+    const { ctx, out, t0 } = v
+    this.metal(ctx, out, 131, 0.3, t0, 0.5)
+    this.note(ctx, out, 'sine', 84, 31, 0.6, t0, 1.1, 0.01)
+    this.hush(ctx, out, this.brown, 300, 90, 0.8, 1.6, t0, 0.9, 0.02)
+    let t = 0.14
+    for (let i = 0; i < 13; i++) {
+      const u = i / 13
+      this.splat(ctx, out, WET.JELLY + Math.floor(BITS * Math.random()), 0.9 - 0.35 * u, 0.7 + 0.6 * u, t0 + t, 0.6)
+      t += 0.2 * (1 - u) ** 1.3 + 0.05
+    }
+    this.splat(ctx, out, WET.SLIME, 0.6, 1.5, t0 + t - 0.1, 1.6)
+    this.splat(ctx, out, WET.MUD, 0.55, 1.3, t0 + t, 1.6)
+  }
+
   /** 異文開砲：蓄滿的電一口氣放出來，很粗的電弧燒穿岩石（真的電焊放慢一半），岩石在後面垮下去 */
   beam(): void {
     // 跟超級火山差不多大聲就好：再大聲的話壓縮器壓不住，會破音

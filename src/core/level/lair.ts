@@ -40,6 +40,19 @@ export interface Lair {
   home: number
   /** 回家的時候頭游到哪裡：窩的裡面 MID 公尺（身體跟在頭後面，這樣才會剛好躺在窩裡，不會拖到路線上） */
   nook: { x: number; y: number }
+  /** 牠守著井主的項鍊缺的那顆眼睛（gem.ts；只有井主的關卡、井前面的那一隻才有）：在哪裡，還有從洞口排過去的小眼珠 */
+  gem?: { x: number; y: number; trail: { x: number; y: number }[] }
+}
+
+/**
+ * 井主的井在路線上幾公尺（well.ts）。第一隻一定睡在井前面一條死路的最裡面，守著項鍊缺的眼睛；別隻也離井 APART 公尺以上。
+ * cleared：除了地盤以外也會清掉的地方；fits：再清掉 turf 的話，一關一定要有的東西都還在
+ */
+export interface Guard {
+  s0: number
+  s1: number
+  cleared: Box[]
+  fits: (turf: Box[]) => boolean
 }
 
 /** 身體的中間在頭後面幾公尺 */
@@ -64,8 +77,8 @@ export const APART = 400
 /** 千眼的窩離異文的大廳直線至少幾公尺：路線上隔很遠，可是只隔一道牆的話也不行（出了大廳的牆邊牠就聽得到） */
 const DEN_R = 150
 /** 追出地盤最遠幾公尺（路線上）；離另一隻的地盤這麼近就不過去 */
-const CHASE_OUT = 600
-const CHASE_GAP = 60
+export const CHASE_OUT = 600
+export const CHASE_GAP = 60
 /** 井（超大洞窟裡特別高的）不放 */
 export const WELL_H = 600
 /** 死路在窩的後面至少還有幾公尺：太短的話放不下後半身 */
@@ -94,6 +107,15 @@ const SEEN_MIN = 24
 /** 通道的窩：從岔路口往裡面幾公尺（FRONT + PASS + 船身）。直的井近很多：船身很扁，而且畫面上下看得比左右少 */
 const DEN_X = 49
 const DEN_Y = 37
+/**
+ * 守著眼睛的那一隻（Guard）睡在死路的最裡面，不是洞口：要真的潛進去才拿得到。兩個數字的是橫的、直的死路。
+ * END：窩離死路的終點幾公尺（後面還有十幾公尺的水，直的比較少）；AHEAD：眼睛在窩前面幾公尺（頭的前面再空幾公尺，船伸過來的時候還沒碰到牠）；
+ * MOUTH：眼睛離洞口（路線）至少幾公尺：路過撿不到
+ */
+const DEEP = { END: [2, 6], AHEAD: 32, MOUTH: [40, 23] } as const
+/** 鍊子上掉下來的小眼珠：從洞口（路線）往裡面幾公尺開始、隔幾公尺一顆、離眼睛至少幾公尺、最多幾顆、離通道的中間偏幾公尺。第一顆要近：路過一定看得到 */
+export const TRAIL = 4
+const BEADS = { FIRST: 10, STEP: 10, LAST: 9, OFF: 5 } as const
 /** 牠的正中間游得過去：離岩壁至少幾公尺 */
 const SLIM = 4
 /** 清完地盤，熱泉至少還要剩幾成（不然地熱的路段都不熱了）；幾個連在一起才算一串（一個接一個噴） */
@@ -165,8 +187,11 @@ export function lairAlone(plan: LevelPlan): void {
   Object.assign(plan, without(plan, plan.lairs.flatMap((l) => l.turf)))
 }
 
-/** taken：這一格路線（plan.legs 的第幾個）是異文的大廳，牠不進去、也不追進去（den.ts） */
-export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
+/**
+ * taken：這一格路線（plan.legs 的第幾個）是異文的大廳，牠不進去、也不追進去（den.ts）；
+ * well：井主的井（一樣不進去）。井前面沒有死路放得下守著眼睛的那一隻的話回傳空的
+ */
+export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
   const R = plan.route
   /** 每個路線點以前走了多遠 */
   const cum = [0]
@@ -219,7 +244,7 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
 
   const out: Lair[] = []
   /** 每一隻的窩從哪裡接到路線上（net 的 join、den）：全部挑好以後把水路接長 */
-  const roots: { join: number; den: Spur | null }[] = []
+  const roots: { join: number; den: Spur | null; at: number }[] = []
 
   /** 地盤佔的範圍：路線 s0～s1 的每一截、從那裡岔出去的支線、整個大廳 */
   const turfOf = (s0: number, s1: number, hall: Box | null): Box[] => {
@@ -246,7 +271,7 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
    * 每一關一定要有的礦脈、帶電的礦石、濁水整關都沒了最糟，再來是熱泉剩不到 VENTS_LEFT，一整串的熱泉、斷崖、泥沙團比較不要緊
    */
   const loss = (turf: Box[]): number => {
-    const used = out.flatMap((l) => l.turf)
+    const used = out.flatMap((l) => l.turf).concat(well?.cleared ?? [])
     const was = without(plan, used)
     const r = without(plan, used.concat(turf))
     const hot = (a: Extras): number => a.vents.filter((v) => v.dir > 0).length
@@ -272,13 +297,12 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
     return { x: sp.end.x, y: sp.end.y + BODY_MID }
   }
 
-  const denIn = (sp: Spur): number => {
-    const g = sp.segs[0]
-    return Math.abs(g.by - g.ay) > Math.abs(g.bx - g.ax) ? DEN_Y : DEN_X
-  }
+  /** 直的死路（井） */
+  const upright = ({ segs: [g] }: Spur): boolean => Math.abs(g.by - g.ay) > Math.abs(g.bx - g.ax)
+  const denIn = (sp: Spur): number => (upright(sp) ? DEN_Y : DEN_X)
 
-  /** 地盤裡的水路：路線 s0～s1，加上岔出去的支線。窩：從路線的 join 接出來（大廳），或在支線 den 裡面（通道，join 是 NaN） */
-  const net = (s0: number, s1: number, nest: Pt, join: number, den: Spur | null): Pick<Lair, 'nodes' | 'links' | 'home'> => {
+  /** 地盤裡的水路：路線 s0～s1，加上岔出去的支線。窩：從路線的 join 接出來（大廳），或在支線 den 裡面 deep 公尺（通道，join 是 NaN） */
+  const net = (s0: number, s1: number, nest: Pt, join: number, den: Spur | null, deep: number): Pick<Lair, 'nodes' | 'links' | 'home'> => {
     const nodes: Pt[] = []
     const links: number[][] = []
     const add = (x: number, y: number): number => {
@@ -317,7 +341,7 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
       let run = 0
       for (const s of sp.segs) {
         const len = Math.hypot(s.bx - s.ax, s.by - s.ay)
-        if (sp === den && home < 0 && run + len > denIn(sp)) {
+        if (sp === den && home < 0 && run + len > deep) {
           home = add(nest.x, nest.y - BODY_MID)
           tie(k, home)
           k = home
@@ -340,13 +364,15 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
       if (dir > 0 && o.s0 > s) end = Math.min(end, o.s0 - CHASE_GAP)
       if (dir < 0 && o.s1 < s) end = Math.max(end, o.s1 + CHASE_GAP)
     }
+    if (well && dir > 0 && well.s0 > s) end = Math.min(end, well.s0 - CHASE_GAP)
+    if (well && dir < 0 && well.s1 < s) end = Math.max(end, well.s1 + CHASE_GAP)
     return dir > 0 ? Math.max(s, end) : Math.min(s, end)
   }
 
   const rnd = (n: number): number => hash1(n, plan.seed + 7013)
   const home = plan.legs[taken]
   const free = (s0: number, s1: number): boolean => out.every((l) => s0 > l.s1 + APART || s1 < l.s0 - APART) &&
-    (!home || s0 > cum[home.seg1] + APART || s1 < cum[home.seg0] - APART)
+    (!home || s0 > cum[home.seg1] + APART || s1 < cum[home.seg0] - APART) && (!well || s0 > well.s1 + APART || s1 < well.s0 - APART)
   /** 窩離異文的大廳夠遠 */
   const aloof = (p: Pt): boolean => {
     const b = boxes[taken]
@@ -354,7 +380,21 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
   }
 
   // ── 通道：死路、假路的洞口 ──
-  const forks: { sp: Spur; nest: Pt; s0: number; s1: number; water: ReturnType<typeof net>; turf: Box[]; q: number; good: boolean }[] = []
+  interface Fork {
+    sp: Spur
+    /** 窩在裡面幾公尺 */
+    deep: number
+    nest: Pt
+    s0: number
+    s1: number
+    water: ReturnType<typeof net>
+    turf: Box[]
+    q: number
+    good: boolean
+  }
+  /** 洞口旁邊的；最裡面的（守著眼睛的那一隻） */
+  const forks: Fork[] = []
+  const burrows: Fork[] = []
   plan.spurs.forEach((sp, n) => {
     if (sp.kind !== 'dead' && sp.kind !== 'decoy') return
     const g = sp.segs[0]
@@ -366,15 +406,21 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
     const k = R.findIndex((p) => Math.hypot(p.x - g.ax, p.y - g.ay) < 0.5)
     const i = plan.legs.findIndex((l) => l.seg0 === k)
     if (k < 0 || i < 1 || cum[k] < CALM_S || cum[k] > total - END_S || plan.legs[i].kind === 'vast' || plan.legs[i - 1].kind === 'vast') return
-    const nest = along(sp, denIn(sp))
-    FORK_OUT.forEach((far, m) => {
-      const s0 = reach(cum[k], -1, far)
-      const s1 = reach(cum[k], 1, far)
-      if (s1 - s0 < FORK_MIN || !free(s0, s1) || !aloof(nest)) return
-      const water = net(s0, s1, nest, NaN, sp)
-      const good = Math.min(cum[k] - s0, s1 - cum[k]) >= FORK_SIDE
-      if (water.home >= 0) forks.push({ sp, nest, s0, s1, water, turf: turfOf(s0, s1, null), q: m + rnd(n + 400), good })
-    })
+    const add = (list: Fork[], deep: number): void => {
+      const nest = along(sp, deep)
+      FORK_OUT.forEach((far, m) => {
+        const s0 = reach(cum[k], -1, far)
+        const s1 = reach(cum[k], 1, far)
+        if (s1 - s0 < FORK_MIN || !free(s0, s1) || !aloof(nest)) return
+        const water = net(s0, s1, nest, NaN, sp, deep)
+        const good = Math.min(cum[k] - s0, s1 - cum[k]) >= FORK_SIDE
+        if (water.home >= 0) list.push({ sp, deep, nest, s0, s1, water, turf: turfOf(s0, s1, null), q: m + rnd(n + 400), good })
+      })
+    }
+    add(forks, denIn(sp))
+    const v = upright(sp) ? 1 : 0
+    const deep = len - DEEP.END[v]
+    if (well && deep - DEEP.AHEAD >= DEEP.MOUTH[v]) add(burrows, deep)
   })
 
   // ── 大廳 ──
@@ -471,9 +517,9 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
     }
     out.push({
       x: c.x, y: c.y, s0, s1, turf, hall: { ...b }, seed: plan.seed * 31 + 1 + 8 * out.length,
-      ...net(s0, s1, c, join, null), nook: { x: nook.x, y: nook.y },
+      ...net(s0, s1, c, join, null, 0), nook: { x: nook.x, y: nook.y },
     })
-    roots.push({ join, den: null })
+    roots.push({ join, den: null, at: 0 })
     return true
   }
 
@@ -486,15 +532,46 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
     if (!f) return false
     out.push({
       x: f.nest.x, y: f.nest.y, s0: f.s0, s1: f.s1, turf: f.turf, hall: null, seed: plan.seed * 31 + 2 + out.length,
-      ...f.water, nook: along(f.sp, denIn(f.sp) + MID),
+      ...f.water, nook: along(f.sp, f.deep + MID),
     })
-    roots.push({ join: NaN, den: f.sp })
+    roots.push({ join: NaN, den: f.sp, at: f.deep })
     return true
   }
 
-  // 第一隻先看大廳。清掉大廳會讓這一關少東西（例如整關的濁水都在那裡）、有的通道少得比較少的話，讓給通道
-  const [best] = halls
-  if (!(best && forks.every((f) => loss(f.turf) >= best.loss) && inHall(best))) inFork(false)
+  /** 守著項鍊缺的眼睛的那一隻：井前面、最深的死路，離井近的先挑（撿到以後不用帶太遠） */
+  const inBurrow = ({ s0: top, fits }: Guard): boolean => {
+    const [f] = burrows.filter((o) => o.s1 < top && free(o.s0, o.s1) && fits(o.turf)).map((o) => ({ ...o, loss: loss(o.turf) }))
+      .sort((a, b) => a.loss - b.loss || b.deep + 0.02 * b.s1 - (a.deep + 0.02 * a.s1))
+    if (!f) return false
+    const { x, y } = f.nest
+    const e = f.sp.segs[f.sp.segs.length - 1]
+    const len = Math.hypot(e.bx - e.ax, e.by - e.ay)
+    const ux = (e.bx - e.ax) / len
+    const uy = (e.by - e.ay) / len
+    const trail: Pt[] = []
+    for (let d = BEADS.FIRST; d <= f.deep - DEEP.AHEAD - BEADS.LAST && trail.length < TRAIL; d += BEADS.STEP) {
+      // 左右交錯，不要排成一直線
+      const p = along(f.sp, d)
+      const o = BEADS.OFF * (trail.length % 2 === 0 ? 1 : -1) * (0.5 + 0.5 * rnd(trail.length + 460))
+      trail.push({ x: p.x - uy * o, y: p.y + ux * o })
+    }
+    out.push({
+      x, y, s0: f.s0, s1: f.s1, turf: f.turf, hall: null, seed: plan.seed * 31 + 2, ...f.water,
+      // 盡頭後面還有一點水：回家的時候身體才不會往前躺，壓到眼睛
+      nook: { x: x + ux * 0.8 * MID, y: y + uy * 0.8 * MID },
+      gem: { ...along(f.sp, f.deep - DEEP.AHEAD), trail },
+    })
+    roots.push({ join: NaN, den: f.sp, at: f.deep })
+    return true
+  }
+
+  if (well) {
+    if (!inBurrow(well)) return []
+  } else {
+    // 第一隻先看大廳。清掉大廳會讓這一關少東西（例如整關的濁水都在那裡）、有的通道少得比較少的話，讓給通道
+    const [best] = halls
+    if (!(best && forks.every((f) => loss(f.turf) >= best.loss) && inHall(best))) inFork(false)
+  }
   // 再看還放得下幾隻：通道的先挑（跟大廳的打法不一樣），沒有了才再用一個大廳
   while (out.length > 0 && out.length < 3) {
     if (!inFork(true) && !halls.some((h) => free(h.s0, h.s1) && loss(h.turf) === 0 && inHall(h))) break
@@ -504,6 +581,6 @@ export function placeLairs(plan: LevelPlan, taken = -1): Lair[] {
     roots.pop()
   }
   // 每一隻的地盤都定了，才知道牠可以追多遠
-  out.forEach((l, k) => Object.assign(l, net(chase(l.s0, -1, l), chase(l.s1, 1, l), l, roots[k].join, roots[k].den)))
+  out.forEach((l, k) => Object.assign(l, net(chase(l.s0, -1, l), chase(l.s1, 1, l), l, roots[k].join, roots[k].den, roots[k].at)))
   return out.sort((a, b) => a.s0 - b.s0)
 }

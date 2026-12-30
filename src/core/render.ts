@@ -44,6 +44,7 @@ import { newSmokeCell, smokeCover, smokeDim, smokeFill, smokeFrame, smokeOver, s
 import { newRock, type Puff, PUFF_BIG, puffAt, puffsFor, rockAt, type RockHit, rockOf } from './level/rock'
 import { BODY_MID } from './level/plan'
 import { EyeSkin } from './level/eyeskin'
+import { dreamOf, DreamSkin } from './level/dreamskin'
 import { LordSkin } from './level/lordskin'
 import { YiwenSkin } from './level/yiwenskin'
 import type { World } from './world'
@@ -340,6 +341,7 @@ export class Renderer {
   private readonly eyes = new EyeSkin()
   private readonly yiwen = new YiwenSkin()
   private readonly lord = new LordSkin()
+  private readonly dream = new DreamSkin()
   /** 探照燈每一格的光：照在海水裡的東西（海雪、魚、氣泡）、照在岩石上（照得進去一點）、水裡看得到的光柱 */
   private beam = new Float32Array(1)
   private beamRock = new Float32Array(1)
@@ -421,6 +423,7 @@ export class Renderer {
     this.y0 = v.y0
     const E = envOf(w, v, W, H, this.env)
     this.lapT = now()
+    const D = dreamOf(w, f.SW, H * SY, this.dream.frame)
     f.glyph.fill(0)
     f.solid.fill(0)
     f.sr.fill(0)
@@ -428,6 +431,19 @@ export class Renderer {
     f.sv.fill(0)
     f.sm.fill(MAT.WATER)
     f.so.fill(OBJ.WATER)
+    if (D.dark) {
+      // 解夢：外面的世界全黑了，只剩船、氣泡、抓船的觸手，牠的眼睛在後面
+      f.alt?.fill(0)
+      this.lightBeam(w)
+      this.sub(w)
+      this.dream.draw(f)
+      this.bubbles(w)
+      this.lord.draw(f, w, this.x0, this.y0, this.mps, this.beam)
+      if (w.emi > 0) this.emi(w.emi, w.t)
+      resolve(f)
+      this.lap(5)
+      return f
+    }
     this.lightBeam(w)
     if (E.on) this.envCells()
     this.lap(0)
@@ -455,11 +471,13 @@ export class Renderer {
       const { x0, y0, mps, beam } = this
       const wiped = this.eyes.draw(f, w, x0, y0, mps, beam)
       this.lord.draw(f, w, x0, y0, mps, beam)
+      this.eyes.dots()
       this.yiwen.draw(f, w, x0, y0, mps, beam, wiped)
     }
     if (E.smoky) this.smoke()
     if (E.on) this.overlay()
     if (E.walled) this.wall()
+    if (D.on) this.dream.draw(f)
     const em = w.emi
     if (em > 0) this.emi(em, w.t)
     resolve(f)

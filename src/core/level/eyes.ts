@@ -22,6 +22,8 @@
  *     這段時間牠也看得到船在動（seenV：動得越快越遠看得到），停著的話從旁邊游過去也不會發現
  *
  * 身體照牠游過的路擺（像一列車）：頭在前面，泡泡一顆一顆跟在後面，轉彎的時候跟著彎，才塞得進通道。
+ * 還有一種是井主的項鍊變的（hatch，lord.ts 的 shed）：沒解開牠的夢，項鍊斷掉聚成一隻，之後跟別隻一樣，住在井裡。
+ *
  * 決定性：只看世界的時間、雜湊。每一步不配置記憶體
  */
 import { hash1, hash2, smoothstep } from '../noise'
@@ -36,9 +38,10 @@ import { BODY_MID, type LevelPlan } from './plan'
 
 /**
  * 睡著、被吵到（睜開幾隻眼睛看過來）、醒過來、游過去撞、在附近找（巡邏）、游回窩、
- * 只剩一隻小眼睛跟著船、小眼睛跟丟了在附近遊蕩、散掉、不在、重新聚起來、被異文的念力抓著、被消滅了（不會再回來）
+ * 只剩一隻小眼睛跟著船、小眼睛跟丟了在附近遊蕩、散掉、不在、重新聚起來、被異文的念力抓著、被消滅了（不會再回來）、
+ * 正從井主的項鍊裡竄出來
  */
-export const EYE = { SLEEP: 0, STIR: 1, WAKE: 2, HUNT: 3, SEARCH: 4, HOME: 5, TAIL: 6, ROAM: 7, BURST: 8, AWAY: 9, BACK: 10, HELD: 11, DEAD: 12 } as const
+export const EYE = { SLEEP: 0, STIR: 1, WAKE: 2, HUNT: 3, SEARCH: 4, HOME: 5, TAIL: 6, ROAM: 7, BURST: 8, AWAY: 9, BACK: 10, HELD: 11, DEAD: 12, HATCH: 13 } as const
 /** 心情（眼睛的顏色）：沒發現、在找、聽到了 */
 export const MOOD = { CALM: 0, WARY: 1, HOT: 2 } as const
 
@@ -74,6 +77,8 @@ const RAM_K = 2.4
 /** 每個狀態幾秒：被吵到以後最多游多久去聲音那裡、醒過來（眼睛一下子全部張開）、找多久、散掉、重新聚起來 */
 const STIR_T = 15
 const WAKE_T = 1.1
+/** 守著的眼睛被拿走的時候瞄幾秒：比看清楚燈要的時間（LAMP_T）長一點，燈沒關掉一定會醒 */
+const PEEK_T = 2.8
 const SEARCH_T = 16
 const BURST_T = 1.5
 /** 最多被異文抓著幾秒（保險） */
@@ -116,6 +121,13 @@ const V_RAM = 64
 const V_BEND = 42
 const RAM_ACC = 200
 const RAM_T = 7
+/**
+ * 從井主的項鍊裡竄出來：幾秒整團拉出來。出來以後叫一聲、往後縮再撲過去（跟長滿了那一撞一樣），可是撲的是牠叫的時候船在的地方：
+ * 項鍊一散開就關燈、一路往上或往下閃（升降沒有聲音）躲得掉，等牠叫了才動就來不及了
+ */
+const HATCH_T = 2.3
+/** 出來以後往後縮幾公尺。長滿了那一撞是照離船多遠；這裡的路是彎的，照離船多遠的話會一路退過頭 */
+const HATCH_D = 34
 /** 衝得多快（公尺／秒）身體開始拉長、拉到最長；拉長、縮起來的時候長幾成、窄幾成 */
 const FAST = [34, 60]
 const FAST_LEN = 0.32
@@ -199,9 +211,9 @@ export function noiseOf(v: number): number {
   return Math.max(0, Math.min(1, (Math.abs(v) - QUIET_V) / (LOUD_V - QUIET_V))) ** NOISE_POW
 }
 
-/** 牠看得到船在動的時候（Eyes.looks），離牠 d 公尺最多可以動多快（公尺／秒）不被發現：看得到、聽得到螺旋槳取小的 */
-export function seenV(d: number): number {
-  const hear = QUIET_V + (LOUD_V - QUIET_V) * Math.min(1, Math.max(0, d) / NOISE_R) ** (1 / NOISE_POW)
+/** 牠看得到船在動的時候（Eyes.looks），離牠 d 公尺最多可以動多快（公尺／秒）不被發現：看得到、聽得到螺旋槳取小的。keen：聽得幾倍遠 */
+export function seenV(d: number, keen = 1): number {
+  const hear = QUIET_V + (LOUD_V - QUIET_V) * Math.min(1, Math.max(0, d) / (NOISE_R * keen)) ** (1 / NOISE_POW)
   return d < SEE_MAX ? Math.min(hear, Math.max(STILL_V, (d - SEE_0) / SEE_K)) : hear
 }
 
@@ -287,6 +299,12 @@ export class Eyes {
   private lungeT = NaN
   /** 鎖定了船、正在撞過去（長滿的時候還跟著船） */
   private ram = false
+  /** 剛從項鍊裡出來，第一次撲過去以前（一樣先往後縮） */
+  private fresh = false
+  /** 整團出來的時候游了幾公尺（看往後縮了多少） */
+  private out = 0
+  /** 從項鍊裡竄出來走的弧（貝茲曲線的四個點） */
+  private readonly arc = new Float64Array(8)
   /** 重組以後的巡邏（SEARCH 的一種）；遊蕩、巡邏繞著哪裡 */
   private patrol = false
   private wx = 0
@@ -299,6 +317,10 @@ export class Eyes {
   private deaf = -Infinity
   /** 吵不醒：別的王醒著（Level 每一步更新） */
   hush = false
+  /** 聽得幾倍遠：船上帶著井主的項鍊缺的眼睛的時候（gem.ts 的 KEEN；Level 每一步更新） */
+  keen = 1
+  /** 守著的眼睛剛被拿走：半睜開眼睛瞄一下，沒看到船就繼續睡 */
+  private peek = false
   /** 被異文消滅了；正被捏得多扁（0～1） */
   dead = false
   squash = 0
@@ -343,7 +365,7 @@ export class Eyes {
   /** 正在追、正在找（警告、聲音用） */
   get hunting(): boolean {
     const s = this.state
-    return s === EYE.WAKE || s === EYE.HUNT || s === EYE.SEARCH || this.tailing
+    return s === EYE.WAKE || s === EYE.HUNT || s === EYE.SEARCH || s === EYE.HATCH || this.tailing
   }
 
   /** 只剩一隻小眼睛跟著船（剛撞散、還在散開的那一下也算）、跟丟了在附近遊蕩 */
@@ -354,7 +376,7 @@ export class Eyes {
 
   /** 醒著、在外面（連剛咬完正在散開、被抓著的也算）：同一時間只有一隻 */
   get astir(): boolean {
-    return this.loose || this.tailing || this.state === EYE.HELD
+    return this.loose || this.tailing || this.state === EYE.HELD || this.state === EYE.HATCH
   }
 
   /** 看得到船在動（咬過一口以後，到牠放棄、游回窩為止）；平常只聽得到 */
@@ -371,7 +393,7 @@ export class Eyes {
   /** 全速的船現在多遠聽得到（公尺）。咬過一口以後改用看的（seenV） */
   get earR(): number {
     const s = this.state
-    return !this.pin && (s === EYE.WAKE || s === EYE.HUNT || s === EYE.SEARCH) ? HUNT_R : NOISE_R
+    return (!this.pin && (s === EYE.WAKE || s === EYE.HUNT || s === EYE.SEARCH) ? HUNT_R : NOISE_R) * this.keen
   }
 
   /** 在窩裡擺好：頭朝著路線那一邊，身體的中間在窩的正中間，後半身往裡面（通道會轉彎的話跟著彎） */
@@ -435,6 +457,7 @@ export class Eyes {
     if (this.state === EYE.SLEEP) this.go(EYE.STIR, t)
     else if (this.state === EYE.STIR) {
       if (t - this.since < TWICE_T) return true
+      this.peek = false
       this.go(EYE.WAKE, t)
       this.cryT = t
       this.hears++
@@ -477,7 +500,7 @@ export class Eyes {
     this.ear = loud ? this.ear + dt : Math.max(0, this.ear - dt)
     if (this.state === EYE.STIR && this.lit && Math.hypot(s.x - this.gx, y - this.gy) > 6) this.head(s.x, y)
     if (loud && this.ear > (this.state === EYE.SLEEP ? ROUSE_T : this.state === EYE.STIR ? (this.lit ? LAMP_T : ANGER_T) : 0)) this.hear(s.x, y, w.t)
-    if (w.knock > KNOCK_V && this.near < KNOCK_R + KNOCK_K * w.knock) {
+    if (w.knock > KNOCK_V && this.near < (KNOCK_R + KNOCK_K * w.knock) * this.keen) {
       const fresh = w.t - this.knockT > KNOCK_T
       this.knockT = w.t
       if (fresh || this.state > EYE.STIR) this.hear(s.x, y, w.t)
@@ -618,6 +641,14 @@ export class Eyes {
         if (this.awake < 0.03) this.pin = false
         break
       case EYE.STIR:
+        if (this.peek) {
+          // 躺著不動，只瞄一眼；看到燈的話跟平常一樣，看清楚了才追（listen）
+          awake = 0.5
+          if (el < PEEK_T) break
+          this.peek = false
+          this.go(EYE.SLEEP, t)
+          break
+        }
         // 先看一眼，再游去聲音那裡找船；到了（或游太久）就在附近找，找不到才回去睡
         awake = el < STIR_LOOK ? 0.3 : 0.6
         v = el < STIR_LOOK ? 0 : V_STIR
@@ -627,7 +658,10 @@ export class Eyes {
         mood = MOOD.HOT
         // 長滿了：叫一聲、往後縮，再撞過去
         if (this.ram) v = this.trail(w, this.near, WIND_D)
-        if (this.ram ? el > WIND_MAX || (el > RAM_WAKE && this.near > WIND_D - 6) : el > WAKE_T) this.go(EYE.HUNT, t)
+        if (this.ram ? el > WIND_MAX || (el > RAM_WAKE && this.near > WIND_D - 6) : el > (this.fresh ? RAM_WAKE : WAKE_T)) {
+          this.fresh = false
+          this.go(EYE.HUNT, t)
+        }
         break
       case EYE.HUNT: {
         mood = MOOD.HOT
@@ -717,6 +751,25 @@ export class Eyes {
         mood = MOOD.HOT
         if (el > HELD_MAX) this.melt(t)
         break
+      case EYE.HATCH: {
+        mood = MOOD.HOT
+        const e = smoothstep(0, 1, el / HATCH_T)
+        this.slide(e)
+        this.form = e
+        if (el >= HATCH_T) {
+          this.form = 1
+          this.pin = false
+          this.fresh = true
+          this.out = this.run
+          this.gx = s.x
+          this.gy = s.y + BODY_MID
+          this.planT = -Infinity
+          this.heardT = this.cryT = t
+          this.hears++
+          this.go(EYE.WAKE, t)
+        }
+        break
+      }
       case EYE.BACK:
         mood = MOOD.CALM
         awake = 0.1
@@ -860,8 +913,19 @@ export class Eyes {
     this.planT = -Infinity
   }
 
+  /** 睡著的時候，守著的眼睛被拿走了（gem.ts）：動一下，眼睛半睜開看看前面 */
+  rob(t: number): void {
+    if (this.state !== EYE.SLEEP) return
+    this.peek = true
+    this.ear = 0
+    this.gx = this.x + 40 * this.ux
+    this.gy = this.y + 40 * this.uy
+    this.go(EYE.STIR, t)
+  }
+
   /** 直接在窩裡睡好 */
   private nap(t: number): void {
+    this.peek = false
     this.lay()
     this.g = this.form = 1
     this.awake = 0
@@ -883,7 +947,12 @@ export class Eyes {
 
   /** 正要咬下去了：追過來、往後縮準備撞 */
   get striking(): boolean {
-    return this.state === EYE.HUNT || (this.state === EYE.WAKE && this.ram)
+    return this.state === EYE.HUNT || this.coil
+  }
+
+  /** 往後縮，像拉弓：長滿了要撞過來、剛從項鍊裡出來要撲過來 */
+  private get coil(): boolean {
+    return this.state === EYE.WAKE && (this.ram || this.fresh)
   }
 
   /** 被 (x, y) 的念力抓住：叫一聲，全部的眼睛都轉過去瞪牠 */
@@ -929,6 +998,49 @@ export class Eyes {
     this.heardT = this.cryT = t
   }
 
+  /**
+   * 井主的項鍊斷掉，變成牠：最大的那顆眼睛先從 (p[0], p[1]) 竄出來，沿著弧（貝茲曲線的四個點）繞到船的前面，身體一截一截跟著拉出來。
+   * 還沒出來的那一截往 side 那邊排（離船越來越遠，在井主的斗篷後面，看不到）。從這時候開始就一直瞪著船
+   */
+  hatch(p: ArrayLike<number>, side: number, t: number): void {
+    const { arc } = this
+    for (let k = 0; k < 8; k++) arc[k] = p[k]
+    const d = Math.hypot(p[2] - p[0], p[3] - p[1]) || 1
+    this.ux = (p[2] - p[0]) / d
+    this.uy = (p[3] - p[1]) / d
+    this.x = p[0]
+    this.y = p[1]
+    this.vx = this.vy = 0
+    this.qn = 0
+    this.run = 60
+    for (let k = 60; k >= 0; k--) this.mark(this.x + side * k, this.y, 60 - k)
+    this.pin = true
+    this.ram = false
+    this.g = this.awake = 1
+    this.form = 0
+    this.go(EYE.HATCH, t)
+  }
+
+  /** 頭沿著弧走到 e（0～1），路記下來給身體跟 */
+  private slide(e: number): void {
+    const { arc } = this
+    const f = 1 - e
+    const a = f * f * f
+    const b = 3 * f * f * e
+    const c = 3 * f * e * e
+    const d = e * e * e
+    const dx = a * arc[0] + b * arc[2] + c * arc[4] + d * arc[6] - this.x
+    const dy = a * arc[1] + b * arc[3] + c * arc[5] + d * arc[7] - this.y
+    const m = Math.hypot(dx, dy)
+    if (m < 1e-6) return
+    this.ux = dx / m
+    this.uy = dy / m
+    this.x += dx
+    this.y += dy
+    this.run += m
+    if (this.run - this.qs[(this.qn - 1) % TRAIL] >= 1) this.mark(this.x, this.y, this.run)
+  }
+
   /** 已經沒了（接著開的時候也用） */
   bury(): void {
     this.state = EYE.DEAD
@@ -961,9 +1073,9 @@ export class Eyes {
   private swim(w: World, speed: number, dt: number): void {
     const t = w.t
     const T = w.terrain
-    if (this.ram && this.state === EYE.WAKE) {
+    if (this.coil) {
       // 一開始縮得快、快縮夠了慢下來
-      const back = WIND_D - this.near
+      const back = this.fresh ? HATCH_D - (this.out - this.run) : WIND_D - this.near
       if (back > 2) {
         this.rewind(Math.min(V_WIND, 6 * back) * dt)
         this.stuckT = t
@@ -1052,7 +1164,7 @@ export class Eyes {
     const t = w.t
     let x = this.gx
     let y = this.gy
-    if (this.state === EYE.TAIL || (this.pin && this.state === EYE.BURST)) {
+    if (this.state === EYE.TAIL || this.state === EYE.HATCH || (this.pin && this.state === EYE.BURST)) {
       x = w.sub.x
       y = w.sub.y + BODY_MID
     } else if (this.state === EYE.SEARCH || this.state === EYE.ROAM) {
@@ -1120,7 +1232,7 @@ export class Eyes {
     // 身體多長、多寬（幾成）；第 0 顆（小眼睛在裡面）：0 在頭上、1 在身體裡原本的位置
     const len = form < 1 ? form ** 0.7 : 1
     // 衝得越快拉得越長；撞過來以前往後縮的時候縮成一團
-    const rush = this.state === EYE.HELD || (this.ram && this.state === EYE.WAKE) ? -0.7 : this.state === EYE.HUNT ? smoothstep(FAST[0], FAST[1], Math.hypot(this.vx, this.vy)) : 0
+    const rush = this.state === EYE.HELD || this.coil ? -0.7 : this.state === EYE.HUNT ? smoothstep(FAST[0], FAST[1], Math.hypot(this.vx, this.vy)) : 0
     this.fast += (rush - this.fast) * Math.min(1, dt * 9)
     const long = (1 + FAST_LEN * this.fast) * (1 - SQUASH[0] * this.squash)
     const slim = (1 - FAST_WID * this.fast) * (1 - SQUASH[1] * this.squash)
@@ -1232,8 +1344,8 @@ export class Eyes {
     let near = Infinity
     for (let k = 0; k < NBUB; k++) near = Math.min(near, Math.hypot(bx[k] - s.x, by[k] - y) - br[k])
     this.near = near
-    // 小眼睛不會咬；長滿了要撞過來以前叫的那一下也不咬
-    if (near > 20 || this.state >= EYE.TAIL || this.g < 1 || (this.ram && this.state === EYE.WAKE)) return
+    // 小眼睛不會咬；要撞過來以前叫的那一下也不咬
+    if (near > 20 || this.state >= EYE.TAIL || this.g < 1 || this.coil) return
     const pose = w.pose()
     let best = Infinity
     let bk = 0

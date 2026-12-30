@@ -1,9 +1,17 @@
 /**
- * 井主怎麼畫（行為在 lord.ts，身體和斗篷的形狀在 lordcloth.ts）。造型照使用者給的參考圖：一個披著黃色破斗篷的東西，兜帽裡一片黑，
- * 捲捲的觸手從斗篷底下伸出來，脖子上掛一條用千眼做的項鍊（一顆一顆的眼睛串起來，墜子是一團）。
- *   平常：兜帽裡什麼都看不到，只有項鍊的眼睛在看你（顏色跟千眼一樣：綠 睡著、黃 在找；越瘋睜開越多顆）
- *   快瘋的時候：兜帽裡的紅眼睛露出來、牠身邊冒出一堆紅眼睛的幻象（Lord 的 lx、ly）
- * 試過、使用者不要的：圓腦袋加細觸鬚（像章魚）、只有一顆長滿牙的大頭、有手爪和翅膀的克蘇魯、平面的斗篷（轉身是壓扁再翻面）。
+ * 井主怎麼畫（行為在 lord.ts，身體和斗篷的形狀在 lordcloth.ts，觸手怎麼動在 lordarm.ts）。造型照使用者給的參考圖：一個披著破斗篷、戴著大兜帽的東西，
+ * 牠的頭是一顆燒著的眼球（魔戒那種：直直一條瞳孔，火一絲一絲往外燒），長長的觸手從斗篷底下伸出來，
+ * 脖子上掛一條用千眼做的項鍊（一顆一顆的眼睛串起來，墜子是一團；顏色跟千眼一樣：綠 睡著、黃 在找；越瘋睜開越多顆）。
+ *   平常：兜帽裡全黑，什麼都看不到
+ *   出手抓、瘋了、被撞了：黑暗裡先裂開一條直直的紅縫，再睜成一整顆眼睛（Lord 的 wake），火光照亮兜帽裡面；
+ *     越瘋瞳孔越大、火越紅，身邊冒出一堆紅眼睛的幻象（Lord 的 lx、ly）
+ *   出手抓：眼睛盯著船要去的地方，那裡開一圈紅眼睛（圈，借幻象的前幾隻）；四條觸手從斗篷底下射過去（strike），抓到就纏在船身上
+ *   撲空：眼睛、項鍊全部閉上。每被撞中一次破綻，項鍊的眼睛有三分之一再也睜不開：看得出還要撞幾次
+ *   沒解開牠的夢：項鍊的眼珠全部變紅、一顆一顆滑下來變成一隻千眼（Lord 的 HATCH），脖子上就空了
+ *   項鍊缺的眼睛（gem.ts）：在千眼的窩裡、浮在船頭上、飛回墜子都畫在這裡，跟項鍊同一種眼睛、鑲一圈金邊（跟千眼的眼睛才分得出來）。
+ *     還沒還回去的時候墜子正中間是空的；還了、牠要送船，整條項鍊從墜子往上一顆一顆睜開、變綠
+ * 試過、使用者不要的：圓腦袋加細觸鬚（像章魚）、只有一顆長滿牙的大頭、有手爪和翅膀的克蘇魯、平面的斗篷（轉身是壓扁再翻面）、
+ * 圓圓的一頂帽子、眼球一直亮著、觸手捲成一圈一圈的。
  *
  * 牠是立體的：斗篷和兜帽是一片一片的三角形，觸手、眼睛都有自己的前後（z，往鏡頭是正的），誰擋住誰看 z。
  * 光也照面向哪裡算：朝著光的那一面亮、皺摺裡面暗，轉身的時候明暗跟著走。
@@ -20,40 +28,36 @@ import { MAT } from '../grid'
 import { clamp, hash1, smoothstep, VNoise } from '../noise'
 import type { World } from '../world'
 import { BeastSkin, type Bounds } from './eyeskin'
-import { eyeAt, LIES, LORD, type Lord } from './lord'
-import { FC, FOLD, FR, HC, HOOD0, HR, LIP, type LordCloth, NVERT, REST, WARP } from './lordcloth'
+import { GEM, type Gem } from './gem'
+import { TRAIL } from './lair'
+import { ACT, LIES, LORD, type Lord, RING_N } from './lord'
+import { ARMS, girth, KNOTS, knotAt } from './lordarm'
+import { FC, FOLD, FR, HC, HEM_S, HOOD0, HR, LIP, type LordCloth, NVERT, REST, UNDER, WARP } from './lordcloth'
+import { BODY_MID } from './plan'
 
 const TAU = Math.PI * 2
 const mix = (a: number, b: number, k: number): number => a + (b - a) * k
+/** 項鍊斷掉以後，第 at 秒才鬆開的眼珠滑到墜子那裡幾成（越滑越快；還沒斷是 0） */
+const slid = (cut: number, at: number): number => clamp((cut - at) / 0.42, 0, 1) ** 2
 
-/**
- * 斗篷底下的觸手（一條跟著布的一欄，lordcloth.ts 的 LIMB；一左一右一對一對的，轉到哪邊都好看）：
- * 鑽出下襬以後往上斜多少（弧度）、露在外面多長、多粗、末端捲幾弧度（正的往上捲）、捲的那一面斜多少、會不會伸向船
- */
-const ARMS = [
-  [0.1, 42, 2.7, 5, 0.35, 1],
-  [0.1, 42, 2.7, 5, -0.35, 1],
-  [-0.05, 32, 2.8, 5, -0.3, 0],
-  [-0.05, 32, 2.8, 5, 0.3, 0],
-  [0.55, 34, 2.6, 4.8, 0.25, 0],
-  [0.55, 34, 2.6, 4.8, -0.25, 0],
-  [0, 32, 2.8, 4.8, 0.35, 0],
-  [0, 32, 2.8, 4.8, -0.35, 0],
-  [0.4, 28, 2.4, 4.6, 0.3, 0],
-  [0.4, 28, 2.4, 4.6, -0.3, 0],
-] as const
 /** 一條幾個點：斗篷裡面的、露在外面的 */
 const NIN = 10
 const NP = NIN + 18
+/** 露在外面的每個點在幾成長的地方（末端排得密一點），是 lordarm.ts 的哪幾個點各幾成（B 樣條：不照著每個點走，彎的地方才沒有角） */
+const OUT_U = Float64Array.from({ length: NP - NIN }, (_, q) => 1 - (1 - (q + 1) / (NP - NIN)) ** 1.45)
+const OUT_K = Int32Array.from(OUT_U, (u) => Math.min(KNOTS - 2, Math.floor(knotAt(u))))
+const OUT_W = Float64Array.from({ length: 4 * OUT_U.length }, (_, k) => {
+  const b = knotAt(OUT_U[k >> 2]) - OUT_K[k >> 2]
+  return [(1 - b) ** 3, 4 - 6 * b * b + 3 * b ** 3, 1 + 3 * b + 3 * b * b - 3 * b ** 3, b ** 3][k & 3] / 6
+})
 /** 從布的幾成高（0 領口、1 下襬）開始：在胸口裡面，布掀得再高也看不到頭 */
 const ARM_TOP = 0.24
-/** 斗篷裡面併成一束身體：每一條離中間多遠；靠近下襬以後離布的裡面多遠（公尺，再加上自己的粗細） */
+/** 斗篷裡面併成一束身體：每一條離中間多遠（公尺） */
 const TRUNK = 2.2
-const UNDER = 0.7
 const STALK = [4, 22] as const
 /** 兩顆吸盤隔多遠（除以那裡的粗細） */
 export const GAP = 1.3
-/** 吸盤那一面往鏡頭這邊偏一點：不然平平捲著的時候剛好在邊上，看不到 */
+/** 吸盤那一面往鏡頭這邊偏一點：不然平平伸著的時候剛好在邊上，看不到 */
 const FACE = 0.8
 /** 斗篷下面的有幾截、一共幾截（再加解夢的四條） */
 export const NBACK = ARMS.length * (NP - 1)
@@ -62,36 +66,58 @@ export const NSEG = NBACK + STALK[0] * (STALK[1] - 1)
 /** 項鍊：兩邊各幾顆、墜子（中間一顆大的、外面一圈） */
 const CHAIN = 7
 const CHARM = 7
-/** 兜帽裡的眼睛：在臉的哪裡（往牠的左手邊、往上）、一半多寬、往哪邊斜（兩隻大的往中間壓低，很兇）、多瘋才睜開 */
-const HOOD_EYES = [[2.35, 0.7, 2.1, -0.36, 0.55], [-2.35, 0.7, 2.1, 0.36, 0.58], [0, 3.7, 0.9, 0, 0.74], [2, -2.6, 0.8, -0.2, 0.8], [-2.1, -2.9, 0.9, 0.2, 0.84], [0.1, -4.4, 0.65, 0, 0.92]] as const
-/** 兜帽裡的眼睛離頭的中間多前面（剛好在帽緣裡面） */
-const FACE_F = 3.1
-/** 眼睛：解夢的四隻、幻象，然後（從第 NFRONT 隻開始）項鍊、兜帽裡的 */
-export const NFRONT = 4 + LIES
-export const NFACE = 2 * CHAIN + CHARM + HOOD_EYES.length
+/** 眼球（牠的頭）：離頭的中間多前面、多上面、多大一顆（公尺）。改大小要跟帽口一起改（lordcloth.ts 的 HOOD 第 4、6 排）：帽緣蓋住頭頂、下緣托住它 */
+export const BALL = { F: 0.4, V: 1.4, R: 6.4 } as const
+/**
+ * 眼球的火（除以半徑）：瞳孔一半多高；火苗填滿眼球和帽緣中間的縫（最多多遠；在眼球中間的前面多少：蓋過帽子裡面的布，帽緣還是擋得住它，不會透到帽子外面。
+ * 試過讓火舌竄出帽緣，蓋在布上像一塊一塊的紅斑）；雜訊的種子
+ */
+export const FIRE = { PH: 0.72, OUT: 0.22, FRONT: 0.25, SEED: 97 } as const
+/** 火的顏色，由暗到亮：紅、橘、橘黃、金黃，亮到多少換下一個。使用者要的是「紅色眼睛」：幾乎都是紅的，橘的只留給瞳孔的邊和最燙的幾絲（橘的一多，光暈疊上去整顆就變黃了） */
+export const FIRE_MAT = [MAT.BEAST_IRIS, MAT.LAVA, MAT.EMBER, MAT.MAGMA] as const
+export const FIRE_T = [0.7, 1.12, 1.32] as const
+/** 眼睛：幻象、項鍊缺的眼睛和掉在路上的小眼珠，然後（從第 NFRONT 隻開始）項鍊，最後一隻是眼球 */
+export const NFRONT = LIES + 1 + TRAIL
+export const NFACE = 2 * CHAIN + CHARM + 1
 export const NLOOK = NFRONT + NFACE
-/** 眼睛的種類（lid）：只有一條縫、千眼的泡泡、解夢的（有眼眶）；顏色（hot） */
-export const LID = { SLIT: 0, BUBBLE: 1, DREAM: 2 } as const
+/** 眼睛的種類（lid）：只有一條縫、千眼的泡泡、燒著的眼球、鑲金邊的泡泡；顏色（hot） */
+export const LID = { SLIT: 0, BUBBLE: 1, FIRE: 2, GEM: 3 } as const
 export const HOT = { YELLOW: 0, RED: 1, GREEN: 2 } as const
 
-/** GPU 版：在 u_data 裡佔幾個像素：身體 3 個、一截 4 個、一隻眼睛 3 個、網子的一個點 2 個 */
-export const LORD_AT = { BODY: 0, SEG: 3, LOOK: 3 + 4 * NSEG, MESH: 3 + 4 * NSEG + 3 * NLOOK } as const
+/** GPU 版：在 u_data 裡佔幾個像素：身體 4 個、一截 4 個、一隻眼睛 3 個、網子的一個點 2 個 */
+export const LORD_AT = { BODY: 0, SEG: 4, LOOK: 4 + 4 * NSEG, MESH: 4 + 4 * NSEG + 3 * NLOOK } as const
 export const LORD_TEX = LORD_AT.MESH + 2 * NVERT
 /** z → 深度：DEPTH[0] - DEPTH[1] × z（夾在 ±DEPTH[2] 公尺；比所有小東西都近） */
 export const DEPTH = [0.465, 0.0005, 88] as const
-/** 解夢的觸手、幻象、解夢的眼睛一律在前面 */
+/** 船在多前面：身體在船後面，抓船的觸手繞到船前面的那一段蓋得住船 */
+export const Z_SHIP = 40
+/** 解夢的觸手、幻象一律在前面 */
 const Z_STALK = 60
 const Z_LIE = 70
-const Z_DREAM = 80
+/** 項鍊缺的眼睛：在窩裡（船從前面經過）、浮在船頭上（蓋得住船）有多前面；多大一顆（公尺；墜子正中間那顆是 CENTER），還有掉在路上的小眼珠 */
+const Z_GEM = [20, 56] as const
+const CENTER = 2.4
+const GEM_R = 3
+const BEAD_R = 1.4
+/** 離船幾公尺以外的不用畫（左右、上下）：比最大的畫面再大一點 */
+const GEM_FAR = [150, 120] as const
+/** 岩石算多前面（取 2 的次方：zb 是 Float32Array，才比得到一模一樣）；負的是海水 */
+const ROCK_Z = 2 ** 30
+/**
+ * 射出去的四條：末端落在圈的中間旁邊哪裡（公尺）、中段往上（正的）還是往下拱多少（除以全長）：上下包過去，像一隻手合起來。
+ * 抓到以後各纏在船身的哪裡（離船的中間往前幾公尺）
+ */
+const CLAW = [
+  [-7, 4, 0.24, -11],
+  [6, -4.5, -0.26, -3.5],
+  [7, 5, 0.12, 4],
+  [-5, -5, -0.13, 11],
+] as const
+/** 纏在船上的那一段從第幾成開始、繞幾圈、離船的中間多遠（上下、前後） */
+const COIL = { AT: 0.5, TURN: 1.15, RY: 6, RZ: 13 } as const
 
 /** 布的髒污、破洞用的雜訊種子 */
 export const CLOTH_SEED = [95, 96] as const
-/** 眼睛的各部分，除以眼睛一半寬：虹膜、瞳孔（左右、上下）、眼眶（左右、上下） */
-export const EYE = { IRIS: 0.5, PX: 0.35, PY: 0.115, SX: 1.2, SY: 0.86 } as const
-/** 解夢的眼睛：要一眼看得出牠在看哪裡，所以眼珠縮成這個倍率、動得比較遠 */
-export const WIDE = 0.68
-/** 解夢的眼睛一半多寬（公尺） */
-const DREAM_R = 6.4
 
 /** 現在的姿勢。一截觸手：頭尾在哪裡、多粗、從根算起第幾顆吸盤、這一截有幾顆、多亮、花紋的先後、吸盤朝哪裡、出現幾成 */
 export class LordPose implements Bounds {
@@ -99,13 +125,20 @@ export class LordPose implements Bounds {
   x1 = 0
   y0 = 0
   y1 = 0
-  /** 出現幾成；整隻自己發的光多亮；觸手的光跑到哪裡（一圈）；多瘋才有的紅光；船在哪裡（探照燈從那裡照過來） */
+  /** 出現幾成；整隻自己發的光多亮；觸手的光跑到哪裡（一圈）；船在哪裡（探照燈從那裡照過來） */
   show = 0
   lum = 1
   pulse = 0
-  ember = 0
+  /** 眼球睜開幾成；燒得多旺、在哪裡：照亮兜帽裡面、帽緣 */
+  wake = 0
+  fire = 0
+  fx = 0
+  fy = 0
+  fz = 0
   tx = 0
   ty = 0
+  /** 前面那四條現在是夢裡的（stalk）：在最前面，岩石也擋不住（不然醒來的時候，眼睛外面的岩石一亮回來觸手就被切掉一截） */
+  front = false
   /** 自己發的光像是從哪裡照的：前面、上面、靠船的那一邊 */
   kx = 0
   ky = 0
@@ -155,8 +188,11 @@ export class LordPose implements Bounds {
   private readonly wx = new Float64Array(NP)
   private readonly wy = new Float64Array(NP)
   private readonly wz = new Float64Array(NP)
-  private readonly at = { x: 0, y: 0 }
   private readonly v = new Float64Array(6)
+  /** 墜子正中間在哪裡 */
+  private cx = 0
+  private cy = 0
+  private cz = 0
 
   private grow(x: number, y: number, r: number): void {
     this.x0 = Math.min(this.x0, x - r)
@@ -172,20 +208,17 @@ export class LordPose implements Bounds {
     this.x0 = this.y0 = Infinity
     this.x1 = this.y1 = -Infinity
     this.n = 0
-    // 關著燈、眼睛適應黑暗以後看得最清楚（跟千眼一樣）；越瘋牠越亮
-    this.lum = Math.max(0.6 + 0.4 * smoothstep(0, 1, w.lampOn ? 0 : Math.max(w.dark, 0.35)), 0.6 + 0.55 * smoothstep(0.3, 0.9, L.eyes))
+    // 關著燈、眼睛適應黑暗以後看得最清楚（跟千眼一樣）；越瘋斗篷越沉進黑暗裡，只剩眼球在燒
+    this.lum = (0.6 + 0.4 * smoothstep(0, 1, w.lampOn ? 0 : Math.max(w.dark, 0.35))) * (1 - 0.35 * smoothstep(0.4, 0.95, L.eyes))
     this.pulse = (t * 2.1) % TAU
     this.show = show
     this.tx = tx
     this.ty = ty
-    // 被撞的那一下也會露出紅眼睛
-    const mad = Math.max(L.eyes, t - L.ramT < 2 ? 1 : 0)
-    this.ember = smoothstep(0.5, 1, mad)
     if (show > 0.02) {
-      if (!C.ready) C.step(t, 0, L.x, L.y, tx, ty, L.eyes)
+      if (!C.ready) C.step(t, 0, L.x, L.y, tx, ty, L.eyes, L.reach)
       // 先有布的樣子，觸手跟著布排好，布再披到觸手上
       const fresh = C.weave(t)
-      for (let n = 0; n < ARMS.length; n++) this.tentacle(L, C, t, n, show, fresh)
+      for (let n = 0; n < ARMS.length; n++) this.tentacle(L, C, n, show, fresh)
       if (fresh) C.finish(t)
       const { px, py } = C
       let x0 = Infinity
@@ -209,78 +242,164 @@ export class LordPose implements Bounds {
     this.kx = kx * q
     this.ky = 0.5 * q
     this.kz = 0.66 * q
-    for (let n = 0; n < STALK[0]; n++) this.stalk(L, t, n)
+    const strike = L.arm > 0.02 && show > 0.02
+    this.front = !strike && L.grip > 0.02
+    for (let n = 0; n < STALK[0]; n++) {
+      if (strike) this.strike(L, C, t, n)
+      else this.stalk(L, t, n)
+    }
 
     // ── 眼睛 ──
-    const wrong = t - L.wrongT < 0.45 ? HOT.RED : HOT.YELLOW
-    for (let k = 0; k < 4; k++) {
-      eyeAt(k, L.grip, this.at)
-      const a = L.gaze[k]
-      // 眼珠稍微晃一下，看起來是活的
-      const j = 0.03 * Math.sin(t * 2.3 + 2 * k)
-      this.look(k, tx + this.at.x, ty + this.at.y, Z_DREAM, DREAM_R, L.lids, 0.58 * Math.cos(a) + j, 0.3 * Math.sin(a), 1.15, LID.DREAM, wrong, smoothstep(0.7, 1, L.grip))
-    }
-    // 幻象：看著船
+    this.ball(L, C, t, L.lookX, L.lookY, show)
+    const br = this.er[NLOOK - 1]
+    // 幻象：看著船。蓋到眼球的淡掉：那是牠的頭，不能被擋住
     for (let k = 0; k < LIES; k++) {
       const dx = tx - L.lx[k]
       const dy = ty - L.ly[k]
       const q = Math.hypot(dx, dy) || 1
-      this.ea[4 + k] = 0.5 * hash1(k, 553) - 0.25
-      this.look(4 + k, L.lx[k], L.ly[k], Z_LIE + 0.1 * k, L.lr[k], L.lo[k], (0.36 * dx) / q, (0.18 * dy) / q, 0.85, LID.SLIT, HOT.RED, L.lo[k])
+      this.ea[k] = 0.5 * hash1(k, 553) - 0.25
+      const off = show > 0.02 ? smoothstep(br + L.lr[k], 1.5 * br + 1.3 * L.lr[k], Math.hypot(L.lx[k] - this.fx, L.ly[k] - this.fy)) : 1
+      // 圍成圈的：半睜著也要亮，一眼就要看到
+      const on = k < RING_N && L.ring > 0 ? Math.min(1, 4 * L.lo[k]) : L.lo[k] * off
+      this.look(k, L.lx[k], L.ly[k], Z_LIE + 0.1 * k, L.lr[k], L.lo[k], (0.36 * dx) / q, (0.18 * dy) / q, k < RING_N && L.ring > 0 ? 1.1 : 0.85, LID.SLIT, HOT.RED, on)
     }
-    this.jewel(L, C, t, tx, ty, show, mad)
+    this.jewel(L, C, t, tx, ty, show)
+    this.lost(L, w, t, show)
   }
 
-  /** 掛在身上的：項鍊（貼著布、跟著布動）、兜帽裡的紅眼睛（跟著頭轉） */
-  private jewel(L: Lord, C: LordCloth, t: number, tx: number, ty: number, show: number, mad: number): void {
+  /** 項鍊缺的眼睛、掉在路上的小眼珠 */
+  private lost(L: Lord, w: World, t: number, show: number): void {
+    const G = L.gem
+    this.ef.fill(0, LIES, NFRONT)
+    if (!G || G.state === GEM.BACK) return
+    // 夢裡只剩船和轉盤
+    const fade = G.fade * (1 - smoothstep(0, 0.5, L.veil))
+    const home = G.state === GEM.HOME
+    // 吸過來的時候從船後面繞到前面；飛回墜子（牠出現了才飛得過去）
+    const pull = home ? 0 : smoothstep(0.1, 0.5, t - G.takeT)
+    const k = show > 0.02 ? G.fly : 0
+    const lum = (1.05 + 0.15 * Math.sin(t * 2.3)) / this.lum
+    const x = mix(G.x, this.cx, k)
+    const y = mix(G.y, this.cy, k)
+    if (this.close(w, x, y)) this.look(LIES, x, y, mix(mix(Z_GEM[0], Z_GEM[1], pull), this.cz, k), mix(GEM_R, CENTER, k), G.open * this.blink(t, 3.7), G.gx, G.gy, lum, LID.GEM, HOT.GREEN, fade)
+    // 小眼珠：看著下一顆，最後一顆看著大的；大的拿走以後一顆一顆闔上
+    const trail = G.lair?.gem?.trail
+    const gone = home ? 0 : t - G.takeT
+    if (!trail || gone > 3) return
+    for (let i = 0; i < trail.length; i++) {
+      const p = trail[i]
+      if (!this.close(w, p.x, p.y)) continue
+      const to = trail[i + 1] ?? G.lair!.gem!
+      const d = Math.hypot(to.x - p.x, to.y - p.y) || 1
+      const shut = smoothstep(0, 0.5, gone - 0.25 * (trail.length - 1 - i))
+      const py = p.y + 0.6 * Math.sin(t * 0.8 + 2 * i)
+      this.look(LIES + 1 + i, p.x + 0.4 * Math.sin(t * 0.55 + i), py, Z_GEM[0], BEAD_R, mix(0.8 * this.blink(t, i), 0.04, shut), (0.4 * (to.x - p.x)) / d, (0.4 * (to.y - p.y)) / d, lum, LID.BUBBLE, HOT.GREEN, 1 - smoothstep(0.6, 1, shut))
+    }
+  }
+
+  private close(w: World, x: number, y: number): boolean {
+    return Math.abs(x - w.sub.x) < GEM_FAR[0] && Math.abs(y - w.sub.y - BODY_MID) < GEM_FAR[1]
+  }
+
+  /** 偶爾眨一下眼（1 = 睜著） */
+  private blink(t: number, k: number): number {
+    const h = hash1(Math.floor(k * 10), 554)
+    const u = t / (3.4 + 3 * h) + 7 * h
+    const c = u - Math.floor(u)
+    return 1 - 0.95 * smoothstep(0, 0.018, c) * (1 - smoothstep(0.028, 0.055, c))
+  }
+
+  /** 項鍊：掛在兜帽外面，貼著布、跟著布動 */
+  private jewel(L: Lord, C: LordCloth, t: number, tx: number, ty: number, show: number): void {
     const { v } = this
     const d = Math.hypot(tx - C.bx, ty - C.by) || 1
     const gx = (tx - C.bx) / d
     const gy = (ty - C.by) / d
     const on = show > 0.02
-    for (let k = 0; k < 2 * CHAIN; k++) {
-      // 從脖子兩邊垂下來
-      const h = ((k % CHAIN) + 0.4) / (CHAIN + 0.35)
-      if (on) C.onCloth((k < CHAIN ? 1 : -1) * (1.2 - 1.02 * h), 0.09 + 0.17 * h ** 0.85, 0.35, v)
-      this.bead(L, t, k, v[0], v[1], v[2] + 0.4, 0.82, gx, gy, show)
-    }
+    // 斷掉多久了（還沒斷是負的）：眼珠一顆一顆順著鍊子滑到墜子那裡、越滑越快，墜子變成千眼的頭（Eyes.hatch）
+    const cut = t - L.cutT
     // 墜子：一團千眼，輕輕晃
-    if (on) C.onCloth(0.07 * Math.sin(t * 0.8), 0.31, 1.3, v)
+    if (on) C.onHood(0.5 * Math.sin(t * 0.8), 35, 0.9, v)
     const cx = v[0]
     const cy = v[1]
     const cz = v[2]
+    // 還了眼睛以後（不是無限大）過了多久
+    const G = L.gem
+    const back = G?.glad ? t - G.backT : -Infinity
+    for (let k = 0; k < 2 * CHAIN; k++) {
+      // 掛在兜帽外面，從脖子兩邊垂下來
+      const h = ((k % CHAIN) + 0.4) / (CHAIN + 0.35)
+      if (on) C.onHood((k < CHAIN ? 1 : -1) * (17 - 14.5 * h), 23 + 9 * h ** 1.3, 0.55, v)
+      const q = slid(cut, 0.1 + 0.16 * (CHAIN - 1 - (k % CHAIN)))
+      this.bead(L, t, k, mix(v[0], cx, q), mix(v[1], cy, q), mix(v[2] + 0.4, cz + 2, q), 0.82, gx, gy, q < 1 ? show : 0, back - 0.3 - 0.09 * (CHAIN - 1 - (k % CHAIN)))
+    }
     const c = Math.cos(C.yaw)
     const s = Math.sin(C.yaw)
     for (let k = 0; k < CHARM; k++) {
       const last = k === CHARM - 1
       const a = (k / (CHARM - 1)) * TAU + 0.3 + 0.12 * Math.sin(t * 0.7)
       const r = last ? 0 : 3 + 0.15 * Math.sin(t * 1.3 + 2 * k)
-      const l = r * Math.cos(a)
-      this.bead(L, t, 2 * CHAIN + k, cx - s * l + (last ? 0.9 * c : 0), cy + r * Math.sin(a), cz + c * l + (last ? 0.9 * s : 0) + 0.5, last ? 2.4 : 1.3 + 0.25 * hash1(k, 551), gx, gy, show)
-    }
-    // 兜帽裡的紅眼睛
-    const wide = Math.max(0.25, Math.sin(C.head))
-    for (let k = 0; k < HOOD_EYES.length; k++) {
-      const [l, u, r, tilt, at] = HOOD_EYES[k]
-      const o = smoothstep(at, at + 0.12, mad)
-      const i = NFRONT + 2 * CHAIN + CHARM + k
-      if (on) {
-        const e = C.headTo(FACE_F, u, l)
-        C.see(e[0], e[1], e[2], v)
-      }
-      this.ea[i] = tilt
-      this.es[i] = wide
-      this.look(i, v[0], v[1], v[2], r, o * (0.9 + 0.1 * Math.sin(t * 0.9 + k)), 0.3 * gx, 0.14 * gy, 1.6, LID.SLIT, HOT.RED, show * o)
+      const q = last ? (cut > 0 ? 1 : 0) : slid(cut, 0.05 * k)
+      const l = r * Math.cos(a) * (1 - q)
+      const x = cx - s * l + (last ? 0.9 * c : 0)
+      const y = cy + r * Math.sin(a) * (1 - q)
+      const z = cz + c * l + (last ? 0.9 * s : 0) + 0.5
+      // 正中間那顆：這一關它掉在千眼的窩裡的話，還回去以前是空的；還回去的那顆鑲著金邊
+      this.bead(L, t, 2 * CHAIN + k, x, y, z, last ? CENTER : 1.3 + 0.25 * hash1(k, 551), gx, gy, q < 1 && !(last && G && G.state !== GEM.BACK) ? show : 0, back - (last ? 0 : 0.12 + 0.03 * k))
+      if (!last) continue
+      if (G) this.lid[NFRONT + 2 * CHAIN + k] = LID.GEM
+      this.cx = x
+      this.cy = y
+      this.cz = z
     }
   }
 
-  /** 項鍊的一顆（千眼的泡泡）：睡著的時候半閉、發綠；越瘋睜開越多顆、變黃（紅的留給兜帽裡的和幻象） */
-  private bead(L: Lord, t: number, k: number, x: number, y: number, z: number, r: number, gx: number, gy: number, fade: number): void {
+  /** 眼球：真的一顆球，跟著頭轉（帽緣擋得住它）。眼珠盯著 (tx, ty)，可是一直往鏡頭這邊偏：照真的方向看的話，側面只剩一條邊。閉著的時候不畫，兜帽裡就是黑的 */
+  private ball(L: Lord, C: LordCloth, t: number, tx: number, ty: number, show: number): void {
+    const { v } = this
+    const mad = Math.max(L.eyes, t - L.ramT < 2 ? 1 : 0)
+    let r: number = BALL.R
+    if (show > 0.02) {
+      const e = C.headTo(BALL.F, BALL.V, 0)
+      r *= C.see(e[0], e[1], e[2], v)
+    }
+    const d = Math.hypot(tx - v[0], ty - v[1]) || 1
+    const o = (this.wake = L.wake)
+    const gx = (0.45 * (tx - v[0])) / d + 0.02 * Math.sin(t * 7.3)
+    const gy = (0.4 * (ty - v[1])) / d + 0.015 * Math.sin(t * 9.1)
+    // 火一直在跳。它是自己燒的，開著燈也一樣亮（put 會乘 lum，先除掉）
+    // 盯上船的那一下燒得特別旺
+    const flare = Math.exp(-4 * Math.max(0, t - L.aimT))
+    const lum = ((0.93 + 0.07 * Math.sin(t * 11.3) * Math.sin(t * 7.1 + 1)) * (1 + 0.25 * flare)) / this.lum
+    this.fire = (0.95 + 0.35 * smoothstep(0.4, 0.9, mad) + 0.5 * flare) * lum * o * o
+    this.fx = v[0]
+    this.fy = v[1]
+    this.fz = v[2]
+    const i = NLOOK - 1
+    // 現在幾秒：火的雜訊用（繞一圈才不會越來越大、算不準）；es 是火多黃：越瘋越紅
+    this.ea[i] = t % 4096
+    this.es[i] = 0.52 - 0.08 * smoothstep(0.5, 0.95, mad)
+    // 越瘋瞳孔張越大：發瘋的時候畫面有疊影（platform/webgl.ts 的 u_haze），細細一條會被旁邊的火蓋掉
+    this.look(i, v[0], v[1], v[2], r, mix(0.13, 0.24, smoothstep(0.35, 0.95, mad)) * smoothstep(0.15, 1, o), gx, gy, lum, LID.FIRE, HOT.RED, o > 0 ? show : 0)
+  }
+
+  /** 項鍊的一顆（千眼的泡泡）：睡著的時候半閉、發綠；越瘋睜開越多顆、變黃（紅的留給眼球和幻象）。glad：眼睛還回去、輪到這一顆亮起來以後過了幾秒 */
+  private bead(L: Lord, t: number, k: number, x: number, y: number, z: number, r: number, gx: number, gy: number, fade: number, glad: number): void {
     const h = hash1(k, 552)
-    const hot = L.eyes > 0.03 + 0.4 * h ? HOT.YELLOW : HOT.GREEN
+    // 被撞中一次破綻，三分之一的眼睛就再也睜不開；撲空沒力的時候全部閉上
+    // 要變成千眼追你了（Lord.HATCH）：全部醒過來、變紅，跟追過來的千眼一樣
+    const mad = L.state === LORD.HATCH
+    const dead = !mad && (k * 5) % 3 < L.hits
+    const hot = mad ? HOT.RED : !dead && L.eyes > 0.03 + 0.4 * h ? HOT.YELLOW : HOT.GREEN
     const u = t / (4 + 4 * h) + 7 * h
     const blink = 1 - smoothstep(0, 0.02, u - Math.floor(u)) * (1 - smoothstep(0.03, 0.06, u - Math.floor(u)))
-    this.look(NFRONT + k, x, y, z, r, hot === HOT.GREEN ? 0.42 : blink, 0.34 * gx, 0.34 * gy, 1, LID.BUBBLE, hot, fade)
+    if (glad > 0) {
+      // 一下子睜大、閃一下，再慢慢放鬆
+      const q = smoothstep(0, 0.18, glad)
+      this.look(NFRONT + k, x, y, z, r, mix(0.42, blink, q), 0.34 * gx, 0.34 * gy, (1 + 0.9 * q * Math.exp(-2.2 * glad)) / this.lum, LID.BUBBLE, HOT.GREEN, fade)
+      return
+    }
+    this.look(NFRONT + k, x, y, z, r, mix(hot === HOT.GREEN ? 0.42 : blink, 0.05, dead ? 1 : L.lull), 0.34 * gx, 0.34 * gy, 1, LID.BUBBLE, hot, fade)
   }
 
   private look(i: number, x: number, y: number, z: number, r: number, open: number, gx: number, gy: number, lum: number, lid: number, hot: number, fade: number): void {
@@ -337,24 +456,16 @@ export class LordPose implements Bounds {
 
   /**
    * 斗篷底下的一條觸手。裡面那一段：從胸口開始，十條併成一束往下，越靠近下襬越貼著布的裡面（跟著同一欄布動，所以不會穿過去）；
-   * 鑽出下襬以後：先順著原本的方向，再往外伸、捲起來，越靠近末端彎得越急（點也排得越密，捲起來才是圓的）。
-   * reach 越大越往船伸、末端捲得越少。吸盤在捲起來的那一面（裡面）
+   * 鑽出下襬以後照 lordarm.ts 算好的樣子（在水裡拖的繩子）。吸盤在裡面、底下那一面，伸向船的那兩條朝著船
    */
-  private tentacle(L: Lord, C: LordCloth, t: number, n: number, fade: number, fresh: boolean): void {
+  private tentacle(L: Lord, C: LordCloth, n: number, fade: number, fresh: boolean): void {
     const { px, py, pz, pk, pr, wx, wy, wz, v } = this
-    const [el, length, w0, coil, tilt, far] = ARMS[n]
-    const f1 = hash1(n, 531) * TAU
-    const f2 = hash1(n, 532) * TAU
-    const m = coil > 0 ? 1 : -1
+    const [, w0, , far] = ARMS[n]
     // ── 斗篷裡面 ──
-    const { guide: G, guideN: N, core } = C
+    const { guide: G, guideN: N, core, arms: S } = C
     let x = 0
     let y = 0
     let z = 0
-    // 上一個點到這個點的方向
-    let tx = 0
-    let ty = 0
-    let tz = 0
     for (let q = 0; q < NIN; q++) {
       const s = ARM_TOP + ((1 - ARM_TOP) * q) / (NIN - 1)
       const a = s * (FR - 1)
@@ -375,106 +486,79 @@ export class LordPose implements Bounds {
       const r = w0 * (1.08 - 0.08 * s)
       const k = smoothstep(0.3, 1, s)
       const h = (1 - k) * Math.min(1, TRUNK / (Math.hypot(gx, gy, gz) || 1)) + k
-      const x0 = x
-      const y0 = y
-      const z0 = z
       x = mx + gx * h - nx * (r + UNDER) * k
       y = my + gy * h - ny * (r + UNDER) * k
       z = mz + gz * h - nz * (r + UNDER) * k
-      tx = x - x0
-      ty = y - y0
-      tz = z - z0
       px[q] = x
       py[q] = y
       pz[q] = z
       pr[q] = r
       pk[q] = 0.12 + 0.88 * smoothstep(0.62, 1, s)
-      wx[q] = m * nx
-      wy[q] = m * ny
-      wz[q] = m * nz
+      wx[q] = -nx
+      wy[q] = -ny
+      wz[q] = -nz
     }
-    const tl = Math.hypot(tx, ty, tz) || 1
-    tx /= tl
-    ty /= tl
-    tz /= tl
     // ── 露在外面 ──
-    // 下襬的邊在哪裡、往哪邊是外面：先從底下過了邊才往外彎，之後一直待在外面，捲回來也不會戳到布
-    const hy = G[3 * (n * FR + FR - 1) + 1]
-    const ox = C.hemN[2 * n]
-    const oz = C.hemN[2 * n + 1]
-    const wait = clamp((w0 + UNDER - (hy - y)) / Math.max(0.3, -ty), 0, 5) / length
-    // 往外的方向；正對、背對鏡頭的往左右偏：捲起來才看得到側面，不是一根直直的
-    const ax = ox + 0.3 * tx
-    const az = oz + 0.3 * tz
-    const al = Math.hypot(ax, az) || 1
-    const A = Math.atan2((0.5 * az) / al, (ax + 0.8 * C.swing[n] * Math.abs(az)) / al) + 0.14 * Math.sin(t * 0.41 + f2)
-    // 正在從一邊甩到另一邊：垂下去從底下過，不要舉在鏡頭前面
-    const pass = (1 - C.swing[n] * C.swing[n]) * Math.abs(az / al)
-    // 游動的時候被水往後帶；在身體前面的不要舉太高，會擋住項鍊
-    const E = mix(clamp(el + clamp(-0.035 * C.rise, -0.7, 0.7), -1.2, 1.2 - 1.6 * smoothstep(0.1, 0.5, Math.sin(A))), -1.1, pass)
-    const bx = Math.cos(E) * Math.cos(A) - 0.03 * C.run
-    const by = Math.sin(E)
-    const bz = Math.cos(E) * Math.sin(A)
-    // 船在外面那一邊才伸過去：在頭頂上的話會穿過自己的斗篷
-    const sx = L.tx - x
-    const reach = far * L.reach * smoothstep(0.1, 0.5, (sx * ox - z * oz) / (Math.hypot(sx, L.ty - y, z) || 1))
-    const c = coil * (1 - 0.6 * reach) * (1 - 0.45 * pass) * (1 + 0.14 * Math.sin(t * 0.55 + f1))
-    // 送船的時候兩條都從底下托著
-    const gy = L.ty + (n === 0 && L.state !== LORD.CARRY ? 8 : -8)
-    let u0 = 0
+    const at = n * KNOTS
+    // 根部跟裡面那一段差一點點（那邊照細的網子算）：往末端慢慢消掉，接起來才沒有折角
+    const ex = x - S.x[at]
+    const ey = y - S.y[at]
+    const ez = z - S.z[at]
+    let sx = wx[NIN - 1]
+    let sy = wy[NIN - 1]
+    let sz = wz[NIN - 1]
     for (let q = NIN; q < NP; q++) {
-      const u = 1 - (1 - (q - NIN + 1) / (NP - NIN)) ** 1.45
-      const bend = smoothstep(wait, wait + 0.36, u)
-      let dx = tx + (bx - tx) * bend
-      let dy = ty + (by - ty) * bend
-      let dz = tz + (bz - tz) * bend
-      const k = reach * smoothstep(wait, wait + 0.36, u) * (1 - smoothstep(0.68, 0.92, u))
-      if (k > 0) {
-        const ax = L.tx - x
-        const ay = gy - y
-        const d = Math.hypot(ax, ay, z) || 1
-        dx += (ax / d - dx) * k
-        dy += (ay / d - dy) * k
-        dz += (-z / d - dz) * k
+      const o = q - NIN
+      const u = OUT_U[o]
+      const k = 1 - smoothstep(0, 0.35, u)
+      const x0 = x
+      const y0 = y
+      const z0 = z
+      x = ex * k
+      y = ey * k
+      z = ez * k
+      for (let e = 0; e < 4; e++) {
+        const i = OUT_K[o] + e - 1
+        const w = OUT_W[4 * o + e]
+        // 頭尾各多一個點，照最後兩個往外延長
+        const a = at + clamp(i, 0, KNOTS - 1)
+        x += w * S.x[a]
+        y += w * S.y[a]
+        z += w * S.z[a]
+        if (i < 0 || i >= KNOTS) {
+          const b = i < 0 ? a + 1 : a - 1
+          x += w * (S.x[a] - S.x[b])
+          y += w * (S.y[a] - S.y[b])
+          z += w * (S.z[a] - S.z[b])
+        }
       }
-      const p = Math.hypot(dx, dy, dz) || 1
-      dx /= p
-      dy /= p
-      dz /= p
-      // 往哪邊彎：往上，再繞著自己斜一點；g 是彎的軸
-      const cb = Math.cos(tilt)
-      const sb = Math.sin(tilt)
-      const h = 1 / Math.sqrt(Math.max(0.02, 1 - dy * dy))
-      const ex = (-dx * dy * cb - dz * sb) * h
-      const ey = (1 - dy * dy) * h * cb
-      const ez = (-dz * dy * cb + dx * sb) * h
-      const gx = (-dz * cb + dx * dy * sb) * h
-      const gyy = -(1 - dy * dy) * h * sb
-      const gz = (dx * cb + dz * dy * sb) * h
-      const a1 = 0.5 * u * Math.sin(t * 0.7 + f1 - u * 4.2) + 0.2 * u * Math.sin(t * 1.25 + f2 - u * 7) + c * (0.25 * u * u + 0.75 * u ** 4)
-      const a2 = 0.5 * u * Math.sin(t * 0.52 + f2 - u * 3)
-      const c1 = Math.cos(a1)
-      const s1 = Math.sin(a1)
-      const c2 = Math.cos(a2)
-      const s2 = Math.sin(a2)
-      const step = length * (u - u0)
-      x += ((dx * c1 + ex * s1) * c2 + gx * s2) * step
-      y += ((dy * c1 + ey * s1) * c2 + gyy * s2) * step
-      z += ((dz * c1 + ez * s1) * c2 + gz * s2) * step
-      u0 = u
-      const r = w0 * (1 - u) ** 0.75 + 0.14
-      if (u > wait && C.shove(x, y, z, r + 1.8, v)) {
-        x = v[0]
-        z = v[1]
+      // 吸盤朝哪裡：一截一截順著轉過去，才不會忽然翻面
+      const l = 1 / (Math.hypot(x - x0, y - y0, z - z0) || 1)
+      const dx = (x - x0) * l
+      const dy = (y - y0) * l
+      const dz = (z - z0) * l
+      if (far > 0) {
+        const d = (0.5 * L.reach) / (Math.hypot(L.tx - x, L.ty - y, z) || 1)
+        sx += (L.tx - x) * d
+        sy += (L.ty - y) * d
+        sz -= z * d
       }
+      const c = sx * dx + sy * dy + sz * dz
+      sx -= dx * c
+      sy -= dy * c
+      sz -= dz * c
+      const h = 1 / (Math.hypot(sx, sy, sz) || 1)
+      sx *= h
+      sy *= h
+      sz *= h
       px[q] = x
       py[q] = y
       pz[q] = z
-      pr[q] = r
+      pr[q] = girth(w0, u)
       pk[q] = 1
-      wx[q] = m * (ex * c1 - dx * s1)
-      wy[q] = m * (ey * c1 - dy * s1)
-      wz[q] = m * (ez * c1 - dz * s1)
+      wx[q] = sx
+      wy[q] = sy
+      wz[q] = sz
     }
     if (fresh) for (let q = 0; q < NP - 1; q++) C.drape(px[q], py[q], pz[q], pr[q], px[q + 1], py[q + 1], pz[q + 1], pr[q + 1], q < NIN)
     for (let q = 0; q < NP; q++) {
@@ -482,24 +566,103 @@ export class LordPose implements Bounds {
       px[q] = v[0]
       py[q] = v[1]
     }
-    this.put(NP, f1, fade)
+    this.put(NP, hash1(n, 531) * TAU, fade)
   }
 
-  /** 解夢：從畫面外面伸進來的觸手，尾端各一隻眼睛 */
-  private stalk(L: Lord, t: number, n: number): void {
-    const { px, py, pz, pk, pr, wx, wy, wz, at } = this
+  /**
+   * 出手抓的四條：從斗篷底下鑽出來，上下包過去，末端落在圈的中間（L.arm 是伸出去幾成）。
+   * 瞄準的時候只伸出一截、繃得發抖；撲空了軟軟地垂下去；抓到了纏在船身上（繞到船前面的那一段蓋住船）
+   */
+  private strike(L: Lord, C: LordCloth, t: number, n: number): void {
+    const { px, py, pz, pk, pr, wx, wy, wz, v } = this
     const N = STALK[1]
-    eyeAt(n, L.grip, at)
-    // 從哪裡伸進來：每一隻都斜斜的，四條看起來像繞著船轉
-    const [rx, ry] = ROOTS[n]
-    const g = smoothstep(0, 1, Math.min(1, L.grip))
-    const dx = at.x - rx
-    const dy = at.y - ry
-    const d = Math.hypot(dx, dy)
-    const side = hash1(n, 535) < 0.5 ? -1 : 1
+    const [ex, ey, bend, at] = CLAW[n]
+    // 根部：跟著斗篷底下那條觸手的根
+    const A = C.arms
+    const zr = A.z[n * KNOTS]
+    C.see(A.x[n * KNOTS], A.y[n * KNOTS], zr, v)
+    const rx = v[0]
+    const ry = v[1]
+    const held = L.state === LORD.GRAB
+    const wrap = held ? smoothstep(0, 0.22, t - L.grabT) : 0
+    const aiming = L.act === ACT.AIM
+    const limp = L.act === ACT.OPEN ? 1 - Math.exp(-2.2 * (t - L.missT)) : 0
+    const tx = held ? L.tx : L.aimX
+    const ty = held ? L.ty : L.aimY
+    const dir = tx < rx ? -1 : 1
+    const dx = tx + dir * ex - rx
+    const dy = ty + ey - ry
+    const d = Math.hypot(dx, dy) || 1
+    // 中段拱起來的地方（二次曲線的控制點）；射到底的時候拉直一點
+    const bow = bend * d * (1.25 - 0.45 * L.arm)
+    const mx = 0.5 * dx - (dir * dy * bow) / d
+    const my = 0.5 * dy + (dir * dx * bow) / d
+    // 纏在船上：從船的哪裡開始繞、上面那幾條往下繞、下面的往上
+    const hx = L.tx + at
+    const up = bend > 0 ? 1 : -1
     for (let q = 0; q < N; q++) {
       const s = q / (N - 1)
-      const bow = Math.sin(Math.PI * s) * (6 + 3 * Math.sin(t * 0.8 + 1.7 * n)) + 5 * s * (1 - s) * Math.sin(s * 9 - t * 1.6 + n)
+      const a = s * Math.min(1, L.arm)
+      const b = 2 * a * (1 - a)
+      const shake = aiming ? 0.5 * s * Math.sin(t * 34 + 2 * n + 5 * s) : 0
+      let x = rx + b * mx + a * a * dx + shake
+      let y = ry + b * my + a * a * dy + 0.7 * shake - limp * 15 * s * s + 1.6 * s * Math.sin(5 * s - 3 * t + n) * (0.3 + limp)
+      let z = zr + (Z_STALK - zr) * Math.min(1, 1.6 * a)
+      if (wrap > 0) {
+        const c = (s - COIL.AT) / (1 - COIL.AT)
+        let wx1 = 0
+        let wy1 = 0
+        let wz1 = 0
+        if (c >= 0) {
+          // 繞著船身：先從前面（蓋住船）過去，再繞到後面
+          const g = c * COIL.TURN * TAU
+          wx1 = hx + dir * 3.2 * c * COIL.TURN
+          wy1 = L.ty + up * COIL.RY * Math.cos(g)
+          wz1 = Z_SHIP + COIL.RZ * Math.sin(g)
+        } else {
+          // 從斗篷底下拉到船邊
+          const e = s / COIL.AT
+          const f = 2 * e * (1 - e)
+          const gx = hx - rx
+          const gy = L.ty + up * COIL.RY - ry
+          wx1 = rx + f * (0.5 * gx - 0.1 * dir * gy) + e * e * gx
+          wy1 = ry + f * (0.5 * gy + up * 7) + e * e * gy
+          wz1 = zr + (Z_SHIP - zr) * e
+        }
+        x += (wx1 - x) * wrap
+        y += (wy1 - y) * wrap
+        z += (wz1 - z) * wrap
+      }
+      px[q] = x
+      py[q] = y
+      pz[q] = z
+      pk[q] = 0.35 + 0.6 * smoothstep(0, 0.12, s)
+      pr[q] = (3 - 1.9 * s) * (0.55 + 0.45 * smoothstep(0, 0.3, L.arm))
+      wx[q] = (-dir * up * dy) / d
+      wy[q] = (dir * up * -dx) / d
+      wz[q] = 0.4
+    }
+    this.put(N, 1.6 * n, smoothstep(0.02, 0.1, L.arm))
+  }
+
+  /** 解夢：從畫面外面伸進來的觸手，尾端指著船，越伸越近（press）；超過 1 就是合起來把船拍碎 */
+  private stalk(L: Lord, t: number, n: number): void {
+    const { px, py, pz, pk, pr, wx, wy, wz } = this
+    const N = STALK[1]
+    // 從哪裡伸進來：每一條都斜斜的，四條看起來像繞著船轉
+    const [rx, ry] = ROOTS[n]
+    const g = smoothstep(0, 1, L.grip)
+    const near = Math.min(1, L.press)
+    const shut = Math.max(0, L.press - 1)
+    const dx = mix(HOVER[n][0], HULL[n][0], near) * (1 - shut) - rx
+    const dy = mix(HOVER[n][1], HULL[n][1], near) * (1 - shut) - ry
+    const d = Math.hypot(dx, dy)
+    const side = hash1(n, 535) < 0.5 ? -1 : 1
+    // 合起來的時候整條繃直
+    const slack = 1 - 0.7 * shut
+    for (let q = 0; q < N; q++) {
+      const s = q / (N - 1)
+      const bow = slack * (Math.sin(Math.PI * s) * (6 + 3 * Math.sin(t * 0.8 + 1.7 * n)) + 5 * s * (1 - s) * Math.sin(s * 9 - t * 1.6 + n))
       px[q] = L.tx + rx + dx * s * g - (dy / d) * bow * g
       py[q] = L.ty + ry + dy * s * g + (dx / d) * bow * g
       pz[q] = Z_STALK
@@ -513,15 +676,25 @@ export class LordPose implements Bounds {
   }
 }
 
-/** 解夢的觸手從離船哪裡伸進來（公尺；在畫面外面），照 DIRS 的順序 */
+/** 解夢的觸手從離船哪裡伸進來（公尺；在畫面外面）；尾端一開始停在哪裡（眼睛的邊上）、碰到船殼是哪裡 */
 const ROOTS = [[74, -28], [-36, 46], [-74, 28], [36, -46]] as const
+const HOVER = [[38, -5], [-6, 27], [-38, 5], [6, -27]] as const
+const HULL = [[19.5, 0], [0, 9.5], [-19.5, 0], [0, -9.5]] as const
 
-/** 畫面裡看得到的井主（姿勢算到現在）；沒有是 null。y1 是上面 */
+/** 畫面裡看得到的井主、項鍊缺的眼睛（姿勢算到現在）。y1 是上面 */
 export function lordIn(w: World, pose: LordPose, x0: number, x1: number, y0: number, y1: number): boolean {
   const L = w.level?.lord
-  if (!L || (L.show <= 0.02 && L.grip <= 0.02 && L.san <= 0.2)) return false
+  if (!L || (L.show <= 0.02 && L.grip <= 0.02 && L.san <= 0.2 && !gemIn(L.gem, w))) return false
   pose.update(L, w)
   return pose.x1 > x0 && pose.x0 < x1 && pose.y1 > y0 && pose.y0 < y1
+}
+
+/** 項鍊缺的眼睛（或掉在路上的小眼珠）可能在畫面裡 */
+function gemIn(G: Gem | null, w: World): boolean {
+  if (!G || G.state === GEM.BACK || G.fade <= 0.02) return false
+  if (G.state !== GEM.HOME) return true
+  const p = G.lair!.gem!
+  return Math.abs(p.x - w.sub.x) < 2 * GEM_FAR[0] && Math.abs(p.y - w.sub.y) < 2 * GEM_FAR[1]
 }
 
 /** GPU 版：寫進 d（從第 at 個像素開始）。x 一律是離畫面左邊（x0）幾公尺；出現幾成是負的 = 不畫 */
@@ -534,9 +707,13 @@ export function packLord(P: LordPose, x0: number, d: Float32Array, at: number): 
   d[o++] = P.kx
   d[o++] = P.ky
   d[o++] = P.kz
-  d[o++] = P.ember
+  d[o++] = P.fire
   d[o++] = P.pulse
-  d[o++] = 0
+  d[o++] = P.fx - x0
+  d[o++] = P.fy
+  d[o++] = P.fz
+  d[o++] = P.wake
+  d[o++] = P.front ? 1 : 0
   d[o++] = 0
   d[o++] = 0
   for (let i = 0; i < NSEG; i++) {
@@ -584,14 +761,25 @@ export function packLord(P: LordPose, x0: number, d: Float32Array, at: number): 
   }
 }
 
+/** 眼球的火照多遠（公尺，從眼球的中間算起）：到第一個數字都是最亮的（貼著眼球），第二個以外照不到 */
+export const GLOW = [6.8, 17] as const
+/**
+ * 滾金邊：兜帽從帽緣往後幾排；披肩最下面幾排、上面再一條細的（從最後一排往上數）；斗篷從幾成高開始是寬的、細的那條從幾成到幾成。
+ * SHADE：亮到多少以下、PIT：摺痕凹到多少以下算陰影，換成陰影的顏色；KEY：布的亮面多亮（白布比以前的黃布亮很多，太亮會搶走眼球的注意）；
+ * FILL：陰影裡還有多亮（全黑的話白布會像一條條的繃帶）；RIM：輪廓邊緣透出來的金光多亮
+ */
+export const TRIM = { LIP: 1.5, CAPE: 3, CAPE_LINE: [4, 5], HEM: 0.937, HEM_LINE: [0.868, 0.89], SHADE: 0.34, PIT: 0.5, KEY: 1.12, FILL: 0.1, RIM: 0.3 } as const
 const EYE_MAT = [MAT.BEAST_EYE, MAT.BEAST_IRIS, MAT.BEAST_GLOW]
 
 /** CPU 版 */
 export class LordSkin extends BeastSkin {
+  protected override readonly kind: number = OBJ.LORD
   private readonly pose = new LordPose()
   private readonly n1 = new VNoise()
   private readonly n2 = new VNoise()
-  /** 每個取樣點現在最靠鏡頭的是多近（岩石、船是無限大：都在牠前面） */
+  private readonly n3 = new VNoise()
+  private readonly n4 = new VNoise()
+  /** 每個取樣點現在最靠鏡頭的是多近（岩石是無限大：一定在牠前面） */
   private zb = new Float32Array(0)
   /** 網子的點在第幾個取樣點（小數） */
   private readonly qx = new Float64Array(NVERT)
@@ -617,7 +805,7 @@ export class LordSkin extends BeastSkin {
     }
   }
 
-  /** 牠可能碰到的地方：海水是無限遠，別的東西（岩石、船、千眼）擋在前面 */
+  /** 牠可能碰到的地方：海水、千眼（從牠的斗篷後面竄出來）是無限遠，船在 Z_SHIP，別的東西（岩石）擋在前面 */
   private depths(P: LordPose): void {
     const { f } = this
     const n = f.SW * f.H * SY
@@ -626,7 +814,7 @@ export class LordSkin extends BeastSkin {
     const { zb } = this
     const { so, SW } = f
     for (let j = this.j0; j <= this.j1; j++) {
-      for (let q = j * SW + this.i0, e = j * SW + this.i1; q <= e; q++) zb[q] = so[q] === OBJ.WATER ? -1e9 : 1e9
+      for (let q = j * SW + this.i0, e = j * SW + this.i1; q <= e; q++) zb[q] = so[q] === OBJ.WATER || so[q] === OBJ.BEAST ? -ROCK_Z : so[q] === OBJ.SUB ? Z_SHIP : ROCK_Z
     }
   }
 
@@ -644,7 +832,7 @@ export class LordSkin extends BeastSkin {
   private j0 = 0
   private j1 = 0
 
-  /** 一截觸手：又濕又暗的灰綠色，裡面那一排吸盤是舊舊的黃色（跟斗篷一樣） */
+  /** 一截觸手：又濕又暗的紫色，裡面那一排吸盤是金色（跟斗篷的滾邊一樣） */
   private seg(P: LordPose, n: number): void {
     const fade = P.fade[n]
     if (fade <= 0.02) return
@@ -668,6 +856,7 @@ export class LordSkin extends BeastSkin {
     const su = P.su[n]
     const sz = P.sz[n]
     const cap = P.cap[n]
+    const front = P.front && n >= NBACK
     for (let j = this.j0; j <= this.j1; j++) {
       const y = y0 - (j + 0.5) * mps
       const py = y - ay
@@ -683,7 +872,7 @@ export class LordSkin extends BeastSkin {
         const u = clamp((py * dx - px * dy) / L / r, -1, 1)
         const nz = Math.sqrt(1 - u * u)
         const z = za + dz * h + r * nz
-        if (z <= zb[q]) continue
+        if (z <= zb[q] && !(front && zb[q] === ROCK_Z)) continue
         zb[q] = z
         // 圓頭會蓋到下一截：花紋照樣往前算（最多再一個圓頭），吸盤才不會被拉長
         const arc = P.arc[n] + clamp(h0, -cap, 1 + cap) * P.len[n]
@@ -705,7 +894,7 @@ export class LordSkin extends BeastSkin {
             const ring = ds > 0.45
             a = ring ? 0.2 + 0.6 * face : 0.06
             g = ring ? 0.1 + 0.16 * key + 0.34 * smoothstep(0.2, 1, Math.sin(arc * 0.55 - P.pulse + P.ph[n])) : 0.015
-            m = MAT.CLOAK
+            m = MAT.GILT
           }
         }
         this.put(q, x, y, K * a * this.lit(i, j), m, K * g, m, 0.35 + 0.65 * rim)
@@ -796,7 +985,7 @@ export class LordSkin extends BeastSkin {
         const c = ((c0 + sg * u) / C) * TAU
         const m = m0 + sg * v
         const W = w * pw[a] + u * pw[b] + v * pw[d]
-        if (hood ? this.hoodAt(P, q, i, j, X * l, Y * l, Z * l, c, m, W) : this.clothAt(P, q, i, j, X * l, Y * l, Z * l, c, m / (R - 1), W, side < 0)) zb[q] = z
+        if (hood ? this.hoodAt(P, q, i, j, z, X * l, Y * l, Z * l, c, m, W) : this.clothAt(P, q, i, j, X * l, Y * l, Z * l, c, m / (R - 1), W, side < 0)) zb[q] = z
       }
     }
   }
@@ -808,55 +997,181 @@ export class LordSkin extends BeastSkin {
     if (s > 0.9 && n1.at(c * 9, s * 7, CLOTH_SEED[0]) > 1.5 - 0.7 * s) return false
     const x = x0 + (i + 0.5) * mps
     const y = y0 - (j + 0.5) * mps
-    // 皺摺凹下去的地方暗；領口在兜帽的影子裡
+    // 皺摺凹下去的地方暗；肩膀在兜帽的影子裡
     const fold = 0.5 * Math.abs(Math.cos(0.5 * (FOLD[0] * c + WARP[0] * w))) + 0.38 * Math.abs(Math.cos(0.5 * (FOLD[1] * c + WARP[1] * w))) +
       0.12 * Math.abs(Math.cos(0.5 * (FOLD[2] * c + WARP[2] * w)))
     const deep = 0.55 + 0.45 * smoothstep(0.05, 0.4, s)
-    const ao = (1 - deep * (1 - smoothstep(0.22, 0.95, fold))) * (0.2 + 0.8 * smoothstep(0.05, 0.2, s)) * (inner ? 0.35 : 1)
+    const ao = (1 - deep * (1 - smoothstep(0.22, 0.95, fold))) * (0.12 + 0.88 * smoothstep(HEM_S - 0.03, HEM_S + 0.13, s)) * (inner ? 0.35 : 1)
     const dirt = 0.72 + 0.4 * n2.at(c * 6, s * 24, CLOTH_SEED[1])
     const key = Math.max(0, nx * P.kx + ny * P.ky + nz * P.kz)
     const rim = inner ? 0 : (1 - Math.abs(nz)) ** 3
     const hem = smoothstep(0.955, 1, s)
-    const a = (0.03 + 0.72 * this.face(P, x, y, nx, ny, nz)) * ao * dirt + 0.15 * hem
-    const g = (0.05 + 1.35 * key * key) * ao * dirt + 0.2 * rim * ao + 0.14 * hem
-    this.put(q, x, y, a * this.lit(i, j), MAT.CLOAK, g, MAT.CLOAK, 0.2 + 0.5 * rim + 0.3 * hem)
-    f.sv[q] *= P.show
-    return true
-  }
-
-  /** 兜帽的一個取樣點：m 是第幾排（LIP 以前是裡面的黑洞） */
-  private hoodAt(P: LordPose, q: number, i: number, j: number, nx: number, ny: number, nz: number, c: number, m: number, w: number): boolean {
-    const { n2, f, x0, y0, mps } = this
-    const x = x0 + (i + 0.5) * mps
-    const y = y0 - (j + 0.5) * mps
-    if (m < LIP - 1.5) {
-      // 裡面：全黑；快瘋的時候深處有一點紅
-      const deep = 1 - m / LIP
-      this.put(q, x, y, 0.01 * this.lit(i, j), MAT.BEAST_IRIS, 0.2 * P.ember * deep, MAT.BEAST_IRIS, 0.05)
-    } else if (m < LIP - 0.3) {
-      // 帽緣裡面那一圈還照得到一點，看得出是一個洞
-      const k = smoothstep(LIP - 1.5, LIP - 0.3, m)
-      const key = Math.max(0, nx * P.kx + ny * P.ky + nz * P.kz)
-      this.put(q, x, y, 0.5 * k * k * this.face(P, x, y, nx, ny, nz) * this.lit(i, j), MAT.CLOAK, k * k * (0.03 + 0.3 * key), MAT.CLOAK, 0.2 * k)
+    const face = this.face(P, x, y, nx, ny, nz)
+    if (s > TRIM.HEM || (s > TRIM.HEM_LINE[0] && s < TRIM.HEM_LINE[1])) {
+      this.put(q, x, y, this.gilt(face, ao, dirt) * this.lit(i, j), MAT.GILT, this.gilt(key, ao, dirt) + 0.14 * hem, MAT.GILT, 0.2 + 0.5 * rim + 0.3 * hem)
     } else {
-      const lip = smoothstep(LIP - 0.6, LIP + 0.2, m) * (1 - smoothstep(LIP + 0.5, LIP + 1.9, m))
-      const fold = Math.abs(Math.cos(0.5 * (11 * (c - Math.PI / 2) + w + 0.55 * m)))
-      const ao = 1 - 0.85 * smoothstep(LIP + 1, LIP + 4, m) * (1 - smoothstep(0.1, 0.95, fold))
-      const dirt = 0.72 + 0.4 * n2.at(c * 3, m * 0.9, CLOTH_SEED[1])
-      const key = Math.max(0, nx * P.kx + ny * P.ky + nz * P.kz)
-      const rim = (1 - Math.abs(nz)) ** 3
-      const a = (0.03 + 0.72 * this.face(P, x, y, nx, ny, nz)) * ao * dirt + 0.12 * lip
-      const g = (0.05 + 1.35 * key * key) * ao * dirt + 0.2 * rim * ao + 0.16 * lip
-      this.put(q, x, y, a * this.lit(i, j), MAT.CLOAK, g, MAT.CLOAK, 0.2 + 0.5 * rim + 0.3 * lip)
+      const tone = (TRIM.KEY * key * key * ao + TRIM.FILL * (0.4 + 0.6 * ao)) * dirt
+      this.put(q, x, y, (0.03 + 0.72 * face) * ao * dirt * this.lit(i, j), ao < TRIM.PIT ? MAT.CLOAK_FOLD : MAT.CLOAK,
+        tone + TRIM.RIM * rim * ao, this.hue(tone, TRIM.RIM * rim * ao, c * 22, s * 60), 0.2 + 0.5 * rim)
     }
     f.sv[q] *= P.show
     return true
   }
 
-  /** 一隻眼睛（LID）：一條縫的（兜帽裡、幻象，上眼皮壓低）、千眼的泡泡（項鍊）、解夢的（有眼眶） */
+  /**
+   * 布自己發的光是什麼顏色：亮的是布、暗的是陰影，輪廓邊緣透出來的是金色（像背後有光）。
+   * 亮暗交界照布的紋路（u、v）散開：兜帽頂上又大又平，一刀切的話會看到一條換色的線
+   */
+  private hue(tone: number, rim: number, u: number, v: number): number {
+    if (rim > tone) return MAT.GILT
+    const k = tone / TRIM.SHADE
+    return k > 1.5 || (k > 0.5 && k > 0.5 + this.n1.at(u, v, CLOTH_SEED[0])) ? MAT.CLOAK : MAT.CLOAK_FOLD
+  }
+
+  /** 金邊多亮：k 是面向光多少、ao 是摺痕多深。金屬的：正對著光的地方一小塊特別亮，摺痕裡也不會全黑 */
+  private gilt(k: number, ao: number, dirt: number): number {
+    return (0.34 + 0.7 * k * k + 0.5 * k ** 10) * (0.5 + 0.5 * ao) * dirt
+  }
+
+  /** 眼球的火照到這一面多少：朝著它、離它越近越亮；soft：背對著的也照得到幾成（帽緣的邊很薄，透得過去） */
+  private glow(P: LordPose, x: number, y: number, z: number, nx: number, ny: number, nz: number, soft: number): number {
+    const dx = P.fx - x
+    const dy = P.fy - y
+    const dz = P.fz - z
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-6
+    const k = clamp((GLOW[1] - d) / (GLOW[1] - GLOW[0]), 0, 1)
+    return P.fire * k * k * Math.max(0, soft + ((1 - soft) * (nx * dx + ny * dy + nz * dz)) / d)
+  }
+
+  /** 兜帽的一個取樣點：m 是第幾排（LIP 以前是裡面，只有眼球的火照得到）、w 是摺痕多深（0 凹、1 凸） */
+  private hoodAt(P: LordPose, q: number, i: number, j: number, z: number, nx: number, ny: number, nz: number, c: number, m: number, w: number): boolean {
+    const { n1, n2, f, x0, y0, mps } = this
+    // 花紋左右對稱：一圈的接縫在胸口正中間，才看不出來
+    const cc = Math.abs(c - Math.PI)
+    // 攤在肩膀上的那一圈邊破破爛爛的
+    const hem = smoothstep(HR - 4.5, HR - 1, m)
+    if (hem > 0 && n1.at(cc * 11, 3.5, CLOTH_SEED[0]) > 1.55 - 0.85 * hem) return false
+    const x = x0 + (i + 0.5) * mps
+    const y = y0 - (j + 0.5) * mps
+    const lip = smoothstep(LIP - 0.5, LIP + 0.2, m) * (1 - smoothstep(LIP + 0.6, LIP + 1.8, m))
+    const heat = this.glow(P, x, y, z, nx, ny, nz, m < LIP - 0.5 ? 0.15 : 0.75 * lip)
+    const dirt = 0.72 + 0.4 * n2.at(cc * 5, m * 0.55, CLOTH_SEED[1])
+    if (m < LIP - 0.5) {
+      // 帽子裡面是暗的，看得出臉在一頂帽子裡；下巴那邊亮一點：那裡是托著眼球的布，太暗會像一個洞
+      const g = (0.4 + 0.8 * smoothstep(-0.1, -0.8, Math.cos(cc))) * heat * dirt
+      this.put(q, x, y, 0.02 * this.lit(i, j), g > 0.4 ? MAT.BEAST_IRIS : MAT.LAVA_LIT, g, g > 0.4 ? MAT.BEAST_IRIS : MAT.LAVA_LIT, 0.05)
+    } else {
+      const key = Math.max(0, nx * P.kx + ny * P.ky + nz * P.kz)
+      const rim = (1 - Math.abs(nz)) ** 3
+      const face = this.face(P, x, y, nx, ny, nz)
+      const low = HR - 1 - m
+      const trim = m < LIP + TRIM.LIP || low < TRIM.CAPE || (low > TRIM.CAPE_LINE[0] && low < TRIM.CAPE_LINE[1])
+      const tone = (TRIM.KEY * key * key * w + TRIM.FILL * (0.4 + 0.6 * w)) * dirt
+      const a = trim ? this.gilt(face, w, dirt) : (0.03 + 0.72 * face) * w * dirt
+      const g = trim ? this.gilt(key, w, dirt) + 0.16 * lip + 0.1 * hem : tone + TRIM.RIM * rim * w
+      const r = 1.3 * heat
+      this.put(q, x, y, a * this.lit(i, j), trim ? MAT.GILT : w < TRIM.PIT ? MAT.CLOAK_FOLD : MAT.CLOAK, g + r,
+        r > 1.2 * g ? MAT.BEAST_IRIS : r > 0.5 * g ? MAT.LAVA : trim ? MAT.GILT : this.hue(tone, TRIM.RIM * rim * w, c * 22, m * 1.9), 0.2 + 0.5 * rim + 0.3 * lip)
+    }
+    f.sv[q] *= P.show
+    return true
+  }
+
+  /** 眼球：一顆球加上外面的火苗。公式跟 glsl.ts 的 lordFire 一樣 */
+  private fireball(P: LordPose, n: number): void {
+    const { f, x0, y0, mps, zb, n1, n2, n3, n4 } = this
+    const { SW, sv } = f
+    const fade = P.ef[n]
+    const cx = P.ex[n]
+    const cy = P.ey[n]
+    const cz = P.ez[n]
+    const r = P.er[n]
+    const lum = P.el[n]
+    const T = P.ea[n]
+    const R = (1 + FIRE.OUT) * r
+    // 睜開多少：中間那條縫左右、上下各多寬（除以半徑；全開的時候比眼球還大）
+    const o = P.wake
+    const ow = 4 * o * o
+    const oh = FIRE.PH + 2 * o
+    if (!this.box(cx - R, cx + R, cy - R, cy + R)) return
+    // 瞳孔至少一個取樣點寬，遠遠的也看得到一條縫
+    const pw = Math.max(P.eo[n], (0.9 * mps) / r)
+    // 眼珠朝哪裡（G）、它的右邊（S）、它的上面（U）
+    const gl = 1 / Math.sqrt(P.gx[n] * P.gx[n] + P.gy[n] * P.gy[n] + 1)
+    const Gx = P.gx[n] * gl
+    const Gy = P.gy[n] * gl
+    const Gz = gl
+    const h = 1 / Math.sqrt(Gx * Gx + Gz * Gz)
+    const Sx = Gz * h
+    const Sz = -Gx * h
+    const Ux = Gy * Sz
+    const Uy = Gz * Sx - Gx * Sz
+    const Uz = -Gy * Sx
+    for (let j = this.j0; j <= this.j1; j++) {
+      const y = y0 - (j + 0.5) * mps
+      const v = (y - cy) / r
+      for (let i = this.i0, q = j * SW + i; i <= this.i1; i++, q++) {
+        const x = x0 + (i + 0.5) * mps
+        const u = (x - cx) / r
+        const D2 = u * u + v * v
+        if (D2 >= (1 + FIRE.OUT) * (1 + FIRE.OUT)) continue
+        let I = 0
+        let z = cz
+        if (D2 < 1) {
+          const nz = Math.sqrt(1 - D2)
+          z = cz + r * nz
+          if (z <= zb[q]) continue
+          const p = u * Sx + nz * Sz
+          const s = u * Ux + v * Uy + nz * Uz
+          const w = u * Gx + v * Gy + nz * Gz
+          const ap = Math.abs(p)
+          const lens = ap / pw + (s * s) / (FIRE.PH * FIRE.PH)
+          if (w > 0 && lens < 1) {
+            zb[q] = z
+            this.put(q, x, y, 0, MAT.BEAST_IRIS, 0.01, MAT.BEAST_IRIS, 0)
+            sv[q] *= fade
+            continue
+          }
+          // 離中間多遠（1 = 眼球的側面，再過去是背面）、哪個方向；左右兩半各自往外燒，中間剛好隔著瞳孔
+          const l = Math.sqrt(p * p + s * s)
+          const rho = w > 0 ? l : 2 - l
+          const phi = Math.atan2(s, ap)
+          const half = p < 0 ? 37 : 0
+          const a = n1.at(phi * 4.6 + half, rho * 1.7 - T * 0.8, FIRE.SEED)
+          const b = n2.at(phi * 10.5 + half, rho * 2.9 - T * 1.5, FIRE.SEED + 1)
+          // 離瞳孔的邊多遠
+          const as = Math.abs(s)
+          const eh = Math.max(0, ap - pw * Math.max(0, 1 - (as * as) / (FIRE.PH * FIRE.PH)))
+          const ev = Math.max(0, as - FIRE.PH)
+          const e = Math.sqrt(eh * eh + 4 * ev * ev)
+          const k = 0.55 * a + 0.45 * b
+          I = 0.26 + 0.8 * smoothstep(0.22, 0.78, k) + 0.75 * Math.exp(-e * 11) + 0.36 * smoothstep(0.62, 1, rho) * b - 0.42 * smoothstep(0.55, 0.2, a) * smoothstep(0.06, 0.22, e)
+          I = Math.max(0.1, I) * (1 - smoothstep(0.7, 1, ap / ow + (s * s) / (oh * oh)))
+        } else {
+          z = cz + FIRE.FRONT * r
+          if (z <= zb[q]) continue
+          const k = 0.6 * n3.at(u * 3.1, v * 1.7 - T * 1.7, FIRE.SEED + 2) + 0.4 * n4.at(u * 7.3, v * 3.7 - T * 3.1, FIRE.SEED + 3)
+          // 往上的短一點：帽子上面比較窄，會從兩邊透出來
+          I = (1 - (Math.sqrt(D2) - 1) / (FIRE.OUT * (1 - 0.6 * smoothstep(0, 0.6, v)))) * (0.35 + 1.9 * k) - 0.2 - 2 * (1 - o)
+          if (I < 0.05) continue
+        }
+        zb[q] = z
+        const hue = I * P.es[n]
+        const m = FIRE_MAT[hue < FIRE_T[0] ? 0 : hue < FIRE_T[1] ? 1 : hue < FIRE_T[2] ? 2 : 3]
+        this.put(q, x, y, 0, m, Math.min(1.25, I) * lum, m, 0.5)
+        sv[q] *= fade
+      }
+    }
+  }
+
+  /** 一隻眼睛（LID）：一條縫的（幻象，上眼皮壓低）、千眼的泡泡（項鍊）、眼球 */
   private eye(P: LordPose, n: number): void {
     const fade = P.ef[n]
     if (fade <= 0.02) return
+    if (P.lid[n] === LID.FIRE) {
+      this.fireball(P, n)
+      return
+    }
     const { f, x0, y0, mps, zb } = this
     const { SW, sv } = f
     const z = P.ez[n]
@@ -864,12 +1179,10 @@ export class LordSkin extends BeastSkin {
     // 至少一個取樣點大：小的眼睛不會不見
     const r = Math.max(P.er[n], 0.6 * mps)
     const lid = P.lid[n]
-    const dream = lid === LID.DREAM
     const cx = P.ex[n]
     const cy = P.ey[n]
     const ry = Math.max(0.02, 0.66 * P.eo[n])
-    const R = (dream ? EYE.SX : 1) * r
-    if (!this.box(cx - R, cx + R, cy - R, cy + R)) return
+    if (!this.box(cx - r, cx + r, cy - r, cy + r)) return
     const iris = EYE_MAT[P.hot[n]]
     const lum = P.el[n]
     for (let j = this.j0; j <= this.j1; j++) {
@@ -879,8 +1192,8 @@ export class LordSkin extends BeastSkin {
         if (z <= zb[q]) continue
         const x = x0 + (i + 0.5) * mps
         const u = (x - cx) / r / wide
-        if (lid === LID.BUBBLE) {
-          // 千眼的一顆泡泡：裡面一隻眼睛、一條直的瞳孔（eyeskin.ts）。外面那圈膜只用一種顏色、暗一點：珠子很小，兩種顏色會糊在一起
+        if (lid === LID.BUBBLE || lid === LID.GEM) {
+          // 千眼的一顆泡泡：裡面一隻眼睛、一條直的瞳孔（eyeskin.ts）。外面那圈膜（鑲金邊的是金色）只用一種顏色、暗一點：珠子很小，兩種顏色會糊在一起
           const D = Math.sqrt(u * u + v * v)
           if (D >= 1) continue
           zb[q] = z
@@ -892,49 +1205,19 @@ export class LordSkin extends BeastSkin {
             this.put(q, x, y, (hole ? 0.03 : 1) * this.lit(i, j), iris, hole ? 0 : (1 - 0.45 * er) * lum, iris, 0.5)
           } else {
             const ring = smoothstep(0.7, 1, D)
-            this.put(q, x, y, (0.12 + 0.45 * ring) * this.lit(i, j), MAT.PLASMA, 0.06 + 0.5 * ring, MAT.PLASMA, 0.6)
+            const m = lid === LID.GEM ? MAT.GILT : MAT.PLASMA
+            this.put(q, x, y, (0.12 + 0.45 * ring) * this.lit(i, j), m, 0.06 + 0.5 * ring, m, 0.6)
           }
           sv[q] *= fade
           continue
         }
-        if (lid === LID.SLIT) {
-          // 斜斜的杏仁形，直的瞳孔
-          const vt = v - P.ea[n] * u
-          const h = ry * (1 - u * u)
-          if (Math.abs(vt) >= h) continue
-          zb[q] = z
-          const hole = Math.abs(u - P.gx[n]) / 0.16 + Math.abs(vt - P.gy[n]) / (0.95 * ry) < 1
-          this.put(q, x, y, (hole ? 0.02 : 1) * this.lit(i, j), iris, hole ? 0 : (1.1 - 0.5 * Math.abs(vt) / h - 0.3 * u * u) * lum, iris, 0.8)
-          sv[q] *= fade
-          continue
-        }
-        const e = v / ry
-        const D = Math.sqrt(u * u + e * e)
-        if (D >= 1) {
-          const su = u / EYE.SX
-          const w = v / EYE.SY
-          const s = Math.sqrt(su * su + w * w)
-          if (s >= 1) continue
-          zb[q] = z
-          this.put(q, x, y, (0.12 + 0.5 * smoothstep(0.7, 1, s) * (v > 0 ? 1 : 0.6)) * this.lit(i, j), MAT.MIRE, 0.05 + 0.2 * smoothstep(0.72, 1, s), MAT.MIRE, 0.5)
-          sv[q] *= fade
-          continue
-        }
+        // 斜斜的杏仁形，直的瞳孔
+        const vt = v - P.ea[n] * u
+        const h = ry * (1 - u * u)
+        if (Math.abs(vt) >= h) continue
         zb[q] = z
-        const gx = (u - P.gx[n]) / WIDE
-        const gy = (v - P.gy[n]) / WIDE
-        const ri = Math.sqrt(gx * gx + gy * gy)
-        const px = gx / EYE.PX
-        const py = gy / EYE.PY
-        const on = ri < EYE.IRIS
-        let a = on ? 1 : 0.75 - 0.4 * D
-        let g = on ? 1.05 - 0.6 * ri : 0.2 * (1 - D)
-        if (px * px + py * py < 1) {
-          a = 0.02
-          g = 0
-        }
-        const m = on ? iris : MAT.BEAST_GLOW
-        this.put(q, x, y, a * this.lit(i, j), m, g * lum, m, 0.8)
+        const hole = Math.abs(u - P.gx[n]) / 0.16 + Math.abs(vt - P.gy[n]) / (0.95 * ry) < 1
+        this.put(q, x, y, (hole ? 0.02 : 1) * this.lit(i, j), iris, hole ? 0 : (1.1 - 0.5 * Math.abs(vt) / h - 0.3 * u * u) * lum, iris, 0.8)
         sv[q] *= fade
       }
     }

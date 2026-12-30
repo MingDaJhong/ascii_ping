@@ -1,5 +1,5 @@
 /**
- * 井主的身體，立體的（怎麼上色、觸手、眼睛在 lordskin.ts）：一塊披在身上的斗篷，一頂兜帽。
+ * 井主的身體，立體的（怎麼上色、眼睛在 lordskin.ts，觸手怎麼動在 lordarm.ts）：一塊披在身上的斗篷，一頂兜帽。
  * 牠面向哪邊就整個人轉過去。以前是一張平面的圖，轉身是把它壓扁再翻面，布也只有花紋在動
  * （使用者回報過：平面的、轉身很怪、斗篷不會飄）。
  *
@@ -7,13 +7,15 @@
  *   粗的布    NC × NR 個點，真的在水裡飄：領口、肩膀跟著身體，其他的被水流推、被上面的布拉著、慢慢回到原本的樣子。
  *             所以牠往上往下游的時候下襬會被水撐開、收起來，轉身的時候下襬慢半拍才甩過來（step，跟著世界一步一步走）
  *   細的網子  FC × FR 個點：把粗的布抹圓，再加上皺摺（weave，畫之前才算；CPU、GPU 兩個版本用同一份）
- * 兜帽是硬的，跟著頭轉，頭比身體先轉。
+ * 兜帽照真的連帽披肩剪裁（使用者給的圖：比頭大很多、有尖、下面攤在肩膀上打折）：帽緣和頭頂跟著頭轉，頭比身體先轉；
+ * 後面的帽尾慢半拍才甩過來；最下面幾排直接貼在斗篷上，所以怎麼動都不會跟斗篷分開、也不會被斗篷戳破（cowl）。
  *
  * 座標：身體的是（往前、往上、往牠的左手邊）；世界的是 x 往右、y 往上、z 往鏡頭。
  * yaw 繞著直的軸轉：0 朝右、π / 2 正對鏡頭、π 朝左。遠近是很弱的透視（CAM）：靠鏡頭的大一點。
  * 全部是決定性的，每一步、每一格都不配置記憶體
  */
 import { clamp, smoothstep, vnoise1 } from '../noise'
+import { LordArms } from './lordarm'
 
 const TAU = Math.PI * 2
 
@@ -21,21 +23,24 @@ const TAU = Math.PI * 2
 export const CAM = 130
 /** 平常不是整個側面，往鏡頭轉過來這麼多（弧度）：看得到兜帽裡面、項鍊（使用者給的參考圖也是這個角度） */
 export const REST = 0.74
-/** 站在撞得到的範圍（lord.ts）的前半邊，長長的下襬拖在後面：在畫面邊上也看得到整個人 */
+/** 頭再多轉過來這麼多：眼球才看得完整，不會被帽緣擋掉一半 */
+const TURN = 0.26
+/** 站在撞得到的範圍（lord.ts）的前半邊，長長的下襬拖在後面：在畫面邊上也看得到整個人；胸口比中間低一點，尖帽子和眼球才不會被畫面上緣切掉 */
 const LEAD = 8
+const DOWN = 6.5
 
 // ── 粗的布 ──
 /** 一圈幾個點、從領口到下襬幾排；前幾排黏在身上 */
 const NC = 16
 const NR = 10
 const PIN = 2
-/** 一排一排的樣子（公尺；從胸口算起）：多高、前面多遠、後面多遠、左右多寬。肩膀斜斜的、又高又瘦，下襬往後拖得很長 */
+/** 一排一排的樣子（公尺；從胸口算起）：多高、前面多遠、後面多遠、左右多寬。領口藏在兜帽裡，肩膀寬寬斜斜的（撐得起那頂大兜帽），下襬往後拖得很長 */
 const SHAPE = [
-  [12.6, 2.2, 3.4, 3],
-  [10.2, 6.6, 5, 7],
-  [6.2, 8, 6.2, 7.6],
-  [2.2, 7.7, 7.4, 7.8],
-  [-2, 7.3, 9.4, 8.4],
+  [10.6, 1.6, 3.4, 2.6],
+  [9, 6.4, 5.8, 8.2],
+  [5.8, 8, 7.2, 10],
+  [2, 8, 8.2, 10],
+  [-2, 7.6, 10, 9.2],
   [-6, 7.4, 12.4, 9.4],
   [-9.8, 8.4, 17, 10.8],
   [-13.2, 10.4, 23.5, 12.6],
@@ -98,14 +103,14 @@ const SIN_C = Float64Array.from({ length: NC }, (_, i) => Math.sin((i / NC) * TA
 /** 斗篷：一圈幾欄、幾排 */
 export const FC = 96
 export const FR = 30
-/** 兜帽：一圈幾欄、幾排（從黑洞的最裡面，繞過帽緣，到後腦） */
-export const HC = 40
-export const HR = 17
+/** 兜帽：一圈幾欄、幾排（從兜帽的最裡面，繞過帽緣、頭頂、帽尾，垂下來攤在肩膀上） */
+export const HC = 72
+export const HR = 38
 /** 兜帽的點從第幾個開始、一共幾個點 */
 export const HOOD0 = FC * FR
 export const NVERT = HOOD0 + HC * HR
-/** 兜帽從第幾排開始是布（前面的是裡面的黑洞） */
-export const LIP = 4
+/** 第幾排是帽緣的邊（前面的是兜帽裡面，只有眼球的火照得到） */
+export const LIP = 6
 /** 皺摺：一圈幾道（大的、小的；再小的只畫明暗，lordskin.ts）、跟著扭多少 */
 export const FOLD = [9, 17, 37] as const
 export const WARP = [1, 1.6, 2.6] as const
@@ -173,38 +178,150 @@ for (let c = 0; c < FC; c++) {
     spline(v - RI[k], RW, 4 * k)
   }
 }
+/** 觸手的根部每一步都要算（hem），等不到畫之前的 weave：那一欄的下襬、往上三排的地方，各是粗的布每一排的幾成 */
+const ROOT_W = new Float64Array(2 * LIMBS * NR)
+for (let n = 0; n < LIMBS; n++) {
+  for (let e = 0; e < 2; e++) {
+    const k = (FR - 1 - 3 * e) * FC + LIMB_C[n]
+    const o = (2 * n + e) * NR
+    for (let q = 0; q < 4; q++) {
+      const j = RI[k] + q - 1
+      if (j < NR) ROOT_W[o + j] += RW[4 * k + q]
+      else {
+        // 最下面多出來的那一排是照最後兩排往外延長的（ends）
+        ROOT_W[o + NR - 1] += 2 * RW[4 * k + q]
+        ROOT_W[o + NR - 2] -= RW[4 * k + q]
+      }
+    }
+  }
+}
+/** 觸手在斗篷裡面離布多遠（公尺，再加上自己的粗細） */
+export const UNDER = 0.7
+
 /** 皺摺多深（公尺）：領口淺、下襬深；繞著身體、往下襬跑的小波浪 */
 const DEEP1 = Float64Array.from({ length: FR }, (_, m) => 0.12 + 1.5 * smoothstep(0.02, 0.9, m / (FR - 1)))
 const DEEP2 = Float64Array.from({ length: FR }, (_, m) => 0.12 + 0.75 * smoothstep(0.1, 0.9, m / (FR - 1)))
 const RIPPLE = Float64Array.from({ length: FR }, (_, m) => 1.1 * smoothstep(0.35, 1, m / (FR - 1)))
 
 /**
- * 兜帽一排一排的樣子（公尺；從頭的中間算起）：往前多遠、中間偏高多少、上下多高、左右多寬。
- * 前幾排是裡面的黑洞（凹進去的），然後是往外捲的帽緣、整頂帽子、垂在後面的尖尖
+ * 兜帽的剪裁（公尺；從頭的中間算起），一列是一圈，中間的排數照這幾圈抹順：
+ *   第幾排｜頂端：往前、往上｜兩側：往前、往上、多寬｜胸口那一點：往前、往上｜上面、下面多尖（1 是圓的，越大越尖）
+ * 以前是一圈一圈的橢圓收成一顆蛋，使用者說太圓。現在像一顆頭戴著帽子（使用者給的圖）：第 6 排是帽緣，上面罩出來蓋住眼球的頭頂，
+ * 下面托住眼球（牠沒有脖子：空一截的話像浮在洞裡，使用者回報過）；第 4 排貼著眼球的邊，裡面一圈都沒有空隙；頂端往後拉出一個尖；
+ * 胸口那一點降得比兩側快很多，摺就垂成一大片一大片的 U 字形；最下面攤開來披在肩膀上
  */
 const HOOD = [
-  [-3.6, 0, 0.3, 0.2],
-  [-2.2, -0.2, 3, 2],
-  [0.6, -0.4, 4.9, 3.3],
-  [2.8, -0.5, 5.7, 3.85],
-  [4, -0.5, 6.2, 4.3],
-  [4.3, -0.4, 6.8, 4.95],
-  [3.6, -0.3, 7.4, 5.7],
-  [2.1, -0.2, 7.85, 6.3],
-  [0.2, -0.2, 8, 6.7],
-  [-1.8, -0.3, 7.8, 6.7],
-  [-3.7, -0.6, 7.2, 6.2],
-  [-5.4, -1.1, 6.2, 5.4],
-  [-6.9, -1.8, 5, 4.4],
-  [-8.1, -2.7, 3.6, 3.2],
-  [-9.2, -3.8, 2.3, 2],
-  [-10, -4.8, 1.1, 1],
-  [-10.3, -5.3, 0.1, 0.1],
+  [0, -5, 1.4, -5, 1.4, 0.2, -5, 1.2, 1, 1],
+  [2, -3.4, 5.6, -3.4, 1.2, 4.4, -3.4, -3, 1, 1],
+  [4, 0.9, 7.5, 0.9, 1.2, 6.1, 0.9, -4.7, 1, 1],
+  [6, 8.6, 6.8, 4.6, -0.6, 7.6, 6.8, -4.3, 1.1, 0.95],
+  [7, 9.2, 7.7, 4.6, -0.8, 8.4, 7.7, -4.9, 1.1, 0.95],
+  [9.5, 7.8, 9.3, 2.8, -1.6, 9.1, 8.4, -6.4, 1.15, 1],
+  [13, 3.4, 11, 0, -2.9, 9.4, 9, -8.6, 1.25, 1],
+  [16.5, -2.4, 12, -2.2, -4.4, 9.6, 9.2, -11, 1.4, 1],
+  [18.5, -5.2, 11.2, -3.2, -5.4, 9.9, 9.1, -12.4, 1.35, 1],
+  [22, -8.8, 7, -4.3, -7.4, 10.7, 8.7, -14.7, 1.2, 0.98],
+  [26, -10.8, 0.6, -4.4, -9.6, 12, 8.1, -17, 1.05, 0.95],
+  [31, -12.2, -7.2, -3.8, -12.2, 13.2, 7.3, -19.4, 0.95, 0.9],
+  [37, -13.8, -16.8, -3.4, -16, 13.8, 6.4, -22, 0.92, 0.88],
 ] as const
 /** 頭的中間在身體的哪裡（往前、往上） */
 export const HEAD = [3.8, 18] as const
-/** 帽緣往前傾：上面比下面往前（每公尺） */
-const BROW = 0.12
+/** 從第幾排開始慢慢貼到斗篷上、貼好；多高以下才貼（從身體算起：肩膀上面的布是懸空的，貼過去會被吸進領口）；離斗篷幾公尺 */
+const ONTO = [23, 36] as const
+const ONTO_Y = [10, 6.5] as const
+const ONTO_OFF = [1.8, 0.9] as const
+/** 兜帽大概攤到斗篷的幾成高：這下面是它的影子（lordskin.ts） */
+export const HEM_S = 0.34
+
+/** 剪裁的第 k 個數字，在第 m 排是多少（兩圈中間平順地接起來） */
+const cut = (m: number, k: number): number => {
+  let i = 0
+  while (i < HOOD.length - 2 && HOOD[i + 1][0] <= m) i++
+  const slope = (j: number): number => {
+    const a = HOOD[Math.max(0, j - 1)]
+    const b = HOOD[Math.min(HOOD.length - 1, j + 1)]
+    return (b[k] - a[k]) / (b[0] - a[0])
+  }
+  const [a, b] = [HOOD[i], HOOD[i + 1]]
+  const h = b[0] - a[0]
+  const u = (m - a[0]) / h
+  return a[k] * (1 + 2 * u) * (1 - u) ** 2 + slope(i) * h * u * (1 - u) ** 2 + b[k] * u * u * (3 - 2 * u) + slope(i + 1) * h * u * u * (u - 1)
+}
+/** 兜帽的每個點（頭的座標）、往外的方向 */
+const BF = new Float64Array(HC * HR)
+const BV = new Float64Array(HC * HR)
+const BL = new Float64Array(HC * HR)
+const NF = new Float64Array(HC * HR)
+const NV = new Float64Array(HC * HR)
+const NL = new Float64Array(HC * HR)
+/** 每個點多跟著身體（不跟著頭）、多跟著帽尾、貼在斗篷上幾成 */
+const TO_BODY = new Float64Array(HC * HR)
+const TO_TAIL = new Float64Array(HC * HR)
+const TO_CAPE = new Float64Array(HC * HR)
+/** 貼在斗篷的幾成高：跟剪裁一樣高的地方，才會順順接下去 */
+const CAPE_S = new Float64Array(HC * HR)
+/**
+ * 垂墜的摺：RING 順著帽緣一道一道（從頭頂兩邊垂下來，往胸口那一點收緊；帽子比頭大，多出來的布就是這樣垂的），
+ * PLEAT 直的（攤在肩膀上往下掉）。各是第幾道（弧度）、多深（公尺）
+ */
+const RING = new Float64Array(HC * HR)
+const RING_D = new Float64Array(HC * HR)
+const PLEAT = new Float64Array(HC * HR)
+const PLEAT_D = new Float64Array(HC * HR)
+/** 一道摺隔幾排、一圈幾道 */
+const RING_N = 5.6
+const PLEAT_N = 12
+for (let m = 0; m < HR; m++) {
+  const [, ft, vt, fs, vs, wide, fb, vb, pt, pb] = HOOD[0].map((_, k) => cut(m, k))
+  for (let c = 0; c < HC; c++) {
+    const k = m * HC + c
+    // 0 在胸口正中間（1/4 圈是牠的左邊、半圈是頭頂和背後）
+    const a = (c / HC) * TAU - Math.PI / 2
+    const s = Math.sin(a)
+    const u = Math.cos(a)
+    // 帽緣不是整整齊齊的一條線
+    const rag = 0.55 * vnoise1(Math.abs(c - HC / 2) * 0.61 + 2.3, 644) * smoothstep(LIP - 2, LIP, m) * (1 - smoothstep(LIP, LIP + 3, m))
+    BF[k] = fs + 0.5 * (ft - fb) * s + (0.5 * (ft + fb) - fs) * s * s + rag
+    BV[k] = vs + 0.5 * (vt - vb) * s + (0.5 * (vt + vb) - vs) * s * s
+    BL[k] = Math.sign(u) * wide * Math.abs(u) ** (s > 0 ? pt : pb)
+    const chest = smoothstep(-0.15, -0.95, s)
+    TO_BODY[k] = Math.max(smoothstep(19, 31, m), 0.75 * chest * smoothstep(3, 9, m))
+    TO_TAIL[k] = smoothstep(12, 20, m) * (1 - smoothstep(25, 33, m)) * smoothstep(0.1, 0.95, s)
+    const y = HEAD[1] + BV[k]
+    let j = 0
+    while (j < NR - 2 && SHAPE[j + 1][0] > y) j++
+    const h = clamp((SHAPE[j][0] - y) / (SHAPE[j][0] - SHAPE[j + 1][0]), 0, 1)
+    CAPE_S[k] = clamp((j + h) / (NR - 1), 0.03, 0.5)
+    // 離斗篷的表面多遠（一圈當成橢圓）：太近、陷進去的也要貼上去，不然布會先縮進去再翻出來，變成一個口袋
+    const [, front, back, side] = SHAPE[j].map((v, q) => v + (SHAPE[j + 1][q] - v) * h)
+    const ef = (BF[k] + HEAD[0] - 0.5 * (front - back)) / (0.5 * (front + back))
+    const el = BL[k] / side
+    const e = Math.hypot(ef, el)
+    const gap = (e - 1) * (Math.hypot(BF[k] + HEAD[0] - 0.5 * (front - back), BL[k]) / Math.max(e, 1e-6))
+    TO_CAPE[k] = Math.max(smoothstep(ONTO[0], ONTO[1], m), m > LIP + 2 ? smoothstep(3, 1.2, gap) : 0) * smoothstep(ONTO_Y[0], ONTO_Y[1], y)
+    RING[k] = (TAU * (m - LIP)) / RING_N + 1.1 * Math.sin(2 * a + 0.7) + 0.7 * Math.sin(3 * a + 2)
+    RING_D[k] = 1.5 * smoothstep(LIP + 1, LIP + 5, m) * (1 - smoothstep(20, 31, m)) * smoothstep(0.86, 0.1, s) * (0.7 + 0.3 * smoothstep(-1.02, -0.6, s))
+    PLEAT[k] = PLEAT_N * a + 0.9 * Math.sin(0.22 * m + 1) + 1.7 * Math.sin(2 * a + 1) + 1.2 * Math.sin(3 * a + 0.4)
+    PLEAT_D[k] = 1.25 * smoothstep(17, 36, m) * (0.25 + 0.75 * smoothstep(-1, -0.5, s))
+  }
+}
+for (let m = 0; m < HR; m++) {
+  for (let c = 0; c < HC; c++) {
+    const k = m * HC + c
+    const e = m * HC + ((c + 1) % HC)
+    const w = m * HC + ((c + HC - 1) % HC)
+    const u = Math.max(0, m - 1) * HC + c
+    const d = Math.min(HR - 1, m + 1) * HC + c
+    const [af, av, al] = [BF[e] - BF[w], BV[e] - BV[w], BL[e] - BL[w]]
+    const [bf, bv, bl] = [BF[d] - BF[u], BV[d] - BV[u], BL[d] - BL[u]]
+    const [nf, nv, nl] = [av * bl - al * bv, al * bf - af * bl, af * bv - av * bf]
+    const q = Math.hypot(nf, nv, nl) || 1
+    NF[k] = nf / q
+    NV[k] = nv / q
+    NL[k] = nl / q
+  }
+}
 
 export class LordCloth {
   /** 身體（胸口）在哪裡、面向哪邊；頭面向哪邊、抬多少；往前彎多少 */
@@ -216,12 +333,19 @@ export class LordCloth {
   lean = 0
   private yawV = 0
   private headV = 0
+  /** 帽尾面向哪邊（慢半拍、會甩過頭）；垂下來的布被水帶到哪裡（公尺） */
+  private tail = Math.PI / 2
+  private tailV = 0
+  private readonly sway = new Float64Array(3)
+  private readonly swayV = new Float64Array(3)
   private readonly yawL = new Float64Array(NR)
   /** 身體往上、往右多快（公尺／秒，平滑過） */
   rise = 0
   run = 0
   private on = false
-  /** 每一條觸手往畫面的左邊（-1）還是右邊（1）擺：正對鏡頭的話捲起來只看得到一根柱子。轉身經過正中間的時候慢慢甩過去 */
+  /** 斗篷底下的觸手（跟著布一起一步一步走） */
+  readonly arms = new LordArms()
+  /** 每一條觸手往畫面的左邊（-1）還是右邊（1）擺：正對鏡頭的話往前伸只看得到一根柱子。轉身經過正中間的時候慢慢甩過去 */
   readonly swing = new Float64Array(LIMBS)
 
   private readonly x = new Float64Array(NC * NR)
@@ -243,14 +367,15 @@ export class LordCloth {
   }
 
   /**
-   * 走一步。(x, y) 牠在哪裡（撞得到的範圍的中間）、(tx, ty) 船在哪裡、mad 多瘋（越瘋彎得越低、越往船壓過來）
+   * 走一步。(x, y) 牠在哪裡（撞得到的範圍的中間）、(tx, ty) 船在哪裡、mad 多瘋（越瘋彎得越低、越往船壓過來）、
+   * reach 觸手伸向船幾成、hold 正在用觸手送船
    */
-  step(t: number, dt: number, x: number, y: number, tx: number, ty: number, mad: number): void {
+  step(t: number, dt: number, x: number, y: number, tx: number, ty: number, mad: number, reach = 0, hold = false): void {
     // 船在哪一邊就面向哪一邊；在正上方、正下方的時候正對鏡頭
     const turn = clamp((tx - x) / 26, -1, 1)
     const want = Math.PI / 2 - turn * (Math.PI / 2 - REST) + 0.1 * Math.sin(t * 0.37)
-    const look = Math.PI / 2 - turn * (Math.PI / 2 - REST + 0.06) + 0.14 * Math.sin(t * 0.53 + 1)
-    const nod = clamp(Math.atan2(ty - y - HEAD[1], Math.max(18, Math.abs(tx - x))), -0.5, 0.35) * 0.55 + 0.04 * Math.sin(t * 0.61)
+    const look = Math.PI / 2 - turn * (Math.PI / 2 - REST - TURN) + 0.12 * Math.sin(t * 0.53 + 1)
+    const nod = clamp(Math.atan2(ty - y + DOWN - HEAD[1], Math.max(18, Math.abs(tx - x))), -0.5, 0.35) * 0.55 + 0.04 * Math.sin(t * 0.61)
     const lean = 0.05 + 0.13 * mad + 0.03 * Math.sin(t * 0.29)
     const n = Math.max(1, Math.ceil(dt * 60 - 1e-6))
     const h = dt / n
@@ -259,12 +384,15 @@ export class LordCloth {
       this.head = look
       this.nod = nod
       this.lean = lean
-      this.yawV = this.headV = this.rise = this.run = 0
+      this.yawV = this.headV = this.tailV = this.rise = this.run = 0
+      this.tail = look
+      this.sway.fill(0)
+      this.swayV.fill(0)
       this.yawL.fill(want)
       for (let n = 0; n < LIMBS; n++) this.swing[n] = Math.cos(want + LIMB_A[n]) < 0 ? -1 : 1
     }
     const wx = x + (LEAD * Math.cos(this.yaw)) / Math.cos(REST) + 1.2 * Math.sin(t * 0.31)
-    const wy = y - 2 + Math.sin(t * 0.43)
+    const wy = y - DOWN + Math.sin(t * 0.43)
     const dx = wx - this.bx
     const dy = wy - this.by
     // 一下子換到很遠的地方（從另一邊再出現、除錯）：整塊布跟著搬，不要被扯成一條線
@@ -274,6 +402,7 @@ export class LordCloth {
         this.x[k] += dx
         this.y[k] += dy
       }
+      this.arms.move(dx, dy)
       this.bx = wx
       this.by = wy
       this.rise = this.run = 0
@@ -281,6 +410,7 @@ export class LordCloth {
     if (!this.on) {
       this.on = true
       for (let j = 0; j < NR; j++) for (let i = 0; i < NC; i++) this.rest(j, i, true)
+      this.arms.step(this, t, 1, tx, ty, reach, hold, true)
     }
     if (!(dt > 0)) return
     const x0 = this.bx
@@ -293,11 +423,76 @@ export class LordCloth {
       this.yaw += this.yawV * h
       this.headV += (15 * (look - this.head) - 6.6 * this.headV) * h
       this.head += this.headV * h
+      this.tailV += (24 * (this.head - this.tail) - 4 * this.tailV) * h
+      this.tail += this.tailV * h
+      this.hang(t - dt + k * h, h)
       this.nod += (nod - this.nod) * Math.min(1, 2 * h)
       this.lean += (lean - this.lean) * Math.min(1, 2 * h)
       this.bx = x0 + ((wx - x0) * k) / n
       this.by = y0 + ((wy - y0) * k) / n
       this.sub(t - dt + k * h, h)
+      this.arms.step(this, t - dt + k * h, h, tx, ty, reach, hold, false)
+    }
+  }
+
+  /** 第 n 條觸手（根部多粗）從哪裡鑽出來（還沒照透視）：out = 根部（在布的裡面）x y z、往哪個方向 x y z、下襬往外是哪邊 x z */
+  hem(n: number, r: number, out: Float64Array): void {
+    const { x, y, z } = this
+    const c = LIMB_C[n]
+    // 下襬、從上面三排到下襬、沿著下襬往下一欄
+    let hx = 0
+    let hy = 0
+    let hz = 0
+    let tx = 0
+    let ty = 0
+    let tz = 0
+    let ex = 0
+    let ey = 0
+    let ez = 0
+    for (let j = 0; j < NR; j++) {
+      const a = ROOT_W[2 * n * NR + j]
+      const b = ROOT_W[(2 * n + 1) * NR + j]
+      if (a === 0 && b === 0) continue
+      for (let p = 0; p < 4; p++) {
+        const k = j * NC + ((CI[c] + p + NC - 1) % NC)
+        const w = CW[4 * c + p]
+        hx += a * w * x[k]
+        hy += a * w * y[k]
+        hz += a * w * z[k]
+        tx += (a - b) * w * x[k]
+        ty += (a - b) * w * y[k]
+        tz += (a - b) * w * z[k]
+      }
+      const k = j * NC + CI[c]
+      const e = j * NC + ((CI[c] + 1) % NC)
+      ex += a * (x[e] - x[k])
+      ey += a * (y[e] - y[k])
+      ez += a * (z[e] - z[k])
+    }
+    const nx = ey * tz - ez * ty
+    const ny = ez * tx - ex * tz
+    const nz = ex * ty - ey * tx
+    const q = (r + UNDER) / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1)
+    const l = 1 / (Math.sqrt(tx * tx + ty * ty + tz * tz) || 1)
+    const e = 1 / (Math.sqrt(ex * ex + ez * ez) || 1)
+    out[0] = hx - nx * q
+    out[1] = hy - ny * q
+    out[2] = hz - nz * q
+    out[3] = tx * l
+    out[4] = ty * l
+    out[5] = tz * l
+    out[6] = ez * e
+    out[7] = -ex * e
+  }
+
+  /** 兜帽多出來的布掛在頭上晃：牠往哪邊游，布就往反方向拖，停下來會晃過頭 */
+  private hang(t: number, h: number): void {
+    const { sway, swayV } = this
+    for (let k = 0; k < 3; k++) {
+      const v = k === 0 ? this.run : k === 1 ? this.rise : 0
+      const to = clamp(-0.13 * v, -2.4, 2.4) + (k === 1 ? 0.35 : 0.6) * Math.sin(t * (0.57 + 0.13 * k) + 2 * k)
+      swayV[k] += (20 * (to - sway[k]) - 3.4 * swayV[k]) * h
+      sway[k] += swayV[k] * h
     }
   }
 
@@ -630,38 +825,71 @@ export class LordCloth {
     }
   }
 
-  /** 兜帽：一排一排的橢圓，後面的尖尖被水帶著晃 */
+  private readonly on3 = new Float64Array(3)
+  /**
+   * 兜帽：照剪裁（HOOD）加上垂墜的摺，帽緣跟著頭、帽尾慢半拍、下面跟著身體，最後幾排貼到斗篷上。
+   * pw 在這裡是摺痕多深（0 凹進去、1 凸出來）：明暗用（lordskin.ts 的 hoodAt）
+   */
   private cowl(t: number): void {
-    const { px, py, pz, pw, to } = this
+    const { px, py, pz, pw, on3, sway } = this
+    const cl = Math.cos(this.lean)
+    const sl = Math.sin(this.lean)
+    // 脖子跟著身體彎，頭自己轉
+    const hf = HEAD[0] * cl + (HEAD[1] - PIVOT) * sl
+    const X = this.bx + Math.cos(this.yaw) * hf
+    const Y = this.by + PIVOT + (HEAD[1] - PIVOT) * cl - HEAD[0] * sl
+    const Z = Math.sin(this.yaw) * hf
     for (let m = 0; m < HR; m++) {
-      const [f, up, ry, rl] = HOOD[m]
-      const tail = smoothstep(8, HR - 1, m)
-      const crease = 0.62 * smoothstep(LIP + 1, LIP + 5, m) * (1 - smoothstep(HR - 4, HR - 1, m))
+      const slow = 0.4 * Math.sin(t * 0.5 + 0.2 * m)
+      const onto = clamp((m - ONTO[0]) / (HR - 1 - ONTO[0]), 0, 1)
       for (let c = 0; c < HC; c++) {
-        const k = HOOD0 + m * HC + c
-        // 0 在正下面：接縫看不到
-        const a = (c / HC) * TAU - Math.PI / 2
-        const sa = Math.sin(a)
-        // 上面稍微尖、下面比較窄
-        const w = 0.5 * Math.sin(3 * a + 0.8 * m)
-        const r = 1 + 0.05 * Math.max(0, sa) ** 6 + (crease / 6) * (Math.abs(Math.cos(0.5 * (11 * a + w + 0.55 * m))) - 0.6)
-        const v = up + ry * r * sa
-        const l = rl * r * Math.cos(a) * (1 - 0.2 * Math.max(0, -sa)) + 0.8 * tail * Math.sin(t * 0.9 - 0.3 * m)
-        this.headTo(f + BROW * v * (1 - tail), v + 0.5 * tail * Math.sin(t * 0.7 + 1), l)
-        px[k] = to[0]
-        py[k] = to[1]
-        pz[k] = to[2]
-        pw[k] = w
+        const i = m * HC + c
+        const k = HOOD0 + i
+        const ring = Math.abs(Math.cos(0.5 * (RING[i] + slow)))
+        const pleat = Math.abs(Math.cos(0.5 * PLEAT[i]))
+        const d = RING_D[i] * (ring - 0.62) + PLEAT_D[i] * (pleat - 0.62)
+        pw[k] = (1 - Math.min(1, 1.1 * RING_D[i]) * (1 - smoothstep(0.12, 0.9, ring))) * (1 - Math.min(1, 1.05 * PLEAT_D[i]) * (1 - smoothstep(0.12, 0.9, pleat)))
+        const f = BF[i] + NF[i] * d
+        const v = BV[i] + NV[i] * d
+        const l = BL[i] + NL[i] * d
+        const kb = TO_BODY[i]
+        const kt = TO_TAIL[i]
+        const nod = this.nod * (1 - kb) - this.lean
+        const cn = Math.cos(nod)
+        const sn = Math.sin(nod)
+        const f1 = f * cn - v * sn
+        const v1 = f * sn + v * cn
+        const yaw = this.head + (this.yaw - this.head) * kb + (this.tail - this.head) * kt * (1 - kb)
+        const cy = Math.cos(yaw)
+        const sy = Math.sin(yaw)
+        const w = kt + 0.22 * (1 - kb) * smoothstep(LIP - 2, LIP + 6, m)
+        let x = X + cy * f1 - sy * l + sway[0] * w
+        let y = Y + v1 + sway[1] * w
+        let z = Z + sy * f1 + cy * l + sway[2] * w
+        const q = TO_CAPE[i]
+        if (q > 0) {
+          this.onCloth((c / HC) * TAU, CAPE_S[i], ONTO_OFF[0] + (ONTO_OFF[1] - ONTO_OFF[0]) * onto + d, on3)
+          x += (on3[0] - x) * q
+          y += (on3[1] - y) * q
+          z += (on3[2] - z) * q
+        }
+        px[k] = x
+        py[k] = y
+        pz[k] = z
       }
     }
   }
 
   /**
-   * 露在外面的觸手離下襬那一圈至少 R 公尺（從底下過的不管）：太近、或伸到斗篷上面的話，out = 推到外面的哪裡（x、z）。
-   * 看的是布現在真的在哪裡，所以下襬飄起來、甩過去的時候也碰不到
+   * 露在外面的觸手離下襬那一圈至少 R 公尺（從底下過的不管）：太近、或伸到斗篷裡面、上面的話讓開（直接改 px、py、pz 的第 i 個，room 的第 i 個是 R）。
+   * 本來就在布底下的往下讓，在外面的往外讓。看的是布現在真的在哪裡，所以下襬飄起來、甩過去的時候也碰不到
    */
-  shove(x: number, y: number, z: number, R: number, out: Float64Array): boolean {
+  shove(px: Float64Array, py: Float64Array, pz: Float64Array, i: number, room: Float64Array): void {
     const { x: X, y: Y, z: Z } = this
+    const x = px[i]
+    const y = py[i]
+    const z = pz[i]
+    const R = room[i]
     let d2 = Infinity
     let qx = 0
     let qy = 0
@@ -683,14 +911,16 @@ export class LordCloth {
       if (Z[a] > z !== Z[b] > z && x < X[a] + (dx * (z - Z[a])) / dz) inside = !inside
     }
     const under = qy - y
-    if (under >= R) return false
+    if (under >= R) return
     const far = under > 0 ? Math.sqrt(R * R - under * under) : R
     const d = Math.sqrt(d2)
-    if (!inside && d >= far) return false
-    const s = (inside ? -far : far) / Math.max(d, 1e-6)
-    out[0] = qx + (x - qx) * s
-    out[1] = qz + (z - qz) * s
-    return true
+    if (!inside && d >= far) return
+    if (inside && R - under < far + d) py[i] = qy - R
+    else {
+      const s = (inside ? -far : far) / Math.max(d, 1e-6)
+      px[i] = qx + (x - qx) * s
+      pz[i] = qz + (z - qz) * s
+    }
   }
 
   /** 頭的座標 → 世界（還沒照透視），放在 to */
@@ -726,6 +956,21 @@ export class LordCloth {
     for (let q = 0; q < 4; q++) {
       const k = (m0 + (q >> 1)) * FC + (q & 1 ? c1 : c0)
       const w = (q & 1 ? u : 1 - u) * (q >> 1 ? v : 1 - v)
+      out[0] += w * (px[k] + off * nx[k])
+      out[1] += w * (py[k] + off * ny[k])
+      out[2] += w * (pz[k] + off * nz[k])
+    }
+  }
+
+  /** 兜帽上的一點（weave 以後）：第幾欄（0 是胸口，正的往牠的左手邊）、第幾排，往外離開布幾公尺；out = 畫面上的位置、z */
+  onHood(c: number, m: number, off: number, out: Float64Array): void {
+    const { px, py, pz, nx, ny, nz } = this
+    const c0 = Math.floor(c)
+    const m0 = Math.min(HR - 2, Math.floor(m))
+    out[0] = out[1] = out[2] = 0
+    for (let q = 0; q < 4; q++) {
+      const k = HOOD0 + (m0 + (q >> 1)) * HC + ((((c0 + (q & 1)) % HC) + HC) % HC)
+      const w = (q & 1 ? c - c0 : 1 - c + c0) * (q >> 1 ? m - m0 : 1 - m + m0)
       out[0] += w * (px[k] + off * nx[k])
       out[1] += w * (py[k] + off * ny[k])
       out[2] += w * (pz[k] + off * nz[k])

@@ -29,7 +29,7 @@ import { h, setText } from './stage'
 const BAR_N = 10
 /** 標在船的原點往右幾公尺（跟船溫的圖標同一個地方） */
 const SIDE = 19
-/** 睡著的時候多近才出現、多遠藏起來（公尺；中間不變，在邊上開來開去不會一直閃） */
+/** 睡著的時候多近才出現、多遠藏起來（公尺；中間不變，在邊上開來開去不會一直閃）。牠聽得幾倍遠（Eyes.keen）就乘幾倍 */
 const SHOW = 120
 const HIDE = 135
 /** 醒著的時候這麼遠都看得到（再遠就藏起來：早就甩掉了） */
@@ -108,7 +108,7 @@ export class EarMark {
     }
     const e = w.level && !w.level.done && box.w > 0 ? w.level.nearEyes() : null
     // 剛撞散、還在散開的那一下就當成小眼睛（tailing）：圖標不會消失一下又出現
-    this.shown = e !== null && (e.state < EYE.BURST || e.tailing) && e.near < (e.state === EYE.SLEEP ? (this.shown ? HIDE : SHOW) : FAR)
+    this.shown = e !== null && (e.state < EYE.BURST || e.tailing) && e.near < (e.state === EYE.SLEEP ? (this.shown ? HIDE : SHOW) : FAR) * e.keen
     if (!e || !this.shown) {
       this.setCls('ear off')
       return
@@ -120,7 +120,7 @@ export class EarMark {
     setText(this.bites, BITTEN[Math.min(BITES, e.bites)])
     // 平常是螺旋槳多吵；牠看得到船在動的時候是動得多快（線就是離這麼遠最多可以動多快）
     const v = Math.max(e.looks ? Math.min(1, w.slip / LOUD_V) : w.noise, fade(t - w.lastPing), this.hit * fade(t - this.hitT))
-    const at = Math.min(1, e.looks ? seenV(e.near) / LOUD_V : Math.max(0, e.near) / e.earR)
+    const at = Math.min(1, e.looks ? seenV(e.near, e.keen) / LOUD_V : Math.max(0, e.near) / e.earR)
     const m = Math.round(at * BAR_N)
     const q = Math.round(v * BAR_N)
     setText(this.a, FULL[Math.min(q, m)])

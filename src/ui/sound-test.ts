@@ -119,6 +119,12 @@ const SOUNDS: readonly [string, readonly [string, (s: Sound) => void][]][] = [
     ['蓄力、開砲', chargeUp],
     ['開砲', (s) => s.beam()],
   ]],
+  ['井主', [
+    ['觸手撲過來', (s) => s.lash()],
+    ['項鍊斷掉', (s) => s.beads()],
+    ['拿走缺的眼睛', (s) => s.pluck()],
+    ['眼睛裝回項鍊', (s) => s.mend()],
+  ]],
 ]
 
 export function soundTest(sound: Sound, turnOn: () => void): HTMLElement {

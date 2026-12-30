@@ -14,8 +14,11 @@ export const SX = 2
 export const SY = 4
 export const SN = SX * SY
 
-/** 取樣點是什麼東西（BOMB：火山彈、遺物，實心的，會蓋住後面的東西；BEAST：千眼；ALIEN：異文） */
-export const OBJ = { WATER: 0, ROCK: 1, SUB: 2, BOMB: 3, BEAST: 4, ALIEN: 5 } as const
+/**
+ * 取樣點是什麼東西（BOMB：火山彈、遺物，實心的，會蓋住後面的東西；BEAST：千眼；ALIEN：異文；LORD：井主）。
+ * 千眼的格子用圓點畫、異文用外星字，井主跟船一樣照平常的挑字：牠和千眼會同時出現，要分得開
+ */
+export const OBJ = { WATER: 0, ROCK: 1, SUB: 2, BOMB: 3, BEAST: 4, ALIEN: 5, LORD: 6 } as const
 
 /** 一格用哪一種畫風畫（Field.alt；0 = 跟場景一樣）：點字、圓點（網點印刷那種）、方塊、外星字。千眼用圓點、異文用外星字，其他的只有造型預覽（beast.ts）在用 */
 export const SKIN = { NONE: 0, DOTS: 1, HALFTONE: 2, BLOCKS: 3, RUNES: 4 } as const

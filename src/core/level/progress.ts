@@ -39,7 +39,7 @@ export interface Progress {
   dead?: number[]
   /** 異文（這一關沒有、舊的存檔沒有這一項） */
   yiwen?: YiwenSave
-  /** 井主：san、酒、撞過牠幾次、解過夢了沒（這一關沒有、舊的存檔沒有這一項） */
+  /** 井主：san、酒、撞過牠幾次、解過夢了沒、項鍊變成的千眼睡在哪裡（這一關沒有、舊的存檔沒有這一項） */
   lord?: LordSave
   light: boolean
   autoPing: boolean
@@ -96,12 +96,13 @@ export function resume(w: World, p: Progress): boolean {
   w.wrecks = p.wrecks
   w.mauls = p.mauls
   w.shocks = p.shocks
+  // 井主先：項鍊變成的千眼排在最後面，要先有牠
+  if (p.lord) lv.lord?.load(p.lord)
   p.bites.forEach((n, i) => {
     if (lv.eyes[i]) lv.eyes[i].bites = n
   })
   for (const i of p.dead ?? []) lv.eyes[i]?.bury()
   if (p.yiwen) lv.yiwen?.load(w, p.yiwen)
-  if (p.lord) lv.lord?.load(p.lord)
   w.sub.light = p.light
   w.autoPing = p.autoPing
   return true

@@ -98,8 +98,12 @@ export interface Prefs {
   tailed: boolean
   /** 幫過異文了：怎麼找牠弄丟的東西也只教第一次（ui/coach-text.ts 的 SEEK_KEYS） */
   helped: boolean
-  /** 遇過井主了：讀心、喝酒、倒酒也只教第一次（ui/coach-text.ts 的 mindLine） */
+  /** 遇過井主了：怎麼躲、什麼時候撞也只教第一次（ui/coach-text.ts 的 DODGE_LINE、RAM_LINE） */
   lorded: boolean
+  /** 解過夢了：轉盤怎麼按也只教第一次（ui/coach-text.ts 的 DREAM_LINE） */
+  dreamed: boolean
+  /** 撿過項鍊缺的眼睛了：它是誰的、帶著會怎樣也只教第一次（ui/coach-text.ts 的 GEM_LINE） */
+  gemmed: boolean
 }
 
 const PREFS_KEY = 'ascii-ping.prefs'

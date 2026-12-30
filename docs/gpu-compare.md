@@ -1,7 +1,7 @@
 # GPU 版跟 CPU 版比對
 
 兩個版本的公式要一模一樣。改了下面這些檔案會動的部分，要一起改 `src/platform/gpu/glsl.ts`，提交前照這裡比：
-`core/render.ts`、`field.ts`、`hifi.ts`、`sub.ts`、`level/env.ts`、`level/smoke.ts`（黑煙）、`rock.ts`（火山彈）、`icewall.ts`（冰牆）、`ice.ts`（冰、結冰的岩石）、`eyeskin.ts`（千眼）、`yiwenskin.ts`（異文）、`lordskin.ts`（井主；斗篷 `lordcloth.ts` 只在 CPU 算，兩個版本用同一份）、`home.ts`（據點）。
+`core/render.ts`、`field.ts`、`hifi.ts`、`sub.ts`、`level/env.ts`、`level/smoke.ts`（黑煙）、`rock.ts`（火山彈）、`icewall.ts`（冰牆）、`ice.ts`（冰、結冰的岩石）、`eyeskin.ts`（千眼）、`yiwenskin.ts`（異文）、`lordskin.ts`（井主、項鍊缺的眼睛；斗篷 `lordcloth.ts`、觸手 `lordarm.ts` 只在 CPU 算，兩個版本用同一份）、`dreamskin.ts`（解夢的大眼睛）、`home.ts`（據點）。
 
 - 網址加 `?debug`，按 K（或在 console 用 `__sonar.compare()`）：同一格兩個版本各算一次，印出幾成的字一樣。平常 99% 以上
 - 用程式比的話，要等第一格畫好（`__sonar.stage.screen.cols` 不是 0）再叫 `compare()`，不然會說「要精緻模式、能用 GPU」
@@ -37,7 +37,8 @@
 | 千眼 | `?level=5&eyes=1`、`?level=9&eyes=1` |
 | 異文和遺物 | `?level=3&yiwen=2&t=1.5`、`?level=3&yiwen=3&t=1.5`、`?level=3&yiwen=4&t=2` |
 | 異文消滅千眼（剛抓住、點全亮、捏扁、爆開） | `?level=55&yiwen=6`，`t=` 2.9、5、7.5、8.3 |
-| 井主（牠還沒放進關卡，寫 `lord=` 才有；站著、快瘋了、解夢、送船） | `?level=2&lord=2&t=3&dark&noping`、`?level=2&lord=3&t=3&dark&noping`、`?level=2&lord=4&t=4&dark&noping`、`?level=2&lord=5&t=3&dark&noping`；轉身：不加 `pause`，按一下讓船調頭的方向鍵，第 10～11 秒按 Enter 停住再比 |
+| 井主（牠還沒放進關卡，寫 `lord=` 才有；站著、快瘋了、解夢、裝回眼睛送船、項鍊變成千眼、拍碎船） | `?level=2&lord=2&t=3&dark&noping`、`?level=2&lord=3&t=3&dark&noping`、`?level=2&lord=4&t=4&dark&noping`、`?level=2&lord=5&dark&noping` 的 `t=` 1.6、2.7、4.2、`?level=2&lord=7&t=3.6&dark&noping`、`?level=2&lord=8&t=3.4&dark&noping`；轉身：不加 `pause`，按一下讓船調頭的方向鍵，第 10～11 秒按 Enter 停住再比 |
+| 項鍊缺的眼睛（千眼睡在旁邊；帶在船上） | `?level=22&lord=10&t=1`，在 console 設 `w = __sonar.world; G = w.level.lord.gem; w.teleport(G.x - 2, G.y + 10, 1)` 再 `w.step(1/60)` 幾次；`?level=22&lord=11&t=2` |
 | 信標 | `?level=9&at=1215&t=2` |
 
 **異文開砲**（`yiwen=4`；`?level=27` 往正上方打）：在 console 設 `w = __sonar.world; Y = w.level.yiwen; Y.lamp(true, w.t)`，`w.step(1/60)` 走三秒，再 `Y.lamp(false, w.t)`。要在同一次輸入裡做完，不然畫面會把燈放掉。蓄滿、噴到一半、噴完 0.3 秒、只剩粉塵都要比。

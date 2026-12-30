@@ -14,7 +14,8 @@ import type { Blips } from '../ocean'
 import type { Ping } from '../sonar'
 import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
 import { type Result, resultOf } from './score'
-import { Lord } from './lord'
+import { KEEN } from './gem'
+import { LORD, Lord } from './lord'
 import { Yiwen } from './yiwen'
 
 /** 過載斷電開機以後聲納重新啟動的倒數（「聲納重新啟動 12」）：每一秒的字串第一次用到才做，之後重複用 */
@@ -277,9 +278,18 @@ export class Level {
     return den ? Math.max(0, den.s0 - DEN_BACK) : NaN
   }
 
-  /** 井主的井，路線上幾公尺（?lord= 用；這一關沒有的話是 NaN）：1 在井口外面一點，其他的直接在井的中間 */
+  /**
+   * 井主的井，路線上幾公尺（?lord= 用；這一關沒有的話是 NaN）：1、11 在井口外面一點，10 在守著眼睛的千眼的洞口外面（沒有眼睛的關卡是 NaN），
+   * 其他的直接在井的中間
+   */
   lordAt(k: number): number {
-    const { well } = this.plan
+    const { well, lairs } = this.plan
+    if (k === 10) {
+      const l = lairs.find((o) => o.gem)
+      const p = l?.gem!.trail[0] ?? l?.gem
+      return p ? Math.max(0, this.progress(p.x, p.y - BODY_MID) - WELL_BACK * 2) : NaN
+    }
+    if (k === 11) k = 1
     return !well ? NaN : k >= 2 ? well.s0 + 0.35 * (well.s1 - well.s0) : Math.max(0, well.s0 - WELL_BACK)
   }
 
@@ -315,8 +325,10 @@ export class Level {
     this.salvage.step(w, dt)
     this.coach?.step(w)
     this.visiting = (this.yiwen !== null && this.yiwen.hosts(w)) || (this.lord !== null && this.lord.hosts(w))
+    const keen = this.lord?.gem?.on ? KEEN : 1
     for (let k = 0; k < this.eyes.length; k++) {
       this.eyes[k].hush = this.hushed(k)
+      this.eyes[k].keen = keen
       this.eyes[k].step(w, dt)
     }
     this.lord?.step(w, dt)
@@ -397,7 +409,6 @@ export class RouteBot {
   /** 正關著燈、不發聲納地經過井主的井（出來以後聲納照原來的設定） */
   private mute = false
   private auto = true
-  private dreamAt = -Infinity
   /** 現在是不是在等危險過去、總共等了幾秒 */
   waiting = false
   waited = 0
@@ -522,11 +533,8 @@ export class RouteBot {
       w.autoPing = mute ? false : this.auto
       this.mute = mute
     }
-    // 被拖進夢裡：看準了才按（大概一秒一題）
-    if (lord?.dreaming && lord.lids >= 1 && w.t - this.dreamAt > 1) {
-      this.dreamAt = w.t
-      lord.pick(w, lord.answer)
-    }
+    // 被拖進夢裡：指針進了白格子才按
+    if (lord?.dreaming && lord.past > 0.02 && lord.past < lord.wide - 0.01) lord.tap(w)
     const hush = mute || (den !== null && this.s > den.s0 - HUSH[0] && this.s < den.s1 + HUSH[1])
     if (hush || this.hush) w.sub.light = !hush
     this.hush = hush
@@ -536,8 +544,8 @@ export class RouteBot {
       return
     }
     const { x, y, vx, vy } = w.sub
-    // 被異文甩回大廳裡：從那裡重新找路（不然以為自己還在出口，一直倒車）
-    if (L.yiwen?.thrown) {
+    // 被異文甩回大廳裡、被井主往回拖：從那裡重新找路（不然以為自己還在前面，一直倒車）
+    if (L.yiwen?.thrown || lord?.state === LORD.GRAB) {
       this.s = this.bestS = L.progress(x, y)
       this.bestT = w.t
       return

@@ -28,7 +28,8 @@ function validYiwen(v: unknown): boolean {
 function validLord(v: unknown): boolean {
   if (v === undefined) return true
   const y = v as Partial<NonNullable<Progress['lord']>> | null
-  return !!y && [y.san, y.booze, y.grudge].every(num) && typeof y.over === 'boolean'
+  return !!y && [y.san, y.booze, y.grudge, y.hits ?? 0].every(num) && typeof y.over === 'boolean' &&
+    (y.gem === undefined || (num(y.gem) && y.gem >= 1 && y.gem <= 4)) && (y.nest === undefined || (nums(y.nest) && y.nest.length === 2))
 }
 
 /** 存的東西看得懂嗎（別的版本、被改壞的都當成沒有） */

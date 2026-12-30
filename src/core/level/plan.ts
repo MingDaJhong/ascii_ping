@@ -1874,13 +1874,14 @@ function finish(p: LevelPlan, def: LevelDef, lord: boolean): LevelPlan {
   meltIce(p)
   // 怪物住哪裡（新手關沒有）：異文先挑大廳，千眼住別的地方；地盤裡的特殊地形清掉
   if (def.vasts === 'many') {
+    const bare = { ...p }
     const q = placeDen(p, (o) => whole(o, def) && placeMarks(o).length >= MARK_MIN)
     if (q) p = q
     else {
       p.lairs = placeLairs(p)
       lairAlone(p)
     }
-    if (lord) p = placeWell(p, (o) => whole(o, def)) ?? p
+    if (lord) p = placeWell(p, bare, (o) => whole(o, def)) ?? p
   }
   settleHome(p)
   // 新手關很短（五分鐘），不放紀錄點：教學的進度（coach.ts）從一半接不起來

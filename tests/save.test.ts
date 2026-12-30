@@ -50,9 +50,15 @@ describe('存檔', () => {
   })
 
   it('井主那一項（只有叫牠出來的關卡有）：有就要完整，壞掉的整份當成沒有', () => {
-    const lord = { san: 0.4, booze: 1, grudge: 1, over: false }
-    putSave({ seed: 2, p: { ...P, lord } })
-    expect(loadSave()!.p.lord).toEqual(lord)
+    // 撞中幾次、項鍊缺的眼睛、項鍊變成的千眼睡在哪裡：舊的存檔沒有
+    const old = { san: 0.4, booze: 1, grudge: 1, over: false }
+    const lord = { ...old, hits: 1, gem: 1, nest: [310, -420] }
+    for (const v of [old, lord]) {
+      putSave({ seed: 2, p: { ...P, lord: v } })
+      expect(loadSave()!.p.lord).toEqual(v)
+    }
+    putSave({ seed: 2, p: { ...P, lord: { ...lord, gem: 9 } } })
+    expect(loadSave()).toBeNull()
     for (const f of Object.keys(lord)) {
       putSave({ seed: 2, p: { ...P, lord: { ...lord, [f]: 'x' } } })
       expect(loadSave(), `${f} 是字串`).toBeNull()

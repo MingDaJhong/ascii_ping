@@ -28,6 +28,7 @@ import { type Eyes, NEYE } from '../../core/level/eyes'
 import { EYES_MAX, EYES_TEX, eyesIn, eyesLum, packEyes } from '../../core/level/eyeskin'
 import { puffsFor, SITES } from '../../core/level/rock'
 import { FC, FR, HC, HR } from '../../core/level/lordcloth'
+import { DreamFrame, dreamOf } from '../../core/level/dreamskin'
 import { LORD_TEX, LordPose, lordIn, NLOOK, NSEG, packLord } from '../../core/level/lordskin'
 import { type Look, NE, NV, packRune, packYiwen, PARTS, RUNE0, RUNE_N, RUNE_ROW, RUNE_TEX, YW_TEX, yiwenIn, yiwenLum } from '../../core/level/yiwenskin'
 import { FROST_N, FROST_TILE, ICE_Q } from '../../core/level/ice'
@@ -208,6 +209,8 @@ export class GpuRenderer {
   private readonly lordBuf = new Float32Array(DATA_W * DATA_H1 * 4)
   private readonly eyes: Eyes[] = []
   private readonly lordPose = new LordPose()
+  private readonly dream = new DreamFrame()
+  private readonly dr = new Float32Array(16)
   /** 哪幾個外星字的小圖傳過了 */
   private readonly runeUp = new Uint8Array(RUNE_N)
   private readonly runeBuf = new Float32Array(RUNE_TEX * 4)
@@ -825,8 +828,13 @@ export class GpuRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
 
+    // 解夢：外面的世界全黑了以後只剩船、氣泡、抓船的觸手，牠的眼睛在後面（第 6 步）
+    const D = dreamOf(w, SW, SH, this.dream)
+    const { dark } = D
+
     // 3. 每個取樣點
     const pf = P.field.use()
+    pf.i('u_dark', dark ? 1 : 0)
     this.target('field', TG.field)
     this.setTerrain(pf, xoff)
     this.setPings(pf, np)
@@ -882,15 +890,17 @@ export class GpuRenderer {
     this.setSprites(ps, np, SW, SH, mps, y0, t)
     this.setEnv(ps)
     const snowK = 0.8 + 0.3 * densK
-    this.snow(ps, w, 0, snowK, x0, y0, viewW, viewH)
-    this.snow(ps, w, 1, snowK, x0, y0, viewW, viewH)
-    ps.i('u_quads', 1).i('u_kind', 1).i('u_dataAt', AT_BLIP)
-    if (bl.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bl.n)
-    ps.i('u_quads', 0).i('u_kind', 2).i('u_dataAt', AT_FISH)
-    if (nFish > 0) gl.drawArrays(gl.POINTS, 0, nFish)
-    ps.i('u_quads', 0).i('u_kind', 4)
-    if (E.nVolc > 0) gl.drawArrays(gl.POINTS, 0, E.nVolc * EMBERS)
-    if (E.nVolc > 0) {
+    if (!dark) {
+      this.snow(ps, w, 0, snowK, x0, y0, viewW, viewH)
+      this.snow(ps, w, 1, snowK, x0, y0, viewW, viewH)
+      ps.i('u_quads', 1).i('u_kind', 1).i('u_dataAt', AT_BLIP)
+      if (bl.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bl.n)
+      ps.i('u_quads', 0).i('u_kind', 2).i('u_dataAt', AT_FISH)
+      if (nFish > 0) gl.drawArrays(gl.POINTS, 0, nFish)
+    }
+    if (E.nVolc > 0 && !dark) {
+      ps.i('u_quads', 0).i('u_kind', 4)
+      gl.drawArrays(gl.POINTS, 0, E.nVolc * EMBERS)
       // 火山彈後面拖的氣泡、火山彈（一顆一個方塊，裡面切出石頭的形狀）
       const np = puffsFor(mps)
       ps.i('u_kind', 7).i('u_maxPer', np)
@@ -900,15 +910,17 @@ export class GpuRenderer {
     }
     ps.i('u_quads', 1).i('u_kind', 3).i('u_dataAt', AT_BUBBLE)
     if (bu.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bu.n)
-    if (E.frosty) this.frost(ps, E, snowK, x0, y0, viewW, viewH)
-    this.snow(ps, w, 2, snowK, x0, y0, viewW, viewH)
-    if (nEyes > 0) {
+    if (!dark) {
+      if (E.frosty) this.frost(ps, E, snowK, x0, y0, viewW, viewH)
+      this.snow(ps, w, 2, snowK, x0, y0, viewW, viewH)
+    }
+    if (nEyes > 0 && !dark) {
       ps.i('u_quads', 1).i('u_kind', 8).i('u_dataAt', AT_EYES)
       gl.drawArrays(gl.TRIANGLES, 0, 6 * nEyes)
       ps.i('u_kind', 9)
       gl.drawArrays(gl.TRIANGLES, 0, 6 * nEyes * NEYE)
     }
-    if (alien) this.alien(ps, alien)
+    if (alien && !dark) this.alien(ps, alien)
     if (lord) {
       ps.i('u_quads', 1).i('u_dataAt', AT_LORD)
       this.quads(ps, 20, HC * (HR - 1))
@@ -928,7 +940,7 @@ export class GpuRenderer {
     this.setSprites(pc, np, SW, SH, mps, y0, t)
     pc.i2('u_cN', W, H)
     pc.i('u_kind', 2).i('u_dataAt', AT_FISH)
-    if (nFish > 0) gl.drawArrays(gl.POINTS, 0, nFish)
+    if (nFish > 0 && !dark) gl.drawArrays(gl.POINTS, 0, nFish)
     pc.i('u_kind', 3).i('u_dataAt', AT_BUBBLE)
     if (bu.n > 0) gl.drawArrays(gl.POINTS, 0, bu.n)
     gl.blendEquation(gl.FUNC_ADD)
@@ -958,7 +970,22 @@ export class GpuRenderer {
     this.bind(pk, 'u_light', 'light')
     this.bind(pk, 'u_relief', 'relief')
     pk.f('u_mps', mps).f('u_y0', y0).f('u_emi', w.emi).f('u_emiT', t).i2('u_emiN', SW, SH).i('u_emiK', Math.floor(t * EMI_HZ))
-    pk.i('u_dots', nEyes > 0 ? DOTS0 : 0).i('u_runes', alien ? 1 : 0)
+    pk.i('u_dots', nEyes > 0 && !dark ? DOTS0 : 0).i('u_runes', alien && !dark ? 1 : 0)
+    const { dr } = this
+    dr[0] = D.cx
+    dr[1] = D.cy
+    dr[2] = D.u
+    dr[3] = D.on ? 1 : 0
+    dr[4] = D.lid
+    dr[5] = D.kx
+    dr[6] = D.dim
+    dr[7] = D.pupil
+    dr[8] = D.flow
+    dr[9] = D.rage
+    dr[10] = D.sway
+    dr[11] = dark ? 1 : 0
+    dr[12] = D.zoom
+    pk.v4('u_dr', dr)
     this.setEnv(pk)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 

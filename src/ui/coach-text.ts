@@ -58,19 +58,22 @@ export const SEEK_TOUCH = `牠弄丟了三件東西，都在這個大洞裡：�
 export const STAY = '牠不讓你走：牠弄丟的東西還沒找齊'
 
 /**
- * 有井主的關卡（core/level/lord.ts）：進關卡的時候多一行（不然不知道左上的「酒」是做什麼的）；第一次遇到牠教一次怎麼躲、
- * 第一次快撐不住的時候教倒酒和撞牠的代價
+ * 有井主的關卡（core/level/lord.ts）：第一次遇到牠教兩件事，看到圈要變向、撲空了才撞；第一次解夢教轉盤。
+ * 有酒的時候（WINE_ON，現在拔掉了）進關卡多一行（不然不知道左上的「酒」是做什麼的），快撐不住的時候也教倒酒
  */
 export const WINE_LINE = '船上有一瓶酒：這一關的深井裡用得到'
-export function mindLine(kb: boolean, ping: boolean, lamp: boolean): string {
-  const off = turnOff(kb, ping, lamp)
-  return `井主在讀你的心：照到牠、掃到牠、離牠太近都會發瘋\n${off || '離牠遠一點、躲到岩石後面'}，不再發瘋就會自己喝酒壓下來`
-}
+export const DODGE_LINE = '井主要抓你：紅眼睛圍起來的地方，馬上變向離開'
+export const RAM_LINE = '撲空了牠會閉上眼睛：趁兜帽全黑，全速撞過去\n睜著眼的時候不要靠近；撞中三次牠就逃走'
+export const DREAM_LINE = '劍掃到白格子就按\n按錯會倒退一大截\n觸手碰到船以前把它加滿'
 export const POUR_KEYS = '撐不住的話：按住 O 倒半瓶酒給牠，解開牠的夢\n全速撞牠也會退，可是牠會記仇'
 export const POUR_TOUCH = '撐不住的話：按住「倒酒」分牠半瓶，解開牠的夢\n全速撞牠也會退，可是牠會記仇'
-/** 解夢成功 */
-export const TOW_LINE = '你看懂了牠的夢：牠要送你一程'
-export const FREE_LINE = '你看懂了牠的夢，可是牠還記得你撞過牠：只放你走'
+/** 撿到井主的項鍊缺的眼睛（core/level/gem.ts）：是誰的、往哪裡走、代價是什麼，只教一次 */
+export const GEM_LINE = '井主的項鍊缺的眼睛：它一直看著主人在的方向\n帶著它，千眼聽得兩倍遠'
+/** 解夢成功：把眼睛還給牠、沒有眼睛可以還（這一關沒有）、眼睛還在千眼的窩裡、還了可是撞過牠 */
+export const TOW_LINE = '眼睛裝回去了：牠要送你一程'
+export const FREE_LINE = '你看懂了牠的夢：牠放你走'
+export const LACK_LINE = '你看懂了牠的夢：牠放你走\n牠的項鍊還缺一顆眼睛'
+export const GRUDGE_LINE = '牠收回了眼睛，可是還記得你撞過牠：只放你走'
 
 export const COACH_TOUCH: Record<number, string> = {
   [TIP.MOVE]: '左手拖搖桿開船，往上面粉紅色箭頭的方向走\n玩過了：左上 ≡ → 選關',

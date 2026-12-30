@@ -286,9 +286,10 @@ const KICK_V = 56
 const KICK_W = 20
 const KICK_D = 4.5
 const BITE_V = 7
-/** 用船身撞井主一次：船殼少多少（被千眼咬一口的一半多一點）、被彈開多快（公尺／秒） */
+/** 用船身撞井主一次：船殼少多少（被千眼咬一口的一半多一點）、被彈開多快（公尺／秒）；被牠的觸手抓住一次船殼少多少 */
 const RAM_DENT = 0.18
 const RAM_BACK = 9
+const SEIZE_DENT = 0.15
 /**
  * 螺旋槳打到、磨到岩石（碰撞框船尾螺旋槳那幾個圓碰到岩壁的時候螺旋槳在轉）：磨損 propWear（0～1）滿了就壞（fault.ts 的 PROP）。
  * 一直磨：每秒 PROP_GRIND × 油門（全速大約 1 秒多就打壞）；油門 PROP_IDLE 以下（慢慢轉）不算。
@@ -631,7 +632,8 @@ export class World {
    * 繞著船身的中間轉（BODY_MID），不是繞原點；船頭一直朝原來那邊（不轉體）。翹起來的時候碰到岩壁就停在那裡（tiltFit）
    */
   pose(): SubPose {
-    return this.poseInto(this.poseOut, this.tiltFor(this.tiltJ))
+    // 井主的夢裡船被觸手扯得一頭高一頭低：只是畫面，那時候船不會動
+    return this.poseInto(this.poseOut, this.tiltFor(this.tiltJ) + (this.level?.lord?.heave ?? 0))
   }
 
   /**
@@ -1272,11 +1274,13 @@ export class World {
         this.shake.y -= this.kickY * k
       }
     } else this.shake.x = this.shake.y = 0
-    // 井主：越瘋畫面越站不穩，慢慢晃（好幾秒一趟，不是抖）
-    const mad = this.level?.lord?.san ?? 0
-    if (mad > 0.1) {
-      this.shake.x += 2.6 * mad * mad * Math.sin(t * 0.83)
-      this.shake.y += 1.7 * mad * mad * Math.sin(t * 1.21 + 1)
+    // 井主：越瘋畫面越站不穩，慢慢晃（好幾秒一趟，不是抖）。解夢的時候只晃一點點：船在轉盤中間，晃出去就撞到刻度了。
+    // 用慢慢變的 eyes，不用 san：夢一結束 san 直接歸零，船會跳一下
+    const lord = this.level?.lord
+    if (lord && lord.eyes > 0.1) {
+      const mad = lord.eyes * lord.eyes * (1 - 0.65 * lord.veil)
+      this.shake.x += 2.6 * mad * Math.sin(t * 0.83)
+      this.shake.y += 1.7 * mad * Math.sin(t * 1.21 + 1)
     }
     this.alien?.step(this, dt)
     // 地形：附近（含聲納的範圍）先算好，太遠的丟掉。一塊要算十幾毫秒，所以每一步只算一點（大約 1.5 毫秒）。
@@ -1701,6 +1705,13 @@ export class World {
     this.damage(RAM_DENT, v)
   }
 
+  /** 被井主的觸手抓住（level/lord.ts）：船殼少一截、整艘震一下，接下來就被往回拖（Lord.carry） */
+  seized(): void {
+    this.jolt = 1.4
+    this.burst(18, 1)
+    this.damage(SEIZE_DENT, BITE_V)
+  }
+
   /** 被井主的觸手拍碎（解夢失敗）：跟被千眼咬滿三口一樣，要補兩輪；有鋼板的話擋下來 */
   crushed(): void {
     this.wreck(MAUL_ROUNDS)
@@ -2089,6 +2100,6 @@ export class World {
 
   /** 鏡頭（camera.ts）：潛水艇固定在畫面中間附近，跟著它在世界裡的位置 */
   private follow(dt: number): void {
-    this.camera.update(dt, this.sub, this.viewW, this.viewH)
+    this.camera.update(dt, this.sub, this.viewW, this.viewH, this.level?.lord?.center ?? 0)
   }
 }

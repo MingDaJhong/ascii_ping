@@ -30,8 +30,6 @@ export interface TouchHost {
   idle(): void
   /** 畫面區的 (x, y)（CSS 像素）在潛水艇上嗎：要修的時候從船上開始的手指算手勢，不會變成搖桿 */
   onSub(x: number, y: number): boolean
-  /** 解夢的時候（井主，core/level/lord.ts）點畫面：選那個方向的眼睛；不是解夢的話回傳 false */
-  dream(x: number, y: number): boolean
   /** 按住、放開倒酒 */
   pour(on: boolean): void
 }
@@ -169,7 +167,6 @@ export class TouchControls {
     const z = this.zone
     z.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
-      if (this.eyed(e)) return
       // 要修（觸控板有要做的手勢）、手指放在潛水艇上：算手勢。過載斷電的時候搖桿沒用（沒有電），左半邊也拿來畫開機圖形
       if (this.host.live() && this.repair.sync(this.host.world()) >= 0) {
         this.measure()
@@ -267,21 +264,12 @@ export class TouchControls {
         this.host.idle()
         return
       }
-      if (this.eyed(e)) return
       this.padDown(p, e)
     })
     p.addEventListener('pointermove', (e) => this.padMove(e))
     const up = (e: PointerEvent): void => this.repair.end(this.host.world(), e.pointerId, e.type !== 'pointerup')
     p.addEventListener('pointerup', up)
     p.addEventListener('pointercancel', up)
-  }
-
-  /** 解夢：點哪裡就選哪一隻眼睛 */
-  private eyed(e: PointerEvent): boolean {
-    this.measure()
-    if (!this.host.live() || !this.host.dream(e.clientX - this.ox, e.clientY - this.oy)) return false
-    e.preventDefault()
-    return true
   }
 
   /** 手指放到觸控板上（或從搖桿範圍裡的潛水艇上開始）：開始一個手勢，噴一點字 */

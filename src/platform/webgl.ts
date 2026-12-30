@@ -120,6 +120,7 @@ uniform float u_motion; // 1 = 會閃爍、有捲動的亮帶；0 = 不要（減
 uniform float u_curve;  // 螢幕弧度（見 crtCurve()）
 uniform float u_tube;   // 1 = 有螢幕的樣子（掃描線、暗角、閃爍）；0 = 只要瘋狂的扭曲、疊影
 uniform float u_haze;   // 0～1：井主的瘋狂值：畫面慢慢扭、看東西有疊影、顏色變髒
+uniform vec3 u_roll;    // 井主的夢裡整個畫面左右斜：cos、sin、放大幾倍（斜了以後四個角才不會露出來）
 in vec2 v_uv;
 out vec4 o;
 
@@ -140,6 +141,11 @@ void main() {
   if (edge <= 0.0) {
     o = vec4(0.0, 0.0, 0.0, 1.0);
     return;
+  }
+  // 夢裡：整個畫面慢慢左右斜。轉盤是網頁的元件，疊在這張畫布上面，不會跟著晃（使用者要的）
+  if (u_roll.z > 1.0) {
+    vec2 q = (uv - 0.5) * u_out / u_roll.z;
+    uv = vec2(u_roll.x * q.x - u_roll.y * q.y, u_roll.y * q.x + u_roll.x * q.y) / u_out + 0.5;
   }
   // 瘋狂：整個畫面像泡在水裡慢慢扭（一次好幾秒，不會閃）；減少動態效果的話停住不動
   float mt = u_time * u_motion;
@@ -333,7 +339,7 @@ export class WebGLScreen {
   private init(): boolean {
     const gl = this.gl
     this.ascii = this.program(ASCII, ['u_atlas', 'u_cells', 'u_glow', 'u_cell', 'u_size', 'u_flip', 'u_color', 'u_glowOn', 'u_pal', 'u_lift'])
-    this.crt = this.program(CRT, ['u_tex', 'u_texel', 'u_out', 'u_lines', 'u_time', 'u_motion', 'u_curve', 'u_haze', 'u_tube'])
+    this.crt = this.program(CRT, ['u_tex', 'u_texel', 'u_out', 'u_lines', 'u_time', 'u_motion', 'u_curve', 'u_haze', 'u_roll', 'u_tube'])
     if (!this.ascii || !this.crt) return false
     // 精緻模式編不過也沒關係（只是不能用精緻模式）
     this.hifi = this.program(HIFI, ['u_atlas', 'u_cells', 'u_rgb', 'u_glow', 'u_bg', 'u_bgOn', 'u_cell', 'u_size', 'u_acols', 'u_flip', 'u_glowOn', 'u_lift'])
@@ -644,6 +650,10 @@ export class WebGLScreen {
       gl.uniform1f(c.u.u_time, (performance.now() - this.start) / 1000)
       gl.uniform1f(c.u.u_motion, this.motion.matches ? 0 : 1)
       gl.uniform1f(c.u.u_haze, this.haze)
+      const a = this.motion.matches ? 0 : this.roll
+      // 至少放大到四個角都蓋得住
+      const wide = Math.max(ow / oh, oh / ow)
+      gl.uniform3f(c.u.u_roll, Math.cos(a), Math.sin(a), Math.max(this.over, Math.cos(a) + wide * Math.abs(Math.sin(a))))
       gl.uniform1f(c.u.u_tube, this.tube ? 1 : 0)
       gl.uniform1f(c.u.u_curve, this.tube ? crtCurve(Math.min(sw, sh) / dpr) : 0)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -653,13 +663,16 @@ export class WebGLScreen {
 
   /** 井主的瘋狂值（0～1）：畫面扭曲、疊影 */
   haze = 0
+  /** 井主的夢裡：整個畫面斜幾弧度、平常先放大幾倍（固定的一點點：照角度縮放的話，字會一下子清楚、一下子糊） */
+  roll = 0
+  over = 1
   /** 第 2 步要不要螢幕的樣子（掃描線、弧度、暗角）；沒開 CRT 但是在發瘋的話，第 2 步只做扭曲和疊影 */
   private tube = false
 
-  /** 要不要做第 2 步：開了 CRT，或在發瘋（CRT 預設是關的，只做在 CRT 裡的話大部分的人看不到） */
+  /** 要不要做第 2 步：開了 CRT，或在發瘋、在夢裡（CRT 預設是關的，只做在 CRT 裡的話大部分的人看不到） */
   private post(crt: boolean): boolean {
     this.tube = crt
-    return crt || this.haze > 0.01
+    return crt || this.haze > 0.01 || this.over > 1
   }
 
   /** 換畫面：畫布搬到新的畫面區，下一格一定要畫 */
