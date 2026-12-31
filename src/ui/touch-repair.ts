@@ -8,6 +8,7 @@
  *   破洞    三處一處一處補（core 的 Faults.spotK）：洞一直畫圈，沿著補丁的邊焊（畫滿 HOLE_TURNS 圈；洞越大圈數越多），
  *           畫成來回刷的話燒穿（Faults.burn：這一處重來、水衝進來）；兩條裂縫小範圍左右來回，沿著裂縫焊（來回 CRACK_RUBS 趟；
  *           刷太大、畫成圈不算，不燒穿；船底裂開的三處都是裂縫）。停下來焊道會冷掉（慢慢退回去）。斷電了才補好的話最後點火：按住、轉速到綠色的時候放開
+ *           被怪物打壞的焊完一輪以後是水密門的手輪（wheel-dial.ts）：指針掃進亮的那一段就點一下，點哪裡都可以
  *   螺旋槳  按住試轉、轉速到綠色的時候放開（Faults.spinStart、spinEnd：跟鍵盤按住、放開空白鍵一樣）
  *   當機    按住：像按住電源鍵重新開機（按滿 HOLD_T 秒 = hit 一次）
  *   過載斷電  一筆畫出開機圖形：像手機重新開機以後畫解鎖圖形。橫 3 直 2 的點上的一條路（core 的開機碼，BOOT_N 步），
@@ -164,6 +165,8 @@ export class TouchRepair {
       this.steps = 0
     }
     if (k === FAULT.FREEZE) this.tap(w)
+    // 水密門的手輪：一放下去就是按
+    else if (k === FAULT.BREACH && w.faults.wheel) w.faults.press('space', w.t)
     // 螺旋槳、點火：手指一放下去就開始試轉（已經在轉的話不變：第二根手指不算重來）
     else if (spins(w, k)) w.faults.spinStart(w.t)
   }
@@ -175,6 +178,7 @@ export class TouchRepair {
     f.x = x
     f.y = y
     const k = this.sync(w)
+    if (k === FAULT.BREACH && w.faults.wheel) return
     if (k === FAULT.BREACH && !w.faults.igniting) {
       // 換到下一處了（補好一處）：從這裡重新算
       if (w.faults.spotK !== this.spot) {

@@ -3,39 +3,40 @@
  *
  *   LordMark   船的右邊（跟千眼的圖標同一個地方，兩個不會同時出現）：
  *
- *     ◉ 43% +18▲▲        瘋了幾成（滿了就被拖進夢裡）、這一次漲了多少、漲得多快，顏色跟著變：綠、黃、紅
- *     ██████▍             牠在畫面裡就在漲，看牠就知道為什麼，不用另外寫；-40▼▼ 撞了牠、一下子降了多少；▼ 正在慢慢退。
- *                         有酒的話（lord.ts 的 WINE_ON，現在拔掉了）酒▼ 正在喝，倒酒的時候寫倒了幾成
+ *     Ψ━━━━──────        瘋了幾成（滿了就被拖進夢裡）。跟船溫、電壓同一個樣子、同一套閃法：五成以下暗的象牙金、
+ *                         五成以上亮一點慢慢閃、八成以上快閃、被抓著拖的時候紅色；撞開牠、降一截的那一下閃白。
+ *                         以前寫幾成、這一次漲多少、漲得多快、降了多少，下面還有一條粗的方塊條：使用者覺得資訊太多、
+ *                         跟別的量表差太遠。漲還是退看線變長變短就知道，要看幾成左上的船況有。
+ *                         夢沒有醒的時候（core/level/curse.ts）換成火的橘色：在井裡是滿的，出了井一路變短，線燒完就醒了
+ *                         有酒的話（lord.ts 的 WINE_ON，現在拔掉了）後面寫在喝、倒了幾成
  *
  *   MadView    瘋狂的時候畫面四周的暗角
  *
- *   DreamDial  解夢的轉盤：一圈刻度圍著船，聖劍的指針、白格子、進度
+ *   DreamDial  解夢的轉盤：一圈火苗圍著船，聖劍的指針、一排燒得最旺的火（要按的那一段）、一朵一朵點起來的進度
  *
  * 左上船況的「瘋狂」「酒」兩行在 sonar-scene.ts。跟別的儀表一樣是 DOM，值變了才碰
  */
 import { BEAT, GREAT, LORD, NOTCH } from '../core/level/lord'
+import { hash2 } from '../core/noise'
 import { toWorld } from '../core/sub'
 import type { World } from '../core/world'
 import { type Box, toScreen } from './marks'
 import { State } from './rune'
 import { h, setText } from './stage'
+import { at, layer, svg, TAU } from './svg'
 
+/** 量表幾格、標在船的原點往右幾公尺（都跟船溫、千眼的圖標一樣） */
+const BAR_N = 10
 const SIDE = 19
-/** 量表幾格；一格再分八份，漲一點點也看得到在動 */
-const BAR_N = 14
-const EIGHTH = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
-/** 0.25 秒裡降多少以上，數字彈一下：撞牠那一下才彈，漲的時候再快也不彈（不然一直在抖） */
-const POP = 0.05
-/** 撞了牠以後，降了多少寫幾秒 */
-const DROP_T = 2
-const DROP = Array.from({ length: 101 }, (_, k) => `-${k}▼▼`)
-const POUR = Array.from({ length: 6 }, (_, k) => `倒酒${'▮'.repeat(k)}${'▯'.repeat(5 - k)}`)
-const PCT = Array.from({ length: 101 }, (_, k) => `${k}%`)
-const GAIN = Array.from({ length: 201 }, (_, k) => (k > 0 ? `+${k}` : ''))
-const BAR = Array.from({ length: BAR_N * 8 + 1 }, (_, k) => '█'.repeat(k >> 3) + EIGHTH[k & 7])
-/** 漲得多快：每秒多少以上是兩個、三個箭頭（剛看到牠一個，盯著牠兩秒兩個、快四秒三個） */
-const RISE = ['', '▲', '▲▲', '▲▲▲']
-const FAST = [0.08, 0.15]
+/** 撞開牠的那一下閃白多久（秒） */
+const HIT_T = 0.35
+/** 量表：瘋了的（粗線）、離滿還差的（細線，暗的）兩段 */
+const FILL = Array.from({ length: BAR_N + 1 }, (_, k) => '━'.repeat(k))
+const REST = Array.from({ length: BAR_N + 1 }, (_, k) => '─'.repeat(BAR_N - k))
+/** class：瘋到哪一段（最後一個是被抓著拖）× 是不是剛撞開牠（先排好，每一格不組字串） */
+const LV = ['l1', 'l2', 'l3', 'over']
+const CLS = [...LV, ...LV.map((l) => `${l} hit`)]
+const POUR = Array.from({ length: 6 }, (_, k) => ` 倒酒${'▮'.repeat(k)}${'▯'.repeat(5 - k)}`)
 
 const tmp = { x: 0, y: 0 }
 const scr = { x: 0, y: 0 }
@@ -44,55 +45,34 @@ export class LordMark {
   readonly el: HTMLElement
   private readonly body: HTMLElement
   private readonly st: State
-  private readonly pct = h('i', { class: 'pct' })
-  private readonly up = h('i', { class: 'up' })
-  private readonly down = h('i', { class: 'lit' })
-  private readonly bar = h('i', {})
-  private readonly rest = h('i', { class: 'r' }, '█'.repeat(BAR_N))
+  private readonly fill = h('i')
+  private readonly rest = h('i', { class: 'r' })
+  private readonly wine = h('i')
   private low = false
   private px = NaN
   private py = NaN
-  /** 0.25 秒前是多少：一下子變很多的話數字彈一下 */
-  private was = 0
-  private wasT = 0
-  private popT = -Infinity
-  private popped = false
 
   constructor() {
-    this.body = h('b', {},
-      h('span', {}, h('i', { class: 'eye' }, '◉'), this.pct, this.up, this.down),
-      h('span', { class: 'bar' }, this.rest, this.bar))
-    this.el = h('div', { class: 'ear lord off', 'aria-hidden': 'true' }, this.body)
-    this.st = new State(this.el, 'ear lord')
+    this.body = h('b', {}, h('i', {}, 'Ψ'), this.fill, this.rest, this.wine)
+    this.el = h('div', { class: 'san off', 'aria-hidden': 'true' }, this.body)
+    this.st = new State(this.el, 'san')
     this.st.set('off')
   }
 
   /** below：船溫的圖標現在有顯示（排到它下面） */
   update(w: World, box: Box, below: boolean): void {
     const L = w.level?.lord
-    if (!L || w.level!.done || box.w <= 0 || !(L.state === LORD.STALK || L.state === LORD.BACK || L.state === LORD.GRAB)) {
+    if (!L || w.level!.done || box.w <= 0 || !(L.curse.on || L.state === LORD.STALK || L.state === LORD.BACK || L.state === LORD.GRAB)) {
       this.st.set('off')
-      this.was = 0
       return
     }
-    const { t } = w
-    const { rising } = L
-    const hit = t - L.ramT < DROP_T && L.drop > 0
-    this.st.set((L.san < 0.35 ? 'calm' : L.san < 0.7 ? 'wary' : 'hot') + (rising ? ' rising' : ''))
-    setText(this.pct, PCT[Math.min(100, Math.round(L.san * 100))])
-    setText(this.up, rising ? `${GAIN[Math.min(200, Math.round(L.gain * 100))]}${RISE[L.rate > FAST[1] ? 3 : L.rate > FAST[0] ? 2 : 1]}` : '')
-    setText(this.bar, BAR[Math.min(BAR_N * 8, Math.round(L.san * BAR_N * 8))])
-    setText(this.down, L.pouring > 0 ? POUR[Math.min(5, Math.floor(L.pouring * 6))] : L.drinking ? '酒▼' : hit ? DROP[Math.round(L.drop * 100)] : L.easing ? '▼' : '')
-    if (t - this.wasT > 0.25 || t < this.wasT) {
-      if (this.was - L.san > POP) this.popT = t
-      this.was = L.san
-      this.wasT = t
-    }
-    const pop = t - this.popT < 0.35
-    if (pop !== this.popped) {
-      this.popped = pop
-      this.body.classList.toggle('pop', pop)
-    }
+    const { san } = L
+    if (L.curse.on) this.st.set(L.curse.lying ? 'burn lie' : 'burn')
+    else this.st.set(CLS[(w.t - L.ramT < HIT_T ? LV.length : 0) + (L.state === LORD.GRAB ? 3 : san >= 0.8 ? 2 : san >= 0.5 ? 1 : 0)])
+    const q = Math.min(BAR_N, Math.round(san * BAR_N))
+    setText(this.fill, FILL[q])
+    setText(this.rest, REST[q])
+    setText(this.wine, L.pouring > 0 ? POUR[Math.min(5, Math.floor(L.pouring * 6))] : L.drinking ? ' 酒' : '')
     if (below !== this.low) {
       this.low = below
       this.body.classList.toggle('low', below)
@@ -136,39 +116,36 @@ export class MadView {
   }
 }
 
-const NS = 'http://www.w3.org/2000/svg'
-const svg = (tag: string, attrs: Record<string, string>): SVGElement => {
-  const el = document.createElementNS(NS, tag)
-  for (const k in attrs) el.setAttribute(k, attrs[k])
-  return el
-}
-const TAU = Math.PI * 2
-
 /** 夢裡的畫面先放大幾成（platform/webgl.ts 的 over）：左右斜的時候四個角才不會露出來 */
 export const DREAM_OVER = 0.055
 /** 轉盤的圈離船的中間幾公尺：剛好圍著整艘船（半艘 17 公尺，在夢裡再放大一點）；CSS 裡圈的半徑是 10em */
 const DIAL_M = 21
 const DIAL_R = 10
-/** 刻度從哪裡到哪裡（em）：平常的、整 30 度的、白格子的、剛剛好的那幾條 */
-const TICK = { DIM: [9.75, 10.25], MAIN: [9.5, 10.5], ZONE: [9.25, 10.75], GREAT: [8.9, 11.1] } as const
-/** 指針掃過去，後面幾條刻度還點著燭火 */
+/**
+ * 轉盤上除了聖劍都是火（使用者要的：跟背後的火眼睛一套）。火都往上燒：在轉盤的哪一邊，就往上面那一邊歪。
+ * 刻度是一圈還沒燒起來的小火苗（em：底離中間多遠、半邊多寬、多高；一般的、整 30 度的），串在一圈引信上
+ */
+const WICK = { DIM: [9.74, 0.1, 0.4], MAIN: [9.68, 0.17, 0.82] } as const
+const FUSE = 9.7
+/**
+ * 要按的那一段：一排燒得最旺的火舌。底在哪裡、多高（em；一般的、剛剛好的那一叢大火），一條大約幾圈寬；
+ * 從外到裡三層火各幾成高（底連成一片，越上面才分開）。底邊剛好蓋住算的那一段，火尖也不會歪出去：看到的就是算的
+ */
+const HEARTH = 9.05
+const TALL = [1.75, 2.75] as const
+const PANE = 1 / 72
+const CORE = [1, 0.74, 0.47] as const
+/** 火尖一秒跳幾次、幾種樣子輪流（底邊不動：轉盤不能晃） */
+const LICK_HZ = 9
+const LICKS = 3
+/** 指針掃過去，後面幾朵火苗還燒著 */
 const TRAIL_N = 20
+/** 進度：一排火苗，按對一次點起一朵；一排多寬、一朵多高（em） */
+const ROW_W = 9.6
+const ROW_H = 0.92
 /** 沒解開的話轉盤幾秒收掉（ui 的動畫一樣長：style.css 的 dial-lost） */
 const LOST_T = 0.25
 
-/** 第 u 圈（正上方是 0，順時針）、離中間 r 的點 */
-const at = (u: number, r: number): string => `${(r * Math.sin(u * TAU)).toFixed(3)} ${(-r * Math.cos(u * TAU)).toFixed(3)}`
-/** 一條刻度 */
-const tick = (u: number, [r0, r1]: readonly [number, number]): string => `M${at(u, r0)}L${at(u, r1)}`
-/** u0～u1 的刻度：半格一條（白格子的頭尾都落在刻度上，lord.ts 的 place） */
-const ticks = (u0: number, u1: number, r: readonly [number, number]): string => {
-  let d = ''
-  for (let k = 0; k <= Math.floor((u1 - u0) * 2 * NOTCH + 0.01); k++) d += tick(u0 + k / (2 * NOTCH), r)
-  return d
-}
-/** u0～u1 的一塊 */
-const sector = (u0: number, u1: number, [r0, r1]: readonly [number, number]): string =>
-  `M${at(u0, r1)}A${r1} ${r1} 0 0 1 ${at(u1, r1)}L${at(u1, r0)}A${r0} ${r0} 0 0 0 ${at(u0, r0)}Z`
 /** 一圈圓點（都順時針畫，跟別的形狀疊在同一條路徑裡才不會挖出洞） */
 const dot = (x: number, y: number, r: number): string => `M${x - r} ${y}a${r} ${r} 0 1 1 ${2 * r} 0a${r} ${r} 0 1 1 ${-2 * r} 0Z`
 /** 劍刃：一半多寬、劍尖和根在哪裡（正上方是負的） */
@@ -176,9 +153,27 @@ const blade = (w: number, tip: number, root: number): string => `M0 ${tip}C${0.2
   `C${w} ${tip + 2.6} ${0.42 * w} ${root - 0.55} ${0.34 * w} ${root}H${-0.34 * w}C${-0.42 * w} ${root - 0.55} ${-w} ${tip + 2.6} ${-w} ${tip + 1.95}C${-w} ${tip + 1.25} ${-0.2 * w} ${tip + 0.75} 0 ${tip}Z`
 /** 四葉飾：四片各離中間多遠、多大 */
 const foil = (y: number, o: number, r: number): string => dot(0, y - o, r) + dot(0, y + o, r) + dot(-o, y, r) + dot(o, y, r)
+/** 把火苗自己的座標（em：往右、往上）放到畫面上：轉盤上是往順時針、往外 */
+type Put = (x: number, y: number) => string
+const round = (u: number, r: number): Put => (x, y) => at(u + x / (TAU * DIAL_R), r + y)
+/** 火往上燒：轉盤的第 u 圈，火尖往順時針歪多少（1 = 整個往順時針） */
+const rise = (u: number): number => -Math.sin(u * TAU)
+/** 一條火舌：底是平的（半邊寬 w）、高 h、火尖歪 s。背著歪的那一邊鼓、另一邊凹；都順時針畫，疊在同一條路徑裡才不會挖出洞 */
+const tongue = (p: Put, w: number, h: number, s: number): string => {
+  const [l1, l2, r1, r2] = s >= 0 ? [0.42, 0.35, 0.74, 0.52] : [0.52, 0.15, 0.72, 0.42]
+  const [lk, rk] = s >= 0 ? [0.1, 0.25] : [0.25, 0.1]
+  return `M${p(-w, 0)}C${p(-w, l1 * h)} ${p(-l2 * w + lk * s, (s >= 0 ? 0.72 : 0.74) * h)} ${p(s, h)}` +
+    `C${p((s >= 0 ? 0.15 : 0.35) * w + rk * s, r1 * h)} ${p(w, r2 * h)} ${p(w, 0)}Z`
+}
+/** 一朵火苗：底是圓的（燭火那種），其他跟火舌一樣 */
+const flame = (p: Put, w: number, h: number, s: number): string => {
+  const [a, b] = s >= 0 ? [1.35, 1.6] : [1.6, 1.35]
+  const [c, d] = s >= 0 ? [0.5, 0.34] : [0.34, 0.5]
+  return `M${p(0, 0)}C${p(-a * w, 0.02 * h)} ${p(-1.1 * w + 0.2 * s, c * h)} ${p(s, h)}C${p(1.1 * w + 0.2 * s, d * h)} ${p(b * w, 0.02 * h)} ${p(0, 0)}Z`
+}
 /**
- * 指針：一把聖劍（使用者要的：神聖、歌德風；以前一條紅線加三角形太機械）。一塊一塊平塗，像外圈的彩繪玻璃：
- * 金色的框、紅寶石的刃、三葉十字的劍格、四葉飾的劍柄；刃的中間一條亮線：拿它對準白格子
+ * 指針：一把聖劍（使用者要的：神聖、歌德風；以前一條紅線加三角形太機械）。一塊一塊平塗，像彩繪玻璃：
+ * 金色的框、紅寶石的刃、三葉十字的劍格、四葉飾的劍柄；刃的中間一條亮線：拿它對準燒得最旺的那一段
  */
 const HILT = -8.97
 const POMMEL = -8.32
@@ -189,39 +184,38 @@ const SWORD = [
   ['hr', blade(0.23, -11.85, -9.1) + dot(0, POMMEL, 0.19)],
   ['hl', `M-0.04 -12H0.04V-9.12H-0.04Z` + dot(0, POMMEL, 0.08)],
 ] as const
-/** 一朵燭火（在正上方那條刻度上，尖的朝外）：多高、一半多寬 */
-const flame = (h: number, w: number): string => {
-  const y = (k: number): string => (-DIAL_R - k * h).toFixed(3)
-  return `M0 ${y(-0.42)}C${0.62 * w} ${y(-0.34)} ${0.6 * w} ${y(0.06)} 0 ${y(0.62)}C${-0.6 * w} ${y(0.06)} ${-0.62 * w} ${y(-0.34)} 0 ${y(-0.42)}Z`
-}
-const face = (...kids: SVGElement[]): SVGElement => {
-  const el = svg('svg', { viewBox: '-12 -12 24 24' })
-  el.append(...kids)
-  return el
-}
 
 /**
- * 解夢的轉盤：一圈刻度圍著船，一把聖劍順時針一直掃、掃過的刻度點起一圈燭火再慢慢熄掉；一段又長又亮的白刻度就是白格子
- * （開頭最長的那幾條是剛剛好，加比較多）。要按哪個鍵、進度寫在船底下。
+ * 解夢的轉盤：一圈火苗圍著船，一把聖劍順時針一直掃、掃過的火苗燒起來再慢慢熄掉；要按的那一段是一排燒得最旺的火
+ * （開頭最高、全白的那一叢是剛剛好，加比較多）。要按哪個鍵、進度（按對一次點起一朵）寫在船底下。
  * 玩法是 DBD 那種，樣子不要像（使用者說太像了）：不要細白圈、空心的白框、中間一個鍵帽。
- * 畫面在搖，轉盤不搖（使用者要的）：它是網頁的元件，永遠在畫面正中間；船的鏡頭會對準那裡（lord.ts 的 center）
+ * 畫面在搖，轉盤不搖（使用者要的）：它是網頁的元件，永遠在畫面正中間；船的鏡頭會對準那裡（lord.ts 的 center）。
+ * 火只有火尖會跳，底邊、位置都不動
  */
 export class DreamDial {
   readonly el: HTMLElement
   private readonly st: State
-  private readonly band = svg('path', { class: 'dw' })
-  private readonly zone = svg('path', { class: 'dz' })
-  private readonly great = svg('path', { class: 'dg' })
-  /** 剛按中的那一格：往外散開（一按中，白格子馬上換到別的地方，看不出按到了） */
-  private readonly echo = svg('path', { class: 'dz' })
-  private readonly pop: HTMLElement
+  /** 要按的那一段，幾種樣子各一層（輪流出現，火尖才會跳）：外面一圈暗邊、從外焰到全白四種顏色 */
+  private readonly licks = Array.from({ length: LICKS }, () => {
+    const edge = svg('path', { class: 'fe' })
+    const fire = ['fo', 'fm', 'fc', 'fw'].map((cls) => svg('path', { class: cls }))
+    return { el: layer('dzone', edge, ...fire), edge, fire }
+  })
+  /** 剛按中的那一段：往外散開（一按中，火馬上換到別的地方燒，看不出按到了） */
+  private readonly echo = svg('path', { class: 'fm' })
+  private readonly pop = layer('dpop', this.echo)
   private readonly trail: HTMLElement
   private readonly hand: HTMLElement
   private readonly key = h('kbd')
-  private readonly bar: HTMLElement
-  private readonly fill = h('i')
-  /** 按錯倒扣掉的那一截：紅紅的多留一下再縮掉，看得出扣了多少 */
-  private readonly was = h('i', { class: 'dwas' })
+  /** 進度：還沒點的、點著的（幾種樣子輪流）、剛點著或剛被吹熄的那幾朵（閃一下） */
+  private readonly wicks = svg('path', { class: 'dw' })
+  private readonly lit = Array.from({ length: LICKS }, () => {
+    const fire = ['fo', 'fm', 'fc'].map((cls) => svg('path', { class: cls }))
+    const el = svg('g', { class: 'dlit' })
+    el.append(...fire)
+    return { el, fire }
+  })
+  private readonly blink = svg('path', { class: 'dblink' })
   private readonly tip = h('span', { class: 'dt' })
   private z0 = NaN
   private wide = NaN
@@ -229,6 +223,7 @@ export class DreamDial {
   private need = NaN
   private okT = NaN
   private step = NaN
+  private lick = NaN
   private px = NaN
   private py = NaN
   private r = NaN
@@ -236,42 +231,103 @@ export class DreamDial {
   constructor() {
     let dim = ''
     let main = ''
+    let core = ''
     for (let k = 0; k < NOTCH; k++) {
-      if (k % 6 === 0) main += tick(k / NOTCH, TICK.MAIN)
-      else dim += tick(k / NOTCH, TICK.DIM)
+      const u = k / NOTCH
+      const big = k % 6 === 0
+      const [r, w, tall] = big ? WICK.MAIN : WICK.DIM
+      const wick = (q: number): string => flame(round(u, r), w * q, tall * q, 0.42 * tall * q * rise(u))
+      if (big) {
+        main += wick(1)
+        core += wick(0.6)
+      } else dim += wick(1)
     }
-    const lit = Array.from({ length: TRAIL_N }, (_, k) => {
-      // 剛掃到的那一朵才點起來（不要跟劍刃疊在一起），後面越來越小、越來越暗
+    const burning = Array.from({ length: TRAIL_N }, (_, k) => {
+      // 剛掃到的那一朵才點起來（不要跟劍刃疊在一起），後面越來越小、越來越暗；被劍帶起來的風往後吹
       const q = 1 - k / TRAIL_N
-      const big = (0.55 + 0.75 * q) * (k === 0 ? 0.55 : 1)
-      const wide = 0.34 + 0.16 * q
-      const el = svg('g', { transform: `rotate(${(-k * 360) / NOTCH})`, opacity: (q ** 1.4 * (k === 0 ? 0.6 : 1)).toFixed(3) })
-      el.append(svg('path', { class: 'hf', d: flame(big, wide) }), svg('path', { class: 'hc', d: flame(0.55 * big, 0.5 * wide) }))
+      const big = (0.6 + 1.1 * q) * (k === 0 ? 0.55 : 1)
+      const wide = 0.16 + 0.12 * q
+      const el = svg('g', { opacity: (q ** 1.4 * (k === 0 ? 0.6 : 1)).toFixed(3) })
+      const p = round(-k / NOTCH, WICK.DIM[0] - 0.12)
+      el.append(...CORE.map((q, c) => svg('path', { class: ['fo', 'fm', 'fc'][c], d: flame(p, wide * (1 - 0.32 * c), big * q, -0.32 * big * q) })))
       return el
     })
-    const layer = (cls: string, ...kids: SVGElement[]): HTMLElement => h('div', { class: `dl ${cls}` }, face(...kids) as unknown as HTMLElement)
-    this.trail = layer('dtr', ...lit)
-    this.pop = layer('dpop', this.echo)
+    this.trail = layer('dtr', ...burning)
     this.hand = layer('dh', ...SWORD.map(([cls, d]) => svg('path', { class: cls, d })))
-    this.bar = h('div', { class: 'dbar' }, this.was, this.fill)
+    const row = svg('svg', { viewBox: `0 ${-ROW_H - 0.3} ${ROW_W} ${ROW_H + 0.5}` })
+    row.append(svg('path', { class: 'df', d: `M0 0.02H${ROW_W}` }), this.wicks, ...this.lit.map((l) => l.el), this.blink)
     this.el = h('div', { class: 'dial off', 'aria-hidden': 'true' },
-      layer('dface', svg('circle', { class: 'dp', r: String(DIAL_R) }), svg('path', { class: 'dd', d: dim }), svg('path', { class: 'dd dm', d: main })),
-      this.trail,
-      layer('dzone', this.band, this.zone, this.great),
-      this.pop, this.hand,
-      h('div', { class: 'du' }, this.key, this.bar), h('div', { class: 'du dn' }, this.tip))
+      h('div', { class: 'dl dchar' }),
+      layer('dface', svg('circle', { class: 'df', r: String(FUSE) }), svg('path', { class: 'dd', d: dim }), svg('path', { class: 'dd dm', d: main }), svg('path', { class: 'dd dcore', d: core })),
+      this.trail, ...this.licks.map((l) => l.el), this.pop, this.hand,
+      h('div', { class: 'du' }, this.key, h('div', { class: 'drow' }, row as unknown as HTMLElement)), h('div', { class: 'du dn' }, this.tip))
     this.st = new State(this.el, 'dial')
     this.st.set('off')
+  }
+
+  /** 從第 z 圈開始、wide 圈寬的一排火：最前面一叢大火剛好蓋住「剛剛好」的那一塊，後面的平均分，頭尾就是算的頭尾 */
+  private kindle(z: number, wide: number): void {
+    const z1 = z + GREAT
+    const end = z + wide
+    const n = Math.max(1, Math.round((wide - GREAT) / PANE))
+    const u = (wide - GREAT) / n
+    const em = TAU * DIAL_R
+    this.licks.forEach((L, f) => {
+      const d = ['', '', '', '']
+      let edge = ''
+      /** 第 k 條：底從第 a 圈到 b 圈，高 tall；cores 層顏色，up 是顏色往上跳幾級；火尖不能歪出 lo～hi 圈 */
+      const add = (k: number, a: number, b: number, tall: number, cores: number, up: number, lo: number, hi: number): void => {
+        const mid = (a + b) / 2
+        const high = tall * (0.78 + 0.3 * hash2(k, 9, 77) + 0.2 * hash2(k, f, 77))
+        const lean = high * (0.34 * rise(mid) + 0.2 * (hash2(k, 9, 78) - 0.5) + 0.16 * (hash2(k, f, 78) - 0.5))
+        for (let c = 0; c < cores; c++) {
+          const s = Math.min((hi - mid) * em, Math.max((lo - mid) * em, lean * CORE[c]))
+          const path = tongue(round(mid, HEARTH), ((b - a) / 2) * em, high * CORE[c], s)
+          d[c + up] += path
+          if (c === 0) edge += path
+        }
+      }
+      // 後面一排比較高、比較細，從前面兩條中間冒出來
+      for (let k = 0; k < n; k++) add(40 + k, z1 + (k + 0.3) * u, Math.min(end, z1 + (k + 1.1) * u), 1.2 * TALL[0], 1, 0, z1, end)
+      for (let k = 0; k < n; k++) add(k, z1 + k * u, z1 + (k + 1) * u, TALL[0], 3, 0, z1, end)
+      add(90, z, z + 0.55 * GREAT, 0.62 * TALL[1], 3, 1, z, z1)
+      add(91, z + 0.4 * GREAT, z1, 0.72 * TALL[1], 3, 1, z, z1)
+      add(92, z + 0.12 * GREAT, z1 - 0.18 * GREAT, TALL[1], 3, 1, z, z1)
+      L.edge.setAttribute('d', edge)
+      L.fire.forEach((el, c) => el.setAttribute('d', d[c]))
+    })
+  }
+
+  /** 進度那一排：一共 n 朵，點著 on 朵（最後一朵可能只燒起來一點），was 是剛剛點著幾朵 */
+  private light(n: number, on: number, was: number): void {
+    const gap = ROW_W / n
+    const row = (from: number, to: number, f: number, c: number): string => {
+      let d = ''
+      for (let k = Math.floor(from); k < Math.min(n, to); k++) {
+        const q = Math.min(1, to - k)
+        const tall = ROW_H * (0.4 + 0.6 * q) * (0.86 + 0.28 * hash2(k, f, 79)) * CORE[c]
+        const cx = (k + 0.5) * gap
+        d += flame((x, y) => `${(cx + x).toFixed(3)} ${(-y).toFixed(3)}`, gap * 0.36 * (0.6 + 0.4 * q) * (1 - 0.3 * c), tall, gap * (hash2(k, f, 80) - 0.5))
+      }
+      return d
+    }
+    this.lit.forEach((l, f) => l.fire.forEach((el, c) => el.setAttribute('d', row(0, on, f, c))))
+    this.blink.setAttribute('d', Number.isNaN(was) || on === was ? '' : row(Math.min(on, was), Math.max(on, was), 0, 0))
+    this.blink.setAttribute('class', 'dblink')
+    void this.el.offsetWidth
+    this.blink.setAttribute('class', on > was ? 'dblink up' : 'dblink down')
   }
 
   /** tip：第一次才寫的說明（沒有是空的） */
   update(w: World, box: Box, kb: boolean, tip: string): void {
     const L = w.level?.lord
     const { t } = w
-    const lost = (L?.state === LORD.CRUSH || L?.state === LORD.SHED) && t - L.since < LOST_T
+    const lost = (L?.state === LORD.CRUSH || L?.state === LORD.CURSE) && t - L.since < LOST_T
     // 眼皮差不多張開了才出現
     if (!L || !(L.dreaming || lost) || L.veil < 0.8 || box.w <= 0) {
       this.st.set('off')
+      // 下一次進夢裡重新開始：進度不要當成被吹熄了一整排
+      this.prog = NaN
       return
     }
     this.st.set(lost ? 'lost' : L.prog >= 1 ? 'full' : t - L.wrongT < 0.3 ? 'bad' : t - L.greatT < 0.3 ? 'good great' : t - L.okT < 0.3 ? 'good' : '')
@@ -288,9 +344,9 @@ export class DreamDial {
       this.el.style.fontSize = `${(r / DIAL_R).toFixed(3)}px`
     }
     if (L.okT !== this.okT) {
-      // 按中了：舊的那一格留在原地散開
+      // 按中了：舊的那一段留在原地散開
       if (t - L.okT < 0.2 && !Number.isNaN(this.z0)) {
-        this.echo.setAttribute('d', this.zone.getAttribute('d') ?? '')
+        this.echo.setAttribute('d', this.licks[0].edge.getAttribute('d') ?? '')
         this.pop.classList.remove('on')
         void this.pop.offsetWidth
         this.pop.classList.add('on')
@@ -300,24 +356,36 @@ export class DreamDial {
     if (L.zone !== this.z0 || L.wide !== this.wide) {
       this.z0 = L.zone
       this.wide = L.wide
-      this.band.setAttribute('d', sector(L.zone, L.zone + L.wide, TICK.ZONE))
-      this.zone.setAttribute('d', ticks(L.zone, L.zone + L.wide, TICK.ZONE))
-      this.great.setAttribute('d', ticks(L.zone, L.zone + GREAT, TICK.GREAT))
+      this.kindle(L.zone, L.wide)
+    }
+    // 照遊戲裡的時間跳：暫停的時候火也停住
+    const lick = Math.floor(t * LICK_HZ) % LICKS
+    if (lick !== this.lick) {
+      this.lick = lick
+      for (let k = 0; k < LICKS; k++) {
+        this.licks[k].el.classList.toggle('on', k === lick)
+        this.lit[k].el.classList.toggle('on', k === lick)
+      }
     }
     this.hand.style.transform = `rotate(${(L.needle * 360).toFixed(2)}deg)`
-    // 燭火一格一格跟著走：跟底下的刻度對齊，看起來是刻度一條一條點起來
+    // 燒著的火苗一格一格跟著走：跟底下的火苗對齊，看起來是一朵一朵點起來
     const step = Math.floor(L.needle * NOTCH)
     if (step !== this.step) {
       this.step = step
       this.trail.style.transform = `rotate(${(step * 360) / NOTCH}deg)`
     }
-    if (L.need !== this.need) {
-      this.need = L.need
-      this.bar.style.setProperty('--n', String(L.need))
+    // 要按對幾次有小數（撞過牠會多一次半）：一排畫整數朵
+    const n = Math.round(L.need)
+    if (n !== this.need) {
+      this.need = n
+      this.prog = NaN
+      let d = ''
+      for (let k = 0; k < n; k++) d += flame((x, y) => `${(((k + 0.5) * ROW_W) / n + x).toFixed(3)} ${(-y).toFixed(3)}`, (0.2 * ROW_W) / n, 0.42 * ROW_H, 0)
+      this.wicks.setAttribute('d', d)
     }
     if (L.prog !== this.prog) {
+      this.light(n, L.prog * n, this.prog * n)
       this.prog = L.prog
-      this.was.style.transform = this.fill.style.transform = `scaleX(${L.prog.toFixed(4)})`
     }
     setText(this.key, kb ? '空白鍵' : '點一下')
     setText(this.tip, tip)

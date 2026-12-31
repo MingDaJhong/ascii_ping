@@ -63,17 +63,20 @@ export const STAY = '牠不讓你走：牠弄丟的東西還沒找齊'
  */
 export const WINE_LINE = '船上有一瓶酒：這一關的深井裡用得到'
 export const DODGE_LINE = '井主要抓你：紅眼睛圍起來的地方，馬上變向離開'
-export const RAM_LINE = '撲空了牠會閉上眼睛：趁兜帽全黑，全速撞過去\n睜著眼的時候不要靠近；撞中三次牠就逃走'
-export const DREAM_LINE = '劍掃到白格子就按\n按錯會倒退一大截\n觸手碰到船以前把它加滿'
+export const RAM_LINE = '撲空了牠會閉上眼睛：趁兜帽全黑，全速撞過去\n不撞開牠，牠會一直抓；撞中三次牠就逃走'
+export const DREAM_LINE = '劍掃到燒得最旺的火就按\n按錯會熄掉一大截\n觸手碰到船以前全部點亮'
 export const POUR_KEYS = '撐不住的話：按住 O 倒半瓶酒給牠，解開牠的夢\n全速撞牠也會退，可是牠會記仇'
 export const POUR_TOUCH = '撐不住的話：按住「倒酒」分牠半瓶，解開牠的夢\n全速撞牠也會退，可是牠會記仇'
-/** 撿到井主的項鍊缺的眼睛（core/level/gem.ts）：是誰的、往哪裡走、代價是什麼，只教一次 */
-export const GEM_LINE = '井主的項鍊缺的眼睛：它一直看著主人在的方向\n帶著它，千眼聽得兩倍遠'
-/** 解夢成功：把眼睛還給牠、沒有眼睛可以還（這一關沒有）、眼睛還在千眼的窩裡、還了可是撞過牠 */
-export const TOW_LINE = '眼睛裝回去了：牠要送你一程'
+/** 撿到千眼的小孩（core/level/gem.ts）：是誰的、代價是什麼、要帶去哪裡，只教一次 */
+export const GEM_LINE = '千眼的小孩：撞到岩壁牠會叫，媽媽再遠都聽得到\n帶去井裡：井主的項鍊就缺這一顆'
+/** 帶著小孩遇到井主：牠要送船、快到井底了只收下 */
+export const TOW_LINE = '牠認出了那顆眼睛：不抓你了，要送你一程'
+export const PASS_LINE = '牠認出了那顆眼睛：不抓你了'
+/** 沒解開、夢沒有醒（core/level/curse.ts）：只教第一次 */
+export const CURSE_LINE = '夢沒有醒：燒起來的都是假的，撞不到\n離開這口井，它才會慢慢燒完'
+/** 解夢成功：這一關沒有小孩（或是掉了）、小孩還在千眼的窩裡 */
 export const FREE_LINE = '你看懂了牠的夢：牠放你走'
 export const LACK_LINE = '你看懂了牠的夢：牠放你走\n牠的項鍊還缺一顆眼睛'
-export const GRUDGE_LINE = '牠收回了眼睛，可是還記得你撞過牠：只放你走'
 
 export const COACH_TOUCH: Record<number, string> = {
   [TIP.MOVE]: '左手拖搖桿開船，往上面粉紅色箭頭的方向走\n玩過了：左上 ≡ → 選關',

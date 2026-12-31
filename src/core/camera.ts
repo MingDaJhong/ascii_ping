@@ -56,6 +56,7 @@ export class Camera {
   /** 上一步的船身左右比例、船擺到正中間幾成 */
   private k = 1
   private mid = 0
+  private lean = 0
 
   /** 下一步直接跳到目標（剛開始、潛水艇被搬走） */
   reset(): void {
@@ -73,9 +74,9 @@ export class Camera {
 
   /**
    * 潛水艇原點在 (sx, sy)、船身左右比例 k 的時候，鏡頭（畫面中間）要在哪裡：寫進 out。
-   * mid：不往前多看、把船擺到正中間幾成（井主的解夢：轉盤圍著船，level/lord.ts）
+   * mid：不往前多看、把船擺到正中間幾成（井主的解夢：轉盤圍著船，level/lord.ts）；lean：往旁邊移幾公尺（看千眼趕走井主，船一樣整艘看得到）
    */
-  static anchor(sx: number, sy: number, viewW: number, viewH: number, out: { x: number; y: number }, k = 1, mid = 0): void {
+  static anchor(sx: number, sy: number, viewW: number, viewH: number, out: { x: number; y: number }, k = 1, mid = 0, lean = 0): void {
     const hw = viewW / 2
     const hh = viewH / 2
     // 整艘潛水艇在畫面裡的話，鏡頭可以在哪裡（畫面比潛水艇還小的時候對準中間）；朝左的話船頭、船尾對調
@@ -87,14 +88,14 @@ export class Camera {
     let yhi = sy + KEEL - EDGE + hh
     if (xlo > xhi) xlo = xhi = (xlo + xhi) / 2
     if (ylo > yhi) ylo = yhi = (ylo + yhi) / 2
-    out.x = clamp(sx + k * (MID_U + FORWARD * (1 - mid) * viewW), xlo, xhi)
+    out.x = clamp(sx + k * (MID_U + FORWARD * (1 - mid) * viewW) + lean, xlo, xhi)
     out.y = clamp(sy + MID_V, ylo, yhi)
   }
 
-  /** 走一步：s 是潛水艇（原點、速度），viewW × viewH 是畫面看得到多大（公尺），mid 是把船擺到正中間幾成 */
-  update(dt: number, s: CamSubject, viewW: number, viewH: number, mid = 0): void {
+  /** 走一步：s 是潛水艇（原點、速度），viewW × viewH 是畫面看得到多大（公尺），mid 是把船擺到正中間幾成、lean 是往旁邊移幾公尺 */
+  update(dt: number, s: CamSubject, viewW: number, viewH: number, mid = 0, lean = 0): void {
     const g = this.goal
-    Camera.anchor(s.x, s.y, viewW, viewH, g, s.k, mid)
+    Camera.anchor(s.x, s.y, viewW, viewH, g, s.k, mid, lean)
     if (!this.ready) {
       this.pos.x = g.x
       this.pos.y = g.y
@@ -102,15 +103,17 @@ export class Camera {
       this.vy = s.vy
       this.k = s.k
       this.mid = mid
+      this.lean = lean
       this.ready = true
       return
     }
     if (dt <= 0) return
     // 轉身、擺到正中間：同樣的畫面大小，k、mid 從上一步變到這一步，偏移變了多少
     const p = this.prev
-    Camera.anchor(s.x, s.y, viewW, viewH, p, this.k, this.mid)
+    Camera.anchor(s.x, s.y, viewW, viewH, p, this.k, this.mid, this.lean)
     this.k = s.k
     this.mid = mid
+    this.lean = lean
     const tvx = s.vx + (g.x - p.x) / dt
     const tvy = s.vy + (g.y - p.y) / dt
     // 臨界阻尼的彈簧，照公式算這一步。誤差 e = 鏡頭 − 目標、de = 鏡頭的速度 − 潛水艇的速度：

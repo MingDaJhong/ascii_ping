@@ -693,6 +693,21 @@ export class Sound {
     this.note(ctx, out, 'sine', 88, 30, 0.7, t0 + 0.28, 0.5, 0.01)
   }
 
+  /** 夢沒有醒：假的地形燒起來（on）、燒穿了露出真的。悶悶的一陣風火，不要亮亮的 */
+  flare(on: boolean, k = 1): void {
+    const v = this.voice((on ? 0.75 : 0.5) * k, on ? 1100 : 620, 0.5)
+    if (!v || !this.brown || !this.white) return
+    const { ctx, out, t0 } = v
+    if (on) {
+      this.hush(ctx, out, this.brown, 110, 620, 0.6, 3, t0, 1.15, 0.34)
+      this.hush(ctx, out, this.white, 380, 900, 0.9, 0.12, t0 + 0.08, 0.7, 0.22)
+      this.note(ctx, out, 'sine', 41, 62, 0.5, t0, 0.8, 0.28)
+    } else {
+      this.hush(ctx, out, this.brown, 520, 90, 0.6, 2.4, t0, 0.9, 0.05)
+      this.note(ctx, out, 'sine', 58, 33, 0.4, t0, 0.7, 0.02)
+    }
+  }
+
   /** 拿走井主的項鍊缺的眼睛：黏在千眼旁邊的東西被扯下來，濕濕悶悶的一聲，斷掉的鍊子拖過去輕輕碰一下 */
   pluck(): void {
     const v = this.voice(0.5, 2600, 0.7)
@@ -702,6 +717,43 @@ export class Sound {
     this.splat(ctx, out, WET.MUD, 0.5, 0.9, t0 + 0.17, 0.9)
     this.note(ctx, out, 'sine', 92, 41, 0.5, t0, 0.55, 0.02)
     this.metal(ctx, out, 112, 0.15, t0 + 0.34, 0.6)
+  }
+
+  /** 千眼的小孩叫了一聲（船撞到岩壁）：跟媽媽的叫聲（cry）同一種笛音，高一截、短、抖得厲害，只有兩下，最後往下掉；沒有媽媽那種喉音 */
+  whine(): void {
+    const v = this.voice(0.85, 2600, 0.5)
+    if (!v) return
+    const { ctx, out, t0 } = v
+    const f = 690 * (0.95 + 0.1 * Math.random())
+    const end = t0 + 0.95
+    const pipe = ctx.createGain()
+    pipe.gain.setValueAtTime(0.0001, t0)
+    pipe.gain.exponentialRampToValueAtTime(0.22, t0 + 0.04)
+    pipe.gain.exponentialRampToValueAtTime(0.05, t0 + 0.22)
+    pipe.gain.exponentialRampToValueAtTime(0.2, t0 + 0.3)
+    pipe.gain.exponentialRampToValueAtTime(0.0001, end)
+    const am = ctx.createGain()
+    am.gain.value = 0.6
+    const lfo = ctx.createOscillator()
+    lfo.frequency.value = 33
+    const depth = ctx.createGain()
+    depth.gain.value = 0.4
+    lfo.connect(depth).connect(am.gain)
+    am.connect(pipe).connect(out)
+    lfo.start(t0)
+    lfo.stop(end + 0.05)
+    for (const det of [1, 1.022, 1.5]) {
+      const o = ctx.createOscillator()
+      o.type = 'triangle'
+      o.frequency.setValueAtTime(f * det * 0.8, t0)
+      o.frequency.setTargetAtTime(f * det * 1.25, t0, 0.03)
+      o.frequency.setTargetAtTime(f * det * 0.9, t0 + 0.12, 0.05)
+      o.frequency.setTargetAtTime(f * det * 1.45, t0 + 0.25, 0.03)
+      o.frequency.setTargetAtTime(f * det * 0.6, t0 + 0.42, 0.22)
+      o.connect(am)
+      o.start(t0)
+      o.stop(end + 0.05)
+    }
   }
 
   /** 眼睛裝回井主的項鍊：扣進去沉沉一聲，整條鍊子跟著醒過來（很低的和聲，跟著亮起來的眼珠一層一層疊上去） */
@@ -1338,6 +1390,29 @@ export class Sound {
     this.metal(ctx, to, 58, 0.46, t0, 0.8)
     this.hush(ctx, to, this.brown!, 330, 120, 0.8, 3, t0, 0.24, 0.003)
     this.note(ctx, to, 'sine', 56, 27, 1, t0, 0.34, 0.003)
+  }
+
+  /** 水密門的手輪轉一格：齒輪喀喀兩下、一根門栓滑進去；last 是最後一根：整扇門壓緊，外面的水聲被關在外面 */
+  latch(last: boolean): void {
+    const v = this.voice(last ? 0.85 : 0.6, 2400, 0.75)
+    if (!v || !this.brown || !this.white) return
+    const { ctx, out, t0 } = v
+    for (let k = 0; k < 2; k++) this.hush(ctx, out, this.white, 1500 - 300 * k, 900, 2.4, 0.42, t0 + 0.07 * k, 0.035, 0.002)
+    this.metal(ctx, out, 176, 0.2, t0 + 0.02, 0.2)
+    this.bolt(ctx, out, t0 + 0.15)
+    if (!last) return
+    this.note(ctx, out, 'sine', 62, 24, 0.9, t0 + 0.42, 0.9, 0.006)
+    this.metal(ctx, out, 47, 0.5, t0 + 0.42, 1.6)
+    this.hush(ctx, out, this.brown, 520, 110, 0.6, 2.4, t0 + 0.45, 1.1, 0.02)
+  }
+
+  /** 水密門的手輪按錯：一根門栓彈回去，手輪往回甩一格（跟 bad 的嗡聲一起響，所以沒有低頻） */
+  unlatch(): void {
+    const v = this.voice(0.55, 3000, 0.75)
+    if (!v || !this.white) return
+    const { ctx, out, t0 } = v
+    this.metal(ctx, out, 131, 0.42, t0 + 0.01, 0.5)
+    for (let k = 0; k < 3; k++) this.hush(ctx, out, this.white, 1100 + 260 * k, 900, 2.4, 0.4 - 0.1 * k, t0 + 0.09 + 0.055 * k, 0.03, 0.002)
   }
 
   /** 門板停下來：shut 是兩片門板撞在一起、三根門栓一根一根鎖上，外面的水被抽掉；不然是開到底的一聲。home：船在裡面 */

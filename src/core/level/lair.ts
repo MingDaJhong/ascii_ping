@@ -16,11 +16,12 @@
  *
  * 水路：牠不會穿牆。把路線、支線連成一張點跟線的圖（點在通道的正中間），牠照圖走；中間直直過得去的話（大廳裡）就直接游過去。
  * 圖比地盤長得多（CHASE_OUT）：咬過一口以後留下來的小眼睛會一直跟著船，窄的通道也一樣追得到（使用者決定的）；
- * 追到冰洞、火山、另一隻的地盤、異文的大廳（den.ts）前面就停
+ * 追到冰洞、火山、另一隻的地盤、異文的大廳（den.ts）前面就停。
+ * 守著小孩的那一隻，小孩被偷走以後沒有這些限制：從起點到井底，整張地圖都找得到（outer，使用者決定的）
  */
 import { hash1 } from '../noise'
 import { CaveShape } from './cave'
-import { BODY_MID, type Box, boxOf, CHG_MIN, FLOE_PAR, isMurk, leave, type Leg, type LevelPlan, ORE_GAP, type Seg, type Spur, STYLE } from './plan'
+import { BODY_MID, type Box, boxOf, CHG_MIN, FLOE_PAR, isMurk, leave, type Leg, type LevelPlan, type Lume, ORE_GAP, type Seg, type Spur, STYLE } from './plan'
 
 export interface Lair {
   /** 窩（身體的中間） */
@@ -38,14 +39,17 @@ export interface Lair {
   nodes: { x: number; y: number }[]
   links: number[][]
   home: number
+  /** 哪幾個點平常不去，小孩被偷走以後才去；冰洞、火山的路段從路線上幾公尺到幾公尺：船在那裡的時候不靠近（只有守著小孩的那一隻有） */
+  outer?: boolean[]
+  rough?: number[][]
   /** 回家的時候頭游到哪裡：窩的裡面 MID 公尺（身體跟在頭後面，這樣才會剛好躺在窩裡，不會拖到路線上） */
   nook: { x: number; y: number }
-  /** 牠守著井主的項鍊缺的那顆眼睛（gem.ts；只有井主的關卡、井前面的那一隻才有）：在哪裡，還有從洞口排過去的小眼珠 */
-  gem?: { x: number; y: number; trail: { x: number; y: number }[] }
+  /** 牠守著小孩（井主的項鍊缺的那一顆，gem.ts；只有井主的關卡、井前面的那一隻才有）：在哪裡、死路的洞口在哪裡、整條死路發光的圈 */
+  gem?: { x: number; y: number; mouth: { x: number; y: number }; glow: Lume[] }
 }
 
 /**
- * 井主的井在路線上幾公尺（well.ts）。第一隻一定睡在井前面一條死路的最裡面，守著項鍊缺的眼睛；別隻也離井 APART 公尺以上。
+ * 井主的井在路線上幾公尺（well.ts）。第一隻一定睡在井前面一條死路的最裡面，守著牠的小孩；別隻也離井 APART 公尺以上。
  * cleared：除了地盤以外也會清掉的地方；fits：再清掉 turf 的話，一關一定要有的東西都還在
  */
 export interface Guard {
@@ -76,7 +80,7 @@ const WALL_R = 15
 export const APART = 400
 /** 千眼的窩離異文的大廳直線至少幾公尺：路線上隔很遠，可是只隔一道牆的話也不行（出了大廳的牆邊牠就聽得到） */
 const DEN_R = 150
-/** 追出地盤最遠幾公尺（路線上）；離另一隻的地盤這麼近就不過去 */
+/** 追出地盤最遠幾公尺（路線上；小孩被偷走的媽媽沒有限制）；離另一隻的地盤這麼近就不過去 */
 export const CHASE_OUT = 600
 export const CHASE_GAP = 60
 /** 井（超大洞窟裡特別高的）不放 */
@@ -108,14 +112,17 @@ const SEEN_MIN = 24
 const DEN_X = 49
 const DEN_Y = 37
 /**
- * 守著眼睛的那一隻（Guard）睡在死路的最裡面，不是洞口：要真的潛進去才拿得到。兩個數字的是橫的、直的死路。
- * END：窩離死路的終點幾公尺（後面還有十幾公尺的水，直的比較少）；AHEAD：眼睛在窩前面幾公尺（頭的前面再空幾公尺，船伸過來的時候還沒碰到牠）；
- * MOUTH：眼睛離洞口（路線）至少幾公尺：路過撿不到
+ * 守著小孩的那一隻（Guard）睡在死路的最裡面，不是洞口：要真的潛進去才拿得到。兩個數字的是橫的、直的死路。
+ * END：窩離死路的終點幾公尺（後面還有十幾公尺的水，直的比較少）；AHEAD：小孩在窩前面幾公尺（頭的前面再空幾公尺，船伸過來的時候還沒碰到牠）；
+ * MOUTH：小孩離洞口（路線）至少幾公尺：路過撿不到
  */
 const DEEP = { END: [2, 6], AHEAD: 32, MOUTH: [40, 23] } as const
-/** 鍊子上掉下來的小眼珠：從洞口（路線）往裡面幾公尺開始、隔幾公尺一顆、離眼睛至少幾公尺、最多幾顆、離通道的中間偏幾公尺。第一顆要近：路過一定看得到 */
-export const TRAIL = 4
-const BEADS = { FIRST: 10, STEP: 10, LAST: 9, OFF: 5 } as const
+/**
+ * 育嬰房：整條死路的岩壁都抹上會發光的黏液，從洞口到最裡面越來越濃（FAINT：洞口那一圈有多濃。路過只看得到一點點綠光，
+ * 關燈才看得出裡面整條在發亮：隱蔽，可是找得到）。一圈一圈排過去：隔幾公尺一圈、一圈多大（橫的、直的死路：直的左右寬很多）、排到窩的後面幾公尺。
+ * 畫面上最多八圈（env.ts 的 NLUME），不要排太密
+ */
+const GLOW = { FAINT: 0.55, STEP: [14, 20], R: [19, 34], PAST: 10 } as const
 /** 牠的正中間游得過去：離岩壁至少幾公尺 */
 const SLIM = 4
 /** 清完地盤，熱泉至少還要剩幾成（不然地熱的路段都不熱了）；幾個連在一起才算一串（一個接一個噴） */
@@ -301,13 +308,19 @@ export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
   const upright = ({ segs: [g] }: Spur): boolean => Math.abs(g.by - g.ay) > Math.abs(g.bx - g.ax)
   const denIn = (sp: Spur): number => (upright(sp) ? DEN_Y : DEN_X)
 
-  /** 地盤裡的水路：路線 s0～s1，加上岔出去的支線。窩：從路線的 join 接出來（大廳），或在支線 den 裡面 deep 公尺（通道，join 是 NaN） */
-  const net = (s0: number, s1: number, nest: Pt, join: number, den: Spur | null, deep: number): Pick<Lair, 'nodes' | 'links' | 'home'> => {
+  /**
+   * 地盤裡的水路：路線 s0～s1，加上岔出去的支線。窩：從路線的 join 接出來（大廳），或在支線 den 裡面 deep 公尺（通道，join 是 NaN）。
+   * lo、hi：平常只追到這裡，外面的點記在 outer（s0、s1 是整張地圖的時候才給）
+   */
+  const net = (s0: number, s1: number, nest: Pt, join: number, den: Spur | null, deep: number, lo = s0, hi = s1): Pick<Lair, 'nodes' | 'links' | 'home' | 'outer'> => {
     const nodes: Pt[] = []
     const links: number[][] = []
+    const outer: boolean[] = []
+    let out = false
     const add = (x: number, y: number): number => {
       nodes.push({ x, y: y + BODY_MID })
       links.push([])
+      outer.push(out)
       return nodes.length - 1
     }
     const tie = (a: number, b: number): void => {
@@ -316,11 +329,13 @@ export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
     }
     const stops = [s0, ...cum.filter((c) => c > s0 + 1 && c < s1 - 1), s1]
     if (!Number.isNaN(join)) stops.push(join)
+    for (const q of [lo, hi]) if (stops.every((c) => Math.abs(c - q) > 1)) stops.push(q)
     stops.sort((a, b) => a - b)
     let last = -1
     let home = -1
     for (const s of stops) {
       const p = at(s)
+      out = s < lo - 1 || s > hi + 1
       const k = add(p.x, p.y)
       if (last >= 0) tie(last, k)
       last = k
@@ -338,6 +353,7 @@ export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
       const g = sp.segs[0]
       let k = g ? nodeAt(g.ax, g.ay) : -1
       if (k < 0) continue
+      out = outer[k]
       let run = 0
       for (const s of sp.segs) {
         const len = Math.hypot(s.bx - s.ax, s.by - s.ay)
@@ -353,7 +369,7 @@ export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
         k = n
       }
     }
-    return { nodes, links, home }
+    return { nodes, links, home, ...(lo > s0 || hi < s1 ? { outer } : {}) }
   }
 
   /** 從地盤的邊上（路線的 s）往 dir 那邊追出去，最遠到路線的哪裡 */
@@ -392,7 +408,7 @@ export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
     q: number
     good: boolean
   }
-  /** 洞口旁邊的；最裡面的（守著眼睛的那一隻） */
+  /** 洞口旁邊的；最裡面的（守著小孩的那一隻） */
   const forks: Fork[] = []
   const burrows: Fork[] = []
   plan.spurs.forEach((sp, n) => {
@@ -538,7 +554,7 @@ export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
     return true
   }
 
-  /** 守著項鍊缺的眼睛的那一隻：井前面、最深的死路，離井近的先挑（撿到以後不用帶太遠） */
+  /** 守著小孩的那一隻：井前面、最深的死路，離井近的先挑（撿到以後不用帶太遠） */
   const inBurrow = ({ s0: top, fits }: Guard): boolean => {
     const [f] = burrows.filter((o) => o.s1 < top && free(o.s0, o.s1) && fits(o.turf)).map((o) => ({ ...o, loss: loss(o.turf) }))
       .sort((a, b) => a.loss - b.loss || b.deep + 0.02 * b.s1 - (a.deep + 0.02 * a.s1))
@@ -548,18 +564,18 @@ export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
     const len = Math.hypot(e.bx - e.ax, e.by - e.ay)
     const ux = (e.bx - e.ax) / len
     const uy = (e.by - e.ay) / len
-    const trail: Pt[] = []
-    for (let d = BEADS.FIRST; d <= f.deep - DEEP.AHEAD - BEADS.LAST && trail.length < TRAIL; d += BEADS.STEP) {
-      // 左右交錯，不要排成一直線
-      const p = along(f.sp, d)
-      const o = BEADS.OFF * (trail.length % 2 === 0 ? 1 : -1) * (0.5 + 0.5 * rnd(trail.length + 460))
-      trail.push({ x: p.x - uy * o, y: p.y + ux * o })
+    const v = upright(f.sp) ? 1 : 0
+    const glow: Lume[] = []
+    // 從最裡面往洞口排：濃的那一頭一定對準小孩、媽媽；洞口一定要有一圈，路過才看得到
+    for (let d = f.deep + GLOW.PAST; d > -0.4 * GLOW.STEP[v]; d -= GLOW.STEP[v]) {
+      const q = Math.max(0, d)
+      glow.push({ ...along(f.sp, q), r: GLOW.R[v], kin: Math.min(1, GLOW.FAINT + ((1 - GLOW.FAINT) * q) / (f.deep - DEEP.AHEAD)) })
     }
     out.push({
       x, y, s0: f.s0, s1: f.s1, turf: f.turf, hall: null, seed: plan.seed * 31 + 2, ...f.water,
       // 盡頭後面還有一點水：回家的時候身體才不會往前躺，壓到眼睛
       nook: { x: x + ux * 0.8 * MID, y: y + uy * 0.8 * MID },
-      gem: { ...along(f.sp, f.deep - DEEP.AHEAD), trail },
+      gem: { ...along(f.sp, f.deep - DEEP.AHEAD), mouth: along(f.sp, 0), glow },
     })
     roots.push({ join: NaN, den: f.sp, at: f.deep })
     return true
@@ -581,6 +597,12 @@ export function placeLairs(plan: LevelPlan, taken = -1, well?: Guard): Lair[] {
     roots.pop()
   }
   // 每一隻的地盤都定了，才知道牠可以追多遠
-  out.forEach((l, k) => Object.assign(l, net(chase(l.s0, -1, l), chase(l.s1, 1, l), l, roots[k].join, roots[k].den, roots[k].at)))
+  out.forEach((l, k) => {
+    const lo = chase(l.s0, -1, l)
+    const hi = chase(l.s1, 1, l)
+    const { join, den, at: deep } = roots[k]
+    Object.assign(l, l.gem && well ? net(0, well.s1, l, join, den, deep, lo, hi) : net(lo, hi, l, join, den, deep))
+    if (l.gem) l.rough = plan.legs.filter((g) => g.biome === 'ice' || g.biome === 'volcano').map((g) => [cum[g.seg0], cum[g.seg1]])
+  })
   return out.sort((a, b) => a.s0 - b.s0)
 }

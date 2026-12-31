@@ -39,7 +39,7 @@ export interface Progress {
   dead?: number[]
   /** 異文（這一關沒有、舊的存檔沒有這一項） */
   yiwen?: YiwenSave
-  /** 井主：san、酒、撞過牠幾次、解過夢了沒、項鍊變成的千眼睡在哪裡（這一關沒有、舊的存檔沒有這一項） */
+  /** 井主：san、酒、撞過牠幾次、解過夢了沒、項鍊缺的眼睛在哪裡（這一關沒有、舊的存檔沒有這一項；夢沒有醒的不記，接著開就醒了） */
   lord?: LordSave
   light: boolean
   autoPing: boolean
@@ -96,7 +96,6 @@ export function resume(w: World, p: Progress): boolean {
   w.wrecks = p.wrecks
   w.mauls = p.mauls
   w.shocks = p.shocks
-  // 井主先：項鍊變成的千眼排在最後面，要先有牠
   if (p.lord) lv.lord?.load(p.lord)
   p.bites.forEach((n, i) => {
     if (lv.eyes[i]) lv.eyes[i].bites = n

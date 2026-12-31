@@ -42,8 +42,10 @@ import { wallCells, wallOver } from './level/icewall'
 import { relief, RELIEF_M, RELIEF_N } from './level/relief'
 import { newSmokeCell, smokeCover, smokeDim, smokeFill, smokeFrame, smokeOver, spreadAt } from './level/smoke'
 import { newRock, type Puff, PUFF_BIG, puffAt, puffsFor, rockAt, type RockHit, rockOf } from './level/rock'
-import { BODY_MID } from './level/plan'
+import { BODY_MID, type Lume } from './level/plan'
 import { EyeSkin } from './level/eyeskin'
+import { cryR, type Gem } from './level/gem'
+import { curseOf, CurseSkin } from './level/curseskin'
 import { dreamOf, DreamSkin } from './level/dreamskin'
 import { LordSkin } from './level/lordskin'
 import { YiwenSkin } from './level/yiwenskin'
@@ -212,25 +214,112 @@ export function lumeK(dark: number): number {
 }
 
 /**
- * 岩石表面 (x, y)（離表面 ds，負的；地形格 ca、cb）發光的路標多亮。lk：lumeK(dark)
+ * 千眼的育嬰房（Lume.kin 是有多濃，越裡面越濃；放在哪裡見 level/lair.ts 的 GLOW）：一條螢光隧道。媽媽把整條死路抹上會發光的黏液，
+ * 岩壁長滿一根一根的觸鬚，上面串著光珠，光一顆一顆往尖端流；光暈散到水裡，整條一起慢慢地呼吸。
+ * 跟路標一樣關了燈才整個亮起來，可是是千眼的綠色：路標（青藍色）是「往這裡走」，這裡不是。
+ *   LIT 開著燈還看得到幾成；V 多亮；BREATH 呼吸多快、多深
+ *   岩壁：黏液比路標的菌落厚（SKIN 公尺）、密（雜訊大於 PATCH 的地方才有：洞口的、最裡面的；雜湊小於 DOT 的顆粒才亮）
+ *   水裡：HALO 公尺以內有光暈，貼著岩壁的地方多亮（HALO_V）
+ *   觸鬚：一格 1 / LUME_K 公尺兩根，最長幾公尺（LEN：洞頂垂下來的、地板長上來的、兩邊的牆；從離岩壁多遠推算離根部多遠，
+ *     所以洞頂的要比通道的一半高短，過了一半最近的就變成地板了）、最短的是最長的幾成（SHORT）；法向量直的那一邊超過 FLAT 才算洞頂、地板；
+ *     兩邊牆上的往下垂（DROOP）；LINE 多亮；光珠一顆多大（R）、隔多遠（STEP），尖端那顆大 TIP 倍；SWAY 擺多少
+ * GPU 版（glsl.ts 的 lumeAt、kelpAt）照抄
+ */
+export const NEST = {
+  LIT: 0.6, V: 1.15, BREATH: [0.8, 0.16], SKIN: 2.4, PATCH: [0.5, 0.2], DOT: 880, HALO: 9, HALO_V: 0.2,
+  LEN: [6.4, 1.8, 4.2], SHORT: 0.25, FLAT: 0.55, DROOP: 0.07, LINE: 0.3, R: 0.17, STEP: 0.85, TIP: 1.7, SWAY: 0.05,
+} as const
+/** 育嬰房看得到幾成 = NEST_K[0] + NEST_K[1] × lumeK（開燈 LIT、眼睛適應黑暗以後 1）：GPU 版就不用多傳一個 */
+export const NEST_K = [NEST.LIT - ((1 - NEST.LIT) * LUME_LIT) / (1 - LUME_LIT), (1 - NEST.LIT) / (1 - LUME_LIT)] as const
+
+/**
+ * 千眼的小孩叫了一聲（level/gem.ts 的 cry）：跟聲納一樣往外擴大的波，可是是綠色的、兩圈（隔 GAP 公尺，後面那圈剩 SECOND 成），
+ * 而且岩石擋不住：岩石裡也看得到，暗一點（ROCK）。V：比聲納亮幾倍；傳到 OUT 公尺以外一定在畫面外面，不用畫。GPU 版（glsl.ts 的 cryAt）照抄
+ */
+export const CRY = { V: 1.15, GAP: 5, SECOND: 0.5, ROCK: 0.55, OUT: 400 } as const
+/** 叫聲現在多亮（還沒叫、已經傳到畫面外面很遠 = 0）。會傳遍整張地圖：傳到畫面的邊上也看得到，不像聲納那樣越遠越淡 */
+export function cryAmp(G: Gem, t: number): number {
+  const r = cryR(t - G.cryT)
+  return r > 0 && r < CRY.OUT ? CRY.V * (0.4 + 0.6 * ringAmp(r)) : 0
+}
+
+/** (x, y) 在第 n 圈裡面幾成（外面那一圈慢慢變少） */
+function lumeIn(L: Lume, x: number, y: number): number {
+  const dx = x - L.x
+  const dy = y - L.y
+  const q = dx * dx + dy * dy
+  return q < L.r * L.r ? smoothstep(L.r, L.r * (1 - LUME_EDGE), Math.sqrt(q)) : 0
+}
+
+/**
+ * 岩石表面 (x, y)（離表面 ds，負的；地形格 ca、cb）發光的路標多亮；負的是育嬰房的黏液（亮度是絕對值，顏色不一樣）。lk：lumeK(dark)
  */
 export function lumeAt(E: EnvFrame, x: number, y: number, ds: number, ca: number, cb: number, t: number, lk: number): number {
   let w = 0
+  let kin = 0
   for (let n = 0; n < E.nLume; n++) {
     const L = E.lumes[n]
-    const dx = x - L.x
-    const dy = y - L.y
-    const q = dx * dx + dy * dy
-    if (q < L.r * L.r) w = Math.max(w, smoothstep(L.r, L.r * (1 - LUME_EDGE), Math.sqrt(q)))
+    const q = lumeIn(L, x, y)
+    if (L.kin! > 0) kin = Math.max(kin, q * L.kin!)
+    else w = Math.max(w, q)
   }
-  if (w <= 0) return 0
-  const pn = vnoise2(x * LUME_K, y * LUME_K, 93)
-  const patch = smoothstep(LUME_PATCH, LUME_PATCH + 0.15, pn)
-  if (patch <= 0) return 0
+  if (ds <= -LUME_SKIN) w = 0
+  if (w <= 0 && kin <= 0) return 0
   const h = hashInt(ca, cb, 37) >>> 22
-  if (h >= LUME_DOT) return 0
+  if (h >= NEST.DOT) return 0
+  const pn = vnoise2(x * LUME_K, y * LUME_K, 93)
   const pulse = 0.7 + 0.3 * Math.sin(t * LUME_PULSE + pn * 13)
-  return LUME_V * lk * w * patch * (1 + ds / LUME_SKIN) * (0.45 + (0.55 * h) / LUME_DOT) * pulse
+  let v = 0
+  if (w > 0 && h < LUME_DOT) {
+    v = LUME_V * lk * w * smoothstep(LUME_PATCH, LUME_PATCH + 0.15, pn) * (1 + ds / LUME_SKIN) * (0.45 + (0.55 * h) / LUME_DOT) * pulse
+  }
+  if (kin > 0) {
+    const p = NEST.PATCH[0] + (NEST.PATCH[1] - NEST.PATCH[0]) * kin
+    const g = nestK(t, lk) * (0.4 + 0.6 * kin) * smoothstep(p, p + 0.2, pn) * (1 + ds / NEST.SKIN) * (0.4 + (0.6 * h) / NEST.DOT)
+    if (g > v) return -g
+  }
+  return v
+}
+
+/** 育嬰房整條一起呼吸：現在多亮（lk：lumeK(dark)） */
+export function nestK(t: number, lk: number): number {
+  return NEST.V * (NEST_K[0] + NEST_K[1] * lk) * (1 - NEST.BREATH[1] + NEST.BREATH[1] * Math.sin(NEST.BREATH[0] * t))
+}
+
+/** 育嬰房的海水 (x, y) 多亮：光暈、岩壁上長出來的觸鬚。ds：離岩壁多遠；nx、ny：最近的岩壁朝哪裡；nk：nestK() */
+export function kelpAt(E: EnvFrame, x: number, y: number, ds: number, nx: number, ny: number, t: number, nk: number, mps: number): number {
+  if (ds >= NEST.HALO) return 0
+  let kin = 0
+  for (let n = 0; n < E.nLume; n++) if (E.lumes[n].kin! > 0) kin = Math.max(kin, lumeIn(E.lumes[n], x, y) * E.lumes[n].kin!)
+  if (kin <= 0) return 0
+  const z = 1 - ds / NEST.HALO
+  // 洞頂垂下來的（0）、地板長上來的（1）、兩邊牆上的（2）：離根部多遠、是第幾格
+  const side = ny < -NEST.FLAT ? 0 : ny > NEST.FLAT ? 1 : 2
+  const h = ds / (side === 2 ? Math.abs(nx) : Math.abs(ny))
+  const a = (side === 2 ? y + NEST.DROOP * h * h : x) * LUME_K
+  const c = Math.floor(a)
+  const R = NEST.R + 0.3 * mps
+  let v = 0
+  for (let i = 0; i < 2; i++) {
+    const H = hashInt(c, i, 43 + side + (nx > 0 ? 3 : 0))
+    const r1 = ((H >>> 12) & 1023) / 1023
+    const ph = ((H >>> 2) & 1023) / 1023
+    const len = NEST.LEN[side] * kin * (NEST.SHORT + (1 - NEST.SHORT) * r1 * r1)
+    if (h > len + NEST.TIP * R) continue
+    const dx = Math.abs((a - c - 0.5 * i - 0.1 - (0.3 * (H >>> 22)) / 1023) / LUME_K - NEST.SWAY * h * Math.sin(0.7 * t + 6.283 * ph + 0.3 * h))
+    if (dx > NEST.TIP * R) continue
+    if (h < len && dx < 0.03 + 0.5 * mps) v = Math.max(v, NEST.LINE)
+    // 光珠：光從根部一顆一顆往尖端流
+    const p = h / NEST.STEP + ph
+    const b = Math.floor(p)
+    const dy = (p - b - 0.5) * NEST.STEP
+    const d = (dx * dx + dy * dy) / (R * R)
+    if (d < 1 && h < len) v = Math.max(v, (1 - d) * (0.5 + 0.45 * Math.sin(1.9 * t - 1.1 * b + 6.283 * ph)))
+    // 尖端那一顆
+    const e = (dx * dx + (h - len) * (h - len)) / (NEST.TIP * NEST.TIP * R * R)
+    if (e < 1) v = Math.max(v, (1 - e) * (0.95 + 0.15 * Math.sin(1.3 * t + 6.283 * ph)))
+  }
+  return nk * (NEST.HALO_V * kin * z * z + (0.45 + 0.55 * kin) * v)
 }
 
 
@@ -342,6 +431,7 @@ export class Renderer {
   private readonly yiwen = new YiwenSkin()
   private readonly lord = new LordSkin()
   private readonly dream = new DreamSkin()
+  private readonly curse = new CurseSkin()
   /** 探照燈每一格的光：照在海水裡的東西（海雪、魚、氣泡）、照在岩石上（照得進去一點）、水裡看得到的光柱 */
   private beam = new Float32Array(1)
   private beamRock = new Float32Array(1)
@@ -446,10 +536,14 @@ export class Renderer {
     }
     this.lightBeam(w)
     if (E.on) this.envCells()
+    curseOf(w, this.x0, this.curse.u)
     this.lap(0)
     this.base(w)
     this.lap(1)
     for (const p of w.pings) this.ring(w, p)
+    const kid = w.level?.lord?.gem
+    if (kid) this.cry(kid, w.t)
+    this.curse.draw(f, w, this.y0, this.mps)
     if (E.on) this.hazards()
     if (E.nCliff > 0) this.cliffs(w)
     this.lap(2)
@@ -471,6 +565,7 @@ export class Renderer {
       const { x0, y0, mps, beam } = this
       const wiped = this.eyes.draw(f, w, x0, y0, mps, beam)
       this.lord.draw(f, w, x0, y0, mps, beam)
+      this.eyes.front(w)
       this.eyes.dots()
       this.yiwen.draw(f, w, x0, y0, mps, beam, wiped)
     }
@@ -640,7 +735,9 @@ export class Renderer {
     const plR = chargeNear(w, this.x0, w.viewW) ? PL_R : -1
     const plW = PL_LINE + PL_FAT * mps
     const plA = t * PL_DRIFT
-    const clr = hd + 0.05 + Math.max(0, plR)
+    // 育嬰房的光暈散到離岩壁幾公尺的地方
+    const glowR = Math.max(plR, E.nest ? NEST.HALO : -1)
+    const clr = hd + 0.05 + Math.max(0, glowR)
     // 查每個取樣點離岩壁多遠（terrain.sdf）：第幾塊、第幾格，同一欄、同一列都一樣，先算好（平常一格畫面要查幾十萬次）
     this.sdfCols(SW)
     const { colK, colA, colN, colT, rowJ, rowB, rowT, rowNJ, rowN, zPl1, zPl2, zIced, zLayer, zTex, zVein } = this
@@ -650,7 +747,11 @@ export class Renderer {
     // 發光的路標：畫面附近有才算；眼睛適應黑暗了多少
     const hasLume = E.nLume > 0
     const lk = lumeK(E.dark)
+    const nk = nestK(t, lk)
     const RL = E.icy ? relief() : null // 冰的切面
+    // 夢沒有醒：假的地形剛燒掉，真的岩壁自己亮一下（level/curse.ts）
+    const bare = ECHO_GAIN * this.curse.u[10]
+    const bareAge = this.curse.u[11] > 0 ? 0 : 1
     // 結冰的岩石：外面那圈霜、冰和岩石交界的暗線多寬（取樣點很大的話霜至少一點寬、暗線不畫）
     const rimW = Math.max(ICED.RIM, 0.9 * mps)
     const seamW = mps < ICED.SEAM ? ICED.SEAM : 0
@@ -723,8 +824,7 @@ export class Renderer {
             if (ds >= 0) {
               sv[k] = wv
               sm[k] = wm
-              // 電漿（帶電的礦石外面 PL_R 公尺以內的海水，這一格的岩石種類也是帶電的）
-              if (ds < plR) {
+              if (ds < glowR) {
                 const kk = Math.floor(x / CHUNK_M)
                 const jj = rowNJ[sy]
                 if (kk !== ck || jj !== cj) {
@@ -734,7 +834,17 @@ export class Renderer {
                   echo = ch !== null && ch.echoA.length > 0
                 }
                 if (!ch) continue
-                if (ch.mat[(rowN[sy] - jj * CHUNK_H) * STRIDE + colN[c]] !== TMAT.CHARGE) continue
+                const o = (rowN[sy] - jj * CHUNK_H) * STRIDE + colN[c]
+                if (E.nest) {
+                  const g = kelpAt(E, x, y, ds, ch.nx[o], ch.ny[o], t, nk, mps)
+                  if (g > 0.01) {
+                    sv[k] = wv + g
+                    if (g > wv * 0.6) sm[k] = MAT.BEAST_GLOW
+                    continue
+                  }
+                }
+                // 電漿（帶電的礦石外面 PL_R 公尺以內的海水，這一格的岩石種類也是帶電的）
+                if (ds >= plR || ch.mat[o] !== TMAT.CHARGE) continue
                 const z = 1 - ds / PL_R
                 const n1 = zPl1.at(x * PL_K + plA, y * PL_K, 73)
                 const n2 = zPl2.at(x * PL_K, y * PL_K - plA, 79)
@@ -797,6 +907,14 @@ export class Renderer {
                 if (age >= 0) {
                   const z = 1 + ds / SKIN_FADE
                   if (z > 0) ev = ECHO_GAIN * A * echoDecayFast(age) * z * z * (0.4 + 0.9 * (hashInt(a + kk * CHUNK, b, 29) >>> 22) / 1023)
+                }
+              }
+              if (bare > 0 && ds > -SKIN_FADE) {
+                const z = 1 + ds / SKIN_FADE
+                const g = bare * z * z * (0.4 + 0.9 * (hashInt(a + kk * CHUNK, b, 29) >>> 22) / 1023)
+                if (g > ev) {
+                  ev = g
+                  age = bareAge
                 }
               }
               if (rq > 0.004) {
@@ -876,14 +994,15 @@ export class Renderer {
               }
             }
             // 發光的路標（關燈、眼睛適應黑暗才看得清楚）
-            const lg = hasLume && ch && ds > -LUME_SKIN ? lumeAt(E, x, y, ds, ca, cb, t, lk) : 0
+            const lw = hasLume && ch && ds > -NEST.SKIN ? lumeAt(E, x, y, ds, ca, cb, t, lk) : 0
+            const lg = Math.abs(lw)
             sv[k] = ev + lit + lava.g + lava.l + cg + lg + ig
             // 顏色：探照燈照到的是岩石本來的顏色（光有回波的一半亮就算照到），只有聲納看到的才是綠色；
             // 熔岩、被熔岩照紅的比較亮的話用熔岩的顏色；帶電礦石的光（火花）、發光的路標比回波、照到的岩石亮的話用它的顏色
             if (lava.g > 0.05 && lava.g >= lava.l && lava.g > ev && lava.g > lit) sm[k] = MAT.LAVA
             else if (lava.l > 0.04 && lava.l > ev && lava.l > lit) sm[k] = MAT.LAVA_LIT
             else if (cg > 0.04 && (spark || (cg > ev && cg > lit * 0.6))) sm[k] = spark ? MAT.ZAP : MAT.CHARGE
-            else if (lg > 0.03 && lg > ev && lg > lit * 0.6) sm[k] = MAT.LUME
+            else if (lg > 0.03 && lg > ev && lg > lit * 0.6) sm[k] = lw < 0 ? MAT.BEAST_GLOW : MAT.LUME
             else if (ig > 0.02 && ig > ev && ig > lit) sm[k] = MAT.ICE_FG
             else {
               sm[k] = lit * 2 >= ev
@@ -954,6 +1073,49 @@ export class Renderer {
           sv[k] = before + fv
           if (fv > 0.05 && fv > before * 0.6) sm[k] = u > -0.8 - wf ? MAT.RING : MAT.WAKE
         }
+      }
+    }
+  }
+
+  /** 千眼的小孩的叫聲（CRY）：海水、岩石都畫 */
+  private cry(G: Gem, t: number): void {
+    const A = cryAmp(G, t)
+    if (A < 0.005) return
+    const f = this.field
+    const { SW, sv, sm, so } = f
+    const SH = f.H * SY
+    const mps = this.mps
+    const R = cryR(t - G.cryT)
+    const wf = Math.max(0.2, 1.1 * mps)
+    const rin = Math.max(0, R - CRY.GAP - 3 * wf)
+    const rout = R + 3 * wf
+    const j0 = Math.max(0, Math.floor((this.y0 - (G.cy + rout)) / mps))
+    const j1 = Math.min(SH - 1, Math.ceil((this.y0 - (G.cy - rout)) / mps))
+    for (let j = j0; j <= j1; j++) {
+      const dy = this.y0 - (j + 0.5) * mps - G.cy
+      const dy2 = dy * dy
+      if (dy2 >= rout * rout) continue
+      const xo = Math.sqrt(rout * rout - dy2)
+      const xi = dy2 < rin * rin ? Math.sqrt(rin * rin - dy2) : 0
+      const cx = (G.cx - this.x0) / mps - 0.5
+      const i1 = Math.min(SW - 1, Math.floor(cx + xo / mps))
+      for (let i = Math.max(0, Math.ceil(cx - xo / mps)); i <= i1; i++) {
+        const dx = this.x0 + (i + 0.5) * mps - G.cx
+        // 圈的裡面整段跳過去
+        if (dx < 0 && dx > -xi) {
+          i = Math.max(i, Math.floor(cx + xi / mps) - 1)
+          continue
+        }
+        const k = j * SW + i
+        const rock = so[k] === OBJ.ROCK
+        if (!rock && so[k] !== OBJ.WATER) continue
+        const u = (Math.sqrt(dx * dx + dy2) - R) / wf
+        const q = u + CRY.GAP / wf
+        const fv = (rock ? CRY.ROCK : 1) * A * (Math.exp(-u * u) + CRY.SECOND * Math.exp(-q * q))
+        if (fv < 0.004) continue
+        const before = sv[k]
+        sv[k] = before + fv
+        if (fv > 0.05 && fv > before * 0.6) sm[k] = MAT.BEAST_GLOW
       }
     }
   }

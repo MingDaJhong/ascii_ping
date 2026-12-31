@@ -40,7 +40,8 @@ export class SinkMark {
     const lv0 = w.level
     const k = w.haz.cliff
     let lv = this.lv
-    if (!lv0 || lv0.done || box.w <= 0) lv = 0
+    // 在轉水密門的手輪：船沒有電、開不了，圖標又剛好疊在手輪的鍵帽上，先收起來
+    if (!lv0 || lv0.done || box.w <= 0 || w.faults.wheelShown(w.t)) lv = 0
     else if (lv === 0) {
       if (k >= SHOW) lv = k >= LV3 ? 3 : 2
     } else if (k < HIDE) lv = 0

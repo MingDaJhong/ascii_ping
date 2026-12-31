@@ -15,7 +15,7 @@ import { MAT } from '../grid'
 import { clamp, smoothstep, VNoise } from '../noise'
 import { type Ping, ringAmp, SPEED } from '../sonar'
 import type { World } from '../world'
-import { type Eyes, MOOD, NBUB, NEYE, SKIN_R } from './eyes'
+import { type Eyes, GONE, MOOD, NBUB, NEYE, SKIN_R } from './eyes'
 
 /** 一次最多畫幾隻 */
 export const EYES_MAX = 2
@@ -29,6 +29,8 @@ export const EYES_REACH = 7
 export const EYES_ECHO = 1.25
 export const EYES_ECHO_T = 0.75
 export const EYES_ECHO_MAX = 3
+/** GPU 版的深度：圍著井主、在牠前面的那一層算第幾隻（牠的深度見 lordskin.ts 的 DEPTH：這樣比牠最前面的東西還近） */
+export const EYES_FRONT = 14
 /** 整團的邊上那圈亮光多寬（公尺） */
 export const RIM_W = 1.2
 /** 泡泡加起來超過這麼多的地方離邊夠遠，邊上那圈亮光是 0：後面的不用再加 */
@@ -37,17 +39,24 @@ const DEEP = Math.exp(RIM_W / EYES_SOFT)
 export const EYES_GRAIN = 0.9
 export const EYES_SEED = 77
 
-/** 畫面裡看得到的千眼（最多 EYES_MAX 隻）寫到 out，回傳幾隻。y1 是上面 */
+/** 畫面裡看得到的千眼（最多 EYES_MAX 隻）寫到 out，回傳幾隻。y1 是上面。炸開圍著井主的那一隻（Eyes.split）連著寫兩次：後面、前面各畫一層 */
 export function eyesIn(w: World, x0: number, x1: number, y0: number, y1: number, out: Eyes[]): number {
   let n = 0
   const L = w.level
   if (L) {
     for (let k = 0; k < L.eyes.length && n < EYES_MAX; k++) {
       const e = L.eyes[k]
-      if (e.here && e.x1 > x0 && e.x0 < x1 && e.y1 > y0 && e.y0 < y1) out[n++] = e
+      if (!(e.here && e.x1 > x0 && e.x0 < x1 && e.y1 > y0 && e.y0 < y1)) continue
+      out[n++] = e
+      if (e.split && n < EYES_MAX) out[n++] = e
     }
   }
   return n
+}
+
+/** eyesIn 寫的第 k 個要畫哪一層：0 整隻、-1 井主後面的那一半、1 井主前面的 */
+export function layerOf(list: readonly Eyes[], k: number): number {
+  return !list[k].split ? 0 : k > 0 && list[k - 1] === list[k] ? 1 : -1
 }
 
 /** 牠自己發的光有多亮：醒著比較亮；探照燈開著的時候比較暗 */
@@ -59,8 +68,11 @@ export function eyesLum(w: World, e: Eyes): number {
 /** 眼睛的顏色照心情：綠 沒發現、黃 在找、紅 聽到了正在過來 */
 export const EYES_MAT = [MAT.BEAST_GLOW, MAT.BEAST_EYE, MAT.BEAST_IRIS]
 
-/** GPU 版：這一隻寫進 d（從第 at 個像素開始，一個像素四個數字）。x 一律是離畫面左邊（x0）幾公尺 */
-export function packEyes(e: Eyes, lum: number, x0: number, d: Float32Array, at: number): void {
+/**
+ * GPU 版：這一隻寫進 d（從第 at 個像素開始，一個像素四個數字）。x 一律是離畫面左邊（x0）幾公尺。
+ * layer（layerOf）：不是這一層的泡泡放到很遠的地方、眼睛閉起來；第一顆泡泡的第四個數是 1 的話，整層畫在井主前面
+ */
+export function packEyes(e: Eyes, lum: number, x0: number, d: Float32Array, at: number, layer = 0): void {
   let o = 4 * at
   d[o++] = 0.5 * (e.x0 + e.x1) - x0
   d[o++] = 0.5 * (e.y0 + e.y1)
@@ -71,16 +83,17 @@ export function packEyes(e: Eyes, lum: number, x0: number, d: Float32Array, at: 
   d[o++] = e.ph
   d[o++] = lum
   for (let k = 0; k < NBUB; k++) {
-    d[o++] = e.bx[k] - x0
-    d[o++] = e.by[k]
-    d[o++] = e.br[k]
-    d[o++] = 0
+    const on = layer === 0 || e.bz[k] > 0 === layer > 0
+    d[o++] = on ? e.bx[k] - x0 : GONE
+    d[o++] = on ? e.by[k] : GONE
+    d[o++] = on ? e.br[k] : 0
+    d[o++] = layer > 0 ? 1 : 0
   }
   for (let n = 0; n < NEYE; n++) {
     d[o++] = e.ex[n] - x0
     d[o++] = e.ey[n]
     d[o++] = e.er[n]
-    d[o++] = e.eo[n]
+    d[o++] = layer === 0 || e.ez[n] > 0 === layer > 0 ? e.eo[n] : 0
     d[o++] = e.px[n]
     d[o++] = e.py[n]
     d[o++] = e.slit[n]
@@ -205,6 +218,8 @@ export class EyeSkin extends BeastSkin {
   private readonly grain = new VNoise()
   /** 這一格畫了幾隻 */
   private shown = 0
+  /** 現在畫哪一層（layerOf） */
+  private layer = 0
   /** 上一格有畫（Field.alt 要清掉） */
   private used = false
 
@@ -220,14 +235,27 @@ export class EyeSkin extends BeastSkin {
     }
     if (n === 0) return wipe
     this.begin(f, w, x0, y0, mps, beam)
-    for (let k = 0; k < n; k++) {
-      const e = this.list[k]
-      this.lum = eyesLum(w, e)
-      this.near(w, e)
-      this.body(e)
-      for (let q = 0; q < NEYE; q++) if (e.eo[q] > 0) this.eye(e, q)
-    }
+    for (let k = 0; k < n; k++) if (layerOf(this.list, k) <= 0) this.paint(w, k)
     return true
+  }
+
+  /** 圍著井主轉、現在在牠前面的那些：井主畫完才畫 */
+  front(w: World): void {
+    for (let k = 0; k < this.shown; k++) if (layerOf(this.list, k) > 0) this.paint(w, k)
+  }
+
+  private paint(w: World, k: number): void {
+    const e = this.list[k]
+    const layer = (this.layer = layerOf(this.list, k))
+    this.lum = eyesLum(w, e)
+    this.near(w, e)
+    this.body(e)
+    for (let q = 0; q < NEYE; q++) if (e.eo[q] > 0 && (layer === 0 || e.ez[q] > 0 === layer > 0)) this.eye(e, q)
+  }
+
+  /** 這個取樣點現在是什麼東西的話可以畫上去：海水、牠自己；前面那一層連井主也蓋得住 */
+  private over(o: number): boolean {
+    return o === OBJ.WATER || o === OBJ.BEAST || (this.layer > 0 && o === OBJ.LORD)
   }
 
   /** 哪幾格用圓點畫。井主畫完才算：牠蓋住千眼的地方照牠自己的畫法 */
@@ -242,9 +270,9 @@ export class EyeSkin extends BeastSkin {
    *   油膜的顏色是兩個 sin，一列一列用轉角度的算（sin、cos 各乘一次）
    */
   private body(e: Eyes): void {
-    const { f, x0, y0, mps, row, grain } = this
+    const { f, x0, y0, mps, row, grain, layer } = this
     const { SW, so } = f
-    const { bx, by, br, ph, ox, oy } = e
+    const { bx, by, br, bz, ph, ox, oy } = e
     const violet = e.mood === MOOD.HOT ? MAT.BEAST_IRIS : MAT.PLASMA
     const wm = Math.max(0.3, 0.9 * mps) // 膜多粗：至少快一個取樣點，遠的時候才不會斷斷續續
     const j0 = Math.max(0, Math.floor((y0 - e.y1) / mps))
@@ -259,6 +287,7 @@ export class EyeSkin extends BeastSkin {
       let xa = Infinity
       let xb = -Infinity
       for (let k = 0; k < NBUB; k++) {
+        if (layer !== 0 && bz[k] > 0 !== layer > 0) continue
         const far = br[k] + EYES_REACH
         const dy = y - by[k]
         if (dy * dy >= far * far) continue
@@ -288,7 +317,7 @@ export class EyeSkin extends BeastSkin {
         p2 = sb * c2 + cb * s2
         cb = cb * c2 - sb * s2
         sb = p2
-        if (so[q] !== OBJ.WATER && so[q] !== OBJ.BEAST) continue
+        if (!this.over(so[q])) continue
         const x = x0 + (i + 0.5) * mps
         let s = 0
         let on = -1 // 看得到的是哪一顆（編號大的在前面，擋住別顆：像一堆疊在一起的球）
@@ -370,7 +399,7 @@ export class EyeSkin extends BeastSkin {
       const y = y0 - (j + 0.5) * mps
       const v = (y - cy) / ay
       for (let i = i0, q = j * SW + i0; i <= i1; i++, q++) {
-        if (so[q] !== OBJ.WATER && so[q] !== OBJ.BEAST) continue
+        if (!this.over(so[q])) continue
         const x = x0 + (i + 0.5) * mps
         const u = (x - cx) / ax
         const r = Math.sqrt(u * u + v * v)

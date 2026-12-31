@@ -273,7 +273,7 @@ export const PATCH_LEFT = 0.4
 const DENT_WORSE = 0.1
 /**
  * 被千眼咬一口：船殼少三成、整艘被撞開多快（公尺／秒）；本來就快破了、剛好咬破的話洞多大照 BITE_V 算（breachSev，大部分輕微）。
- * 咬滿三口（level/eyes.ts 的 BITES）船直接壞掉：跟被大火山噴穿一樣灌滿水、斷電，可是要補 MAUL_ROUNDS 輪
+ * 咬滿三口（level/eyes.ts 的 BITES）船直接壞掉：跟被大火山噴穿一樣灌滿水、斷電，可是焊完還要轉緊水密門（MAUL_ROUNDS）
  */
 export const BITE_DENT = 0.3
 const BITE_PUSH = 8
@@ -912,7 +912,7 @@ export class World {
   /**
    * 除錯（?fault=tangle、pnpm frame 的 FAULT=）：直接讓它故障（看樣子、比 GPU 和 CPU 用）。
    * names：tangle freeze jam power breach prop shock，ice=0.6 船殼的冰、dent=0.8 撞岩壁的損傷、belly=0.8 船底的損傷（只寫 belly 直接破）、
-   * flood=0.5 進水、heat 過熱停機、wreck 被大火山噴穿（進水 100%）、maul 被千眼咬滿三口（要補兩輪）、tilt=170 船身斜幾度；
+   * flood=0.5 進水、heat 過熱停機、wreck 被大火山噴穿（進水 100%）、maul 被怪物打壞（焊完還要轉手輪；maul=2 當成焊完了，直接轉手輪）、tilt=170 船身斜幾度；
    * 用逗號分開，例如 "jam,tangle"；sev 嚴重程度
    */
   debugFault(names: string, sev = 2): void {
@@ -950,9 +950,10 @@ export class World {
         this.wreck()
         continue
       }
-      // 被千眼咬滿三口（要補兩輪）
+      // 被怪物打壞（焊完還要轉手輪）；maul=2 前半段當成焊完了
       if (n === 'maul') {
         this.wreck(MAUL_ROUNDS)
+        if (v === '2') for (let k = 0; k < SPOTS; k++) this.faults.hit(FAULT.BREACH, this.t)
         continue
       }
       // 船底的損傷；沒寫多少的話直接裂開
@@ -1712,7 +1713,7 @@ export class World {
     this.damage(SEIZE_DENT, BITE_V)
   }
 
-  /** 被井主的觸手拍碎（解夢失敗）：跟被千眼咬滿三口一樣，要補兩輪；有鋼板的話擋下來 */
+  /** 被井主的觸手拍碎（解夢失敗）：跟被千眼咬滿三口一樣，焊完還要轉緊水密門；有鋼板的話擋下來 */
   crushed(): void {
     this.wreck(MAUL_ROUNDS)
   }
@@ -2100,6 +2101,7 @@ export class World {
 
   /** 鏡頭（camera.ts）：潛水艇固定在畫面中間附近，跟著它在世界裡的位置 */
   private follow(dt: number): void {
-    this.camera.update(dt, this.sub, this.viewW, this.viewH, this.level?.lord?.center ?? 0)
+    const lord = this.level?.lord
+    this.camera.update(dt, this.sub, this.viewW, this.viewH, lord?.center ?? 0, lord?.lean ?? 0)
   }
 }

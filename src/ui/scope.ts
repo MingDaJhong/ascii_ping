@@ -9,6 +9,8 @@
  *   之後一點一點消失（點字只有亮、不亮兩種，所以每個點用亂數決定什麼時候消失，整體看起來是慢慢變淡）；
  *   礦石（Ping.ore）的回波消散得快很多（ORE_FADE 倍），波前掃過那一下才看得到
  * - 魚群的回波、中間一個小小的潛水艇、發現的打撈箱（黃色）
+ * - 夢沒有醒（core/level/curse.ts）：假的那幾秒整個螢幕都在燒（橘色），看不到真的回波、據點的方向（還在井裡的時候只是零零落落的火，都還看得到）
+ * - 千眼的小孩叫的那一圈（黃綠色）：一路衝出外圈，傳遍整張地圖
  * - 異文（紫色）：牠在哪裡、牠說過的遺物（一個小圈）
  * - 關卡：終點的據點（粉紅色的閘門，一閃一閃；在 RANGE 外面的話畫在外圈上、指出方向）、附近還沒記的信標（小十字）
  *
@@ -17,7 +19,9 @@
  * 用 ResizeObserver 量（不在每一格裡讀版面，不會逼瀏覽器重排）；藏起來的時候（手機直拿）不畫。
  * 一秒最多重畫 30 次（見 REDRAW）
  */
+import { curseDeep, curseOf } from '../core/level/curseskin'
 import { RELICS } from '../core/level/den'
+import { cryR } from '../core/level/gem'
 import { HOME_MID } from '../core/level/home'
 import { BODY_MID } from '../core/level/plan'
 import { REL } from '../core/level/yiwen'
@@ -41,6 +45,8 @@ const KEEP = 4.5
 const REDRAW = 0.028
 /** 據點的圖示：一扇閘門（切角的門框、中間的接縫；點字的點 x、y，y 往下是正的；海圖也用） */
 export const GATE = [-1, -3, 0, -3, 1, -3, -2, -2, 2, -2, -3, -1, 3, -1, -3, 0, 3, 0, -3, 1, 3, 1, -3, 2, 3, 2, -3, 3, 3, 3, 0, -1, 0, 0, 1, 1, 0, 2, 0, 3]
+/** 夢沒有醒：岩壁邊上幾公尺整片都亮、亮幾成，裡面零零落落亮幾成，一秒跳幾次 */
+const FIRE = { SKIN: 8, EDGE: 0.9, DEEP: 0.2, HZ: 8 } as const
 /** 每個 ping 畫幾個方向（BINS 太多了，螢幕只有幾十個點寬） */
 const DIRS = 256
 const STEP = BINS / DIRS
@@ -96,7 +102,9 @@ export class Scope {
   private readonly base = new Layer('base')
   private readonly sub = new Layer('sub')
   private readonly wave = new Layer('wave')
+  private readonly kid = new Layer('kid')
   private readonly echo = new Layer('echo')
+  private readonly fire = new Layer('fire')
   private readonly fish = new Layer('fish')
   private readonly loot = new Layer('loot')
   private readonly alien = new Layer('alien')
@@ -108,6 +116,10 @@ export class Scope {
   /** 最近的幾個 ping（世界裡的 ping 傳完就丟了，這裡多留一下，讓遠的回波也能慢慢消失） */
   private readonly recent: Ping[] = []
   private readonly at = { x: 0, y: 0 }
+  /** 夢沒有醒：這一段的數字、每個點在假的岩石裡多深、是哪一段算的（一段算一次） */
+  private readonly curse = new Float32Array(12)
+  private readonly deep = new Float32Array(DW * DH)
+  private burnT = NaN
   private ro: ResizeObserver | null = null
   /** 上一次重畫的時候世界走到幾秒（-Infinity：下一格馬上重畫） */
   private drawn = -Infinity
@@ -119,7 +131,7 @@ export class Scope {
     this.el.setAttribute('aria-hidden', 'true')
     for (let j = 0; j < ROWS - 1; j++) this.codes[j * (COLS + 1) + COLS] = 10
     // 先放空白的點字（量大小用；空白的點字跟其他點字一樣寬）
-    for (const l of [this.base, this.sub, this.wave, this.echo, this.fish, this.loot, this.alien, this.goal]) {
+    for (const l of [this.base, this.sub, this.wave, this.kid, this.echo, this.fire, this.fish, this.loot, this.alien, this.goal]) {
       this.el.append(l.el)
       l.el.textContent = String.fromCharCode(...this.codes)
     }
@@ -194,6 +206,7 @@ export class Scope {
     const ky = this.ry / RANGE
     const at = this.at
     toWorld(w.pose(), DOME_U, 0, at)
+    const lie = this.burn(w)
     for (let q = 0; q < rec.length; q++) {
       const p = rec[q]
       // 這個 ping 是在哪裡發的（潛水艇後來往前開了）
@@ -207,7 +220,7 @@ export class Scope {
           plot(wave, CX + (ox + Math.cos(th) * R) * kx, CY - (oy + Math.sin(th) * R) * ky)
         }
       }
-      for (let a = 0; a < DIRS; a++) {
+      for (let a = 0; a < DIRS && !lie; a++) {
         const bin = a * STEP + (STEP >> 1)
         const r = p.hit[bin]
         if (!(r < RANGE) || r > R) continue
@@ -221,6 +234,20 @@ export class Scope {
         const y = CY - (oy + Math.sin(th) * r) * ky
         plot(echo, x, y)
         if (age < 0.35 && !ore) plot(echo, x + 1, y) // 剛打到的那一下粗一點（礦石不會）
+      }
+    }
+    // 千眼的小孩叫了一聲（core/level/gem.ts）：綠色的一圈，一路衝出這個螢幕（傳遍整張地圖）
+    const kid = this.kid.dots
+    kid.fill(0)
+    const G = w.level?.lord?.gem
+    const Q = G ? cryR(t - G.cryT) : 0
+    if (G && Q > 0 && Q < 2 * RANGE) {
+      const n = Math.round(Math.max(16, Q * Math.max(kx, ky) * 7))
+      for (let a = 0; a < n; a++) {
+        const th = (a / n) * Math.PI * 2
+        const x = G.cx - at.x + Math.cos(th) * Q
+        const y = G.cy - at.y + Math.sin(th) * Q
+        if (x * x + y * y < RANGE * RANGE) plot(kid, CX + x * kx, CY - y * ky)
       }
     }
     // 魚群的回波（世界座標）：剛被掃到的這幾秒
@@ -277,7 +304,7 @@ export class Scope {
     const g = this.goal.dots
     g.fill(0)
     const lv = w.level
-    if (lv && t % 1.4 < 0.9) {
+    if (lv && !lie && t % 1.4 < 0.9) {
       const marks = lv.plan.marks
       for (let k = lv.mark + 1; k < marks.length; k++) {
         const mx = marks[k].x - at.x
@@ -306,17 +333,50 @@ export class Scope {
       }
     }
     this.wave.flush(this.codes)
+    this.kid.flush(this.codes)
     this.echo.flush(this.codes)
+    this.fire.flush(this.codes)
     this.fish.flush(this.codes)
     this.loot.flush(this.codes)
     this.alien.flush(this.codes)
     this.goal.flush(this.codes)
   }
 
+  /** 夢沒有醒：畫假的地形那片火。回傳現在是不是假的（真的回波、據點都不畫） */
+  private burn(w: World): boolean {
+    const f = this.fire.dots
+    f.fill(0)
+    const C = w.level?.lord?.curse
+    if (!C || !C.on || C.cover === 0) return false
+    const { deep, at } = this
+    const kx = this.rx / RANGE
+    const ky = this.ry / RANGE
+    if (C.fake && C.since !== this.burnT) {
+      this.burnT = C.since
+      curseOf(w, 0, this.curse)
+      for (let j = 0, k = 0; j < DH; j++) {
+        for (let i = 0; i < DW; i++, k++) {
+          const x = (i + 0.5 - CX) / kx
+          const y = (CY - j - 0.5) / ky
+          deep[k] = x * x + y * y < 0.94 * RANGE * RANGE ? curseDeep(this.curse, x + at.x - C.ax, y + at.y - C.ay) : -1
+        }
+      }
+    }
+    const n = Math.floor(w.t * FIRE.HZ)
+    for (let j = 0, k = 0; j < DH; j++) {
+      for (let i = 0; i < DW; i++, k++) {
+        const d = deep[k]
+        if (d > 0 && hash2(i, j, n) < C.cover * (d < FIRE.SKIN ? FIRE.EDGE : FIRE.DEEP)) plot(f, i, j)
+      }
+    }
+    return C.lying
+  }
+
   /** 換了一個世界（重來、換關卡）：舊世界的 ping 不要了 */
   reset(): void {
     this.recent.length = 0
     this.drawn = -Infinity
+    this.burnT = NaN
   }
 
   destroy(): void {

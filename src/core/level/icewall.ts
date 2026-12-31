@@ -27,7 +27,7 @@ import { MAT } from '../grid'
 import { hash1, hash2, vnoise1, vnoise2 } from '../noise'
 import type { EnvFrame } from './env'
 import { meltDist } from './melt'
-import { type Box, type LevelPlan, STYLE, type Zone } from './plan'
+import { BODY_MID, type Box, type LevelPlan, STYLE, type Zone } from './plan'
 
 export const WALL = {
   /** 前層、後層的視差（1 = 跟世界一起動） */
@@ -301,6 +301,8 @@ interface Stop {
 }
 /** 路線每 STEP 公尺一點 */
 const STEP = 3
+/** 千眼的育嬰房洞口前後幾公尺的路線不蓋冰牆：不然路過看不到裡面在發光 */
+const NURSERY = 30
 
 function stops(plan: LevelPlan): Stop[] {
   const out: Stop[] = []
@@ -331,9 +333,14 @@ function caverns(plan: LevelPlan): Box[] {
 
 function build(plan: LevelPlan): WallMap | null {
   const P = stops(plan)
+  for (const { gem } of plan.lairs) {
+    if (gem) for (const p of P) if (Math.hypot(p.x - gem.mouth.x, p.y + BODY_MID - gem.mouth.y) < NURSERY) p.ice = false
+  }
   const ice = P.filter((p) => p.ice)
   if (ice.length === 0) return null
   const other = P.filter((p) => !p.ice)
+  // 千眼的育嬰房（lair.ts）：冰牆不要蓋住那條死路，裡面的光、小孩才看得到
+  for (const l of plan.lairs) for (const g of l.gem?.glow ?? []) other.push({ x: g.x, y: g.y - BODY_MID, tx: 0, ty: 0, ice: false })
   let x0 = Infinity
   let x1 = -Infinity
   let y0 = Infinity

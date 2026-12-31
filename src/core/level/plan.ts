@@ -254,6 +254,8 @@ export interface Lume {
   x: number
   y: number
   r: number
+  /** 千眼的育嬰房（lair.ts 的 GLOW），不是路標：有多濃（0～1）。綠的，岩壁長滿發光的觸鬚（render.ts 的 NEST） */
+  kin?: number
 }
 /** 路標一圈多大（公尺）：圓心放在岩壁上，照得到岩壁凹凸的地方 */
 export const LUME_R = 7

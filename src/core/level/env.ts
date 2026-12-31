@@ -1119,7 +1119,9 @@ export class EnvFrame {
   readonly crates: CrateNow[] = Array.from({ length: NCRATE }, () => ({ x: 0, y: 0, seed: 0 }))
   /** 畫面附近發光的路標（離潛水艇最近的 NLUME 圈） */
   nLume = 0
-  readonly lumes: Lume[] = Array.from({ length: NLUME }, () => ({ x: 0, y: 0, r: 1 }))
+  readonly lumes: Lume[] = Array.from({ length: NLUME }, () => ({ x: 0, y: 0, r: 1, kin: 0 }))
+  /** 其中有千眼的育嬰房（Lume.kin）：海水裡還有光暈、觸鬚要畫 */
+  nest = false
   /** 探照燈開著（1）：濁水的反光（GLARE_V）。frameEnv 不管，render.ts 的 envOf 照 World.lampOn 填 */
   glare = 0
   /** 眼睛適應黑暗了多少（World.dark，0～1）：發光的路標多看得到（render.ts 的 LUME_*）。envOf 填 */
@@ -1304,6 +1306,7 @@ export function frameEnv(
   E.ey = ey
   E.drift = drift
   E.nVent = E.nVolc = E.nZone = E.nFloe = E.nVeil = E.nCrate = E.nCliff = E.nLume = 0
+  E.nest = false
   E.on = plan !== null
   E.beacon = E.home = E.smoky = E.icy = E.frosty = E.walled = false
   E.jetY = NaN
@@ -1436,6 +1439,8 @@ export function frameEnv(
     o.x = L.x
     o.y = L.y
     o.r = L.r
+    o.kin = L.kin ?? 0
+    if (L.kin) E.nest = true
   }
   // 信標：沿路的、終點據點的，離船最近的那一座（彼此隔得夠遠，同時只看得到一座：marks.ts 的 MARK_APART）
   const h = plan.home

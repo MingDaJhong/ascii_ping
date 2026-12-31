@@ -1,22 +1,24 @@
 /**
- * 解夢的時候船後面的東西：一顆毛茸茸的大眼睛（使用者要的：像燒機軟體那種毛茸茸的甜甜圈，跟井主很搭）。
+ * 解夢的時候船後面的東西：一顆燒著的大眼睛（跟井主頭上那顆火眼睛是同一種）。
  * 船在正中間，從頭到尾都在眼睛前面（結束的時候才接得到被拍碎、被放走）；井主的觸手也在前面。
- * 圍著船的轉盤是網頁的元件（ui/lord-mark.ts 的 DreamDial）。
+ * 圍著船的轉盤是網頁的元件（ui/lord-mark.ts 的 DreamDial），也是火。
  *
- *   眼皮   從一條縫越張越快，在船後面蓋住整個畫面；沒解開的話，船被拍碎以後闔上（Lord.veil）
- *   瞳孔   正中間全黑的一塊，一開始整艘船和轉盤都在裡面
- *   毛     一圈甜甜圈，比畫面還高（使用者要大一點）；一絲一絲往外長、往瞳孔流；奶白、金、橘、鏽紅、深紅一塊一塊，
- *          左右對稱（看久了像一張臉），正上、正下各一道深紅
- *   後面   一塊一塊凸出來的方塊拼成的隧道，往自己這邊飛
- *   時間   越少瞳孔縮得越小、流得越快、越紅：不用另外畫倒數
+ *   眼皮   外面的世界像紙一樣從中間一條縫燒開，越燒越快，在船後面蓋住整個畫面；沒解開的話，船被拍碎以後闔上（Lord.veil）
+ *   瞳孔   正中間全黑的一塊，一開始整艘船和轉盤都在裡面；邊上一圈燒紅的
+ *   火     一圈火舌從轉盤外面往外竄，越外面越往上彎（火往上燒），前後四層，長短、疏密都不一樣；火星越飛越快。
+ *          瞳孔縮到轉盤裡面以後，轉盤底下只有暗暗的火（轉盤要看得清楚），外面照樣燒得最旺
+ *   時間   越少瞳孔縮得越小、火燒得越快、越長、越紅：不用另外畫倒數
  *   解開   整顆眼睛越來越快放大，船衝過瞳孔，四周全黑，然後世界慢慢亮回來（Lord.zoom）
+ *
+ * 以前是左右對稱的毛，外面一塊一塊彩色的方塊拼成隧道：使用者說像萬花筒。所以不要左右對稱、不要一塊一塊的花色：
+ * 顏色只照溫度排（燙的白、黃，再來橘、紅）。
  *
  * 外面的世界全黑了以後（DreamFrame.dark）就不畫了，只剩船、氣泡、觸手和這顆眼睛。
  * 只照取樣點在畫面的哪裡算，跟世界的座標沒有關係。CPU 版在這裡，GPU 版是 platform/gpu/glsl.ts 的 DREAM_AT：公式要一樣
  */
 import { type Field, OBJ, SX, SY } from '../field'
 import { MAT } from '../grid'
-import { hash2, smoothstep, VNoise } from '../noise'
+import { hash2, smoothstep, vnoise2 } from '../noise'
 import type { World } from '../world'
 import { DARK, ZOOM } from './lord'
 
@@ -28,32 +30,40 @@ const SHAKE = 5
 export const EYE_M = 29.25
 
 /**
- * 毛：外圈（不算翹出去的毛尖）、半圈幾絲（1 有幾個取樣點 × 這個：一絲四、五個取樣點寬，哪一種密度都看得出是毛）、
- *   從裡到外幾截、捲多少、毛尖參差多少、花色一塊多大（轉一圈的方向、往外的方向）、毛把花色的邊界弄亂多少；
- *   正上、正下那兩道多寬、多重
- * 隧道：幾排、一圈幾塊、彎多少、離中間多遠開始亮、多遠最亮；兩旁最亮（上下多高以內）
+ * 火舌的根在離中間多遠（瞳孔縮得更小也不跟進去）、一般的火燒到多遠；越外面往上彎多少；流多快（乘 Lord.flow）；生氣的時候長幾成；
+ * 眼睛裡面（轉盤底下）的火剩幾成亮、從多遠到多遠亮回來；從多遠到多遠越來越容易斷；一絲一絲從多暗到多亮；
+ * 瞳孔的邊參差多少；眼皮燒開的邊參差多少；雜訊的種子
  */
 export const DR = {
-  OUT: 1.32, HAIR: 0.86, LEN: 7, CURL: 1.7, FRAY: 0.62, PATCH: [2.1, 1.5], MIX: 0.42, BLOT: [0.13, 0.3],
-  ROWS: 12, NB: 44, BEND: 0.16, FAR: [1.12, 1.7], SIDE: 0.55, SEED: 640,
+  ROOT: 0.8, OUT: 1.62, RISE: 0.6, FLOW: 2, WILD: 0.4,
+  DIM: 0.42, SHADE: [0.76, 0.92], TORN: [0.15, 0.9], LIT: [0.12, 0.85], RIM: 0.05, CHAR: 0.2, SEED: 640,
 } as const
-/** 毛的花色：到多少以下是哪一種、有多亮（奶白、金、橘、鏽紅，剩下的是深紅） */
-export const FUR = [
-  [0.42, MAT.CLOAK, 1.12],
-  [0.53, MAT.GILT, 1.05],
-  [0.65, MAT.EMBER, 0.95],
-  [0.79, MAT.LAVA, 0.74],
-  [9, MAT.BEAST_IRIS, 0.46],
+/** 三種雜訊，轉一圈各有幾格（要整數，正下方才接得起來）、往外的方向一格多長、流多快：大的把火舌推歪推斷、中的是一束一束、細的是一絲一絲 */
+export const CURL = [11, 4, 2.2] as const
+export const WISP = [76, 7, 4.4] as const
+export const HAIR = [300, 9, 6] as const
+/**
+ * 四層火舌，後面的先：轉一圈幾條、最長多長（1 = 燒到 OUT）、長短換得多快、
+ * 邊上多燙、中間再燙多少、從邊往裡面多深到中間的溫度（1 = 正中間）
+ */
+export const TONGUES = [
+  [15, 2.4, 0.6, 0, 0.24, 0.95],
+  [13, 1.2, 1, 0.18, 0.42, 0.8],
+  [21, 0.85, 1.4, 0.32, 0.42, 0.8],
+  [34, 0.42, 2, 0.52, 0.42, 0.9],
 ] as const
-/** 隧道的方塊：亂數到多少以下是哪一種（橘、深橘、金褐、黃綠，剩下的是暗褐色）；凸出來的側面 */
-export const BRICK = [
-  [0.4, MAT.EMBER],
-  [0.64, MAT.LAVA],
-  [0.84, MAT.PROP],
-  [0.92, MAT.BEAST_EYE],
-  [9, MAT.DEBRIS],
+/** 後面那一層的邊是糊的：從火舌外面這麼多就開始有一點光 */
+export const SMOULDER = 0.15
+/** 溫度到多少以下是哪一種顏色（紅、橘紅、橘、金黃，剩下的是白的） */
+export const FIRE_HUE = [
+  [0.34, MAT.BEAST_IRIS],
+  [0.74, MAT.LAVA],
+  [1.02, MAT.EMBER],
+  [1.22, MAT.MAGMA],
+  [9, MAT.SNOW_LIT],
 ] as const
-export const BRICK_SIDE = MAT.HULL_RUST
+/** 火星：轉一圈幾格、往外的方向一格多長、流多快（照離中間多遠的對數算：越外面飛得越快）、幾成的格子有、多細長、多大（最小、再加多少） */
+export const SPARK = { N: 46, LEN: 5, V: 4, P: 0.3, THIN: 0.33, R: [0.008, 0.008] } as const
 
 /** 這一格的夢（CPU、GPU 用同一份） */
 export class DreamFrame {
@@ -65,15 +75,14 @@ export class DreamFrame {
   cx = 0
   cy = 0
   u = 1
-  /** 眼皮中間張開多高、往兩邊收多快（高 = lid × (1 - kx × X²)）；外面的世界剩多亮 */
+  /** 眼皮中間張開多高、往兩邊收多快（高 = lid × (1 - kx × X²)）、燒開的邊參差多少；外面的世界剩多亮 */
   lid = 0
   kx = 0
+  char = 0
   dim = 1
   pupil = 0
   flow = 0
   rage = 0
-  /** 毛晃到哪裡（一圈） */
-  sway = 0
   /** 整顆放大幾倍 */
   zoom = 1
 }
@@ -96,19 +105,17 @@ export function dreamOf(w: World, SW: number, SH: number, D: DreamFrame): DreamF
   D.kx = 1 / (1.3 * wide) ** 2
   // 衝過瞳孔以後沒有眼睛了，只剩四周從全黑亮回來
   D.lid = L.zoom >= ZOOM ? 0 : (3.2 * high + 0.4) * e
+  D.char = DR.CHAR * Math.min(1, 4 * D.lid)
   D.dim = Math.max(0, 1 - L.veil / DARK)
   D.dark = D.dim === 0
-  D.full = D.lid * (1 - D.kx * (wide + 0.05) ** 2) - high > 0.35
+  D.full = D.lid * (1 - D.kx * (wide + 0.05) ** 2) - D.char - high > 0.35
   D.zoom = L.zoom
   D.pupil = L.pupil
   D.flow = L.flow
   D.rage = L.rage
-  D.sway = (w.t * 1.3) % TAU
   return D
 }
 
-/** 毛最遠翹到哪裡（再遠只有隧道） */
-const TIP = 1.18 * DR.OUT
 /** sin 的表（每個取樣點都要算，Math.sin 太慢）。兩格之間要內插：直接取最近的一格，跟 GPU 版挑的字會差到 1% 以上 */
 const SINE = Float32Array.from({ length: 4097 }, (_, k) => Math.sin((k * TAU) / 4096))
 const sine = (x: number): number => {
@@ -118,33 +125,81 @@ const sine = (x: number): number => {
   return a + (SINE[(i & 4095) + 1] - a) * (t - i)
 }
 
-/** CPU 版。毛左右對稱，只算左半邊 */
+/**
+ * 一圈的值雜訊（跟 noise.ts 的 vnoise2 一樣，左右 px 格接成一圈）。往外的方向每 ROWS 格重複：
+ * 亂數先算好放在表裡，一次畫面最多用到二十幾格，看不出來
+ */
+export const ROWS = 64
+class RingNoise {
+  private readonly px: number
+  private readonly tab: Float32Array
+
+  constructor(px: number, seed: number) {
+    this.px = px
+    this.tab = Float32Array.from({ length: px * ROWS }, (_, k) => hash2(k % px, Math.floor(k / px), seed))
+  }
+
+  /** x 在 ±px 以內（方向最多轉一圈）：最多補一圈就好，不用真的取餘數 */
+  at(x: number, y: number): number {
+    const { px, tab } = this
+    const xf = Math.floor(x)
+    const yf = Math.floor(y)
+    const x0 = xf < 0 ? (xf | 0) + px : xf | 0
+    const x1 = x0 + 1 === px ? 0 : x0 + 1
+    const r0 = (yf & (ROWS - 1)) * px
+    const r1 = ((yf + 1) & (ROWS - 1)) * px
+    const fx = x - xf
+    const fy = y - yf
+    const u = fx * fx * (3 - 2 * fx)
+    const a = tab[r0 + x0]
+    const c = tab[r1 + x0]
+    const top = a + (tab[r0 + x1] - a) * u
+    return top + (c + (tab[r1 + x1] - c) * u - top) * fy * fy * (3 - 2 * fy)
+  }
+}
+
+/** smoothstep，(b - a) 的倒數先算好（除法很慢，每個取樣點要用五、六次） */
+const ramp = (x: number, a: number, k: number): number => {
+  const t = (x - a) * k
+  return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t)
+}
+const TORN_K = 1 / (DR.TORN[1] - DR.TORN[0])
+const SHADE_K = 1 / (DR.SHADE[1] - DR.SHADE[0])
+const LIT_K = 1 / (DR.LIT[1] - DR.LIT[0])
+/** 一層火舌的數字攤平（每個取樣點都要用，不要每次拆陣列）；顏色也是。後面那一層的邊是糊的，也比較不會斷 */
+const LAYERS = TONGUES.map(([n, , , cool, hot, deep], l) => {
+  const from = l === 0 ? -SMOULDER : 0
+  return { n, turn: n / TAU, off: 0.37 * (l + 1), cool, hot, from, k: 1 / (deep - from), torn: l === 0 ? 0.5 : 1, top: cool + hot }
+})
+const HUE_TO = Float64Array.from(FIRE_HUE, ([to]) => to)
+const HUE_MAT = Uint8Array.from(FIRE_HUE, ([, m]) => m)
+/** 火舌疏密的表：轉一圈幾格 */
+const NB = 1024
+
+/** CPU 版 */
 export class DreamSkin {
   readonly frame = new DreamFrame()
-  /** 每個取樣點離中間多遠、在哪個方向（正上方是 0，順時針；左半邊是負的）、隧道的第幾排（直的、歪掉的）、多亮：畫面大小變了才重算，四周多 SHAKE 個 */
+  /** 每個取樣點離中間多遠（和它的對數）、在哪個方向（正上方是 0，順時針）：畫面大小變了才重算，四周多 SHAKE 個 */
   private rad = new Float32Array(0)
+  private log = new Float32Array(0)
   private ang = new Float32Array(0)
-  private row = new Float32Array(0)
-  private bent = new Float32Array(0)
-  private far = new Float32Array(0)
   private PW = 0
   private pu = 0
-  /** 這一格的甜甜圈：中間在離瞳孔中心多遠的地方、一半有多厚 */
-  private mid = 0
-  private half = 1
-  /** 左半邊這一列的毛：蓋住幾成、多亮、材質 */
-  private rc = new Float32Array(0)
-  private rv = new Float32Array(0)
-  private rm = new Uint8Array(0)
-  private readonly n1 = new VNoise()
-  private readonly n2 = new VNoise()
-  private readonly n3 = new VNoise()
-  private readonly n4 = new VNoise()
-  /** 上一塊方塊的亂數 */
-  private hx = NaN
-  private hy = NaN
+  private readonly curl = new RingNoise(CURL[0], DR.SEED)
+  private readonly wisp = new RingNoise(WISP[0], DR.SEED + 2)
+  private readonly hair = new RingNoise(HAIR[0], DR.SEED + 1)
+  /** 這一格每一條火舌多長（的倒數）；每個方向的火舌擠到旁邊多少（疏密不一樣） */
+  private readonly tall = TONGUES.map(([n]) => new Float32Array(n))
+  private readonly bunch = new Float32Array(NB + 1)
+  /** 這一格火舌的根在離中間多遠、到 OUT 多長（的倒數） */
+  private root = 1
+  private reach = 1
+  /** 上一格火星的亂數 */
+  private kx = NaN
+  private ky = NaN
   private h1 = 0
   private h2 = 0
+  private h3 = 0
 
   private polar(SW: number, SH: number, u: number): void {
     const PW = SW + 2 * SHAKE
@@ -153,24 +208,16 @@ export class DreamSkin {
     this.PW = PW
     this.pu = u
     this.rad = new Float32Array(PW * PH)
+    this.log = new Float32Array(PW * PH)
     this.ang = new Float32Array(PW * PH)
-    this.row = new Float32Array(PW * PH)
-    this.bent = new Float32Array(PW * PH)
-    this.far = new Float32Array(PW * PH)
-    this.rc = new Float32Array(SW)
-    this.rv = new Float32Array(SW)
-    this.rm = new Uint8Array(SW)
     for (let j = 0, k = 0; j < PH; j++) {
       const Y = (PH / 2 - j - 0.5) / u
       for (let i = 0; i < PW; i++, k++) {
         const X = (i + 0.5 - PW / 2) / u
         const r = Math.sqrt(X * X + Y * Y)
-        const a = Math.atan2(X, Y)
         this.rad[k] = r
-        this.ang[k] = a
-        this.row[k] = DR.ROWS / r
-        this.bent[k] = 0.5 * Math.sin(3 * a + 1)
-        this.far[k] = smoothstep(DR.FAR[0], DR.FAR[1], r)
+        this.log[k] = Math.log(r)
+        this.ang[k] = Math.atan2(X, Y)
       }
     }
   }
@@ -181,89 +228,66 @@ export class DreamSkin {
     const { W, H, SW, sv, sm, so, sr, glyph, alt } = f
     const SH = H * SY
     this.polar(SW, SH, D.u)
-    this.mid = 0.5 * (DR.OUT + D.pupil)
-    this.half = 0.5 * (DR.OUT - D.pupil)
-    const { rad, ang, row, bent, far, rc, rv, rm, PW, mid } = this
-    const { zoom } = D
+    const { rad, log, ang, PW } = this
+    const { full, pupil, zoom } = D
+    const flow = DR.FLOW * D.flow
     const iz = 1 / zoom
-    // 震的時候整張圖移開整數個取樣點：中間還是在兩個取樣點之間，左右一樣對稱
+    const lz = Math.log(zoom)
+    const wild = 1 + DR.WILD * D.rage
+    for (let l = 0; l < TONGUES.length; l++) {
+      const [n, len, rate] = TONGUES[l]
+      const seed = DR.SEED + 10 + 2 * l
+      const T = this.tall[l]
+      for (let k = 0; k < n; k++) {
+        const s = flow * rate + 9 * hash2(k, 5, seed)
+        const i = Math.floor(s)
+        const u = s - i
+        const h0 = hash2(k, i, seed + 1)
+        const q = h0 + (hash2(k, i + 1, seed + 1) - h0) * u * u * (3 - 2 * u)
+        T[k] = 1 / (len * wild * (0.25 + 0.2 * q + 0.95 * q * q))
+      }
+    }
+    this.root = Math.max(pupil, DR.ROOT)
+    this.reach = 1 / (DR.OUT - this.root)
+    const { bunch } = this
+    for (let k = 0; k <= NB; k++) {
+      const a = (k / NB - 0.5) * TAU
+      bunch[k] = 0.09 * Math.sin(2 * a + 1.1 + 0.3 * flow) + 0.05 * Math.sin(5 * a - 0.4 * flow)
+    }
+    // 震的時候整張圖移開整數個取樣點
     const di = D.cx - SW / 2
     const dj = D.cy - SH / 2
-    const mirror = SW + 2 * di - 1
-    const { full } = D
+    const glow = 0.16 + 0.5 * D.rage
     for (let j = 0, k = 0; j < SH; j++) {
       const Y = (D.cy - j - 0.5) / D.u
-      const ye = (Y * iz) / DR.SIDE
-      const side = 0.24 + 0.76 * Math.exp(-ye * ye)
       let p = (j + SHAKE - dj) * PW + SHAKE - di
       for (let i = 0; i < SW; i++, k++, p++) {
-        const X = (i + 0.5 - D.cx) / D.u
-        const h = full ? 1 : D.lid * (1 - D.kx * X * X) - Math.abs(Y)
-        const r = rad[p] * iz
-        // 毛：右半邊照抄左半邊的（被船擋住的也要算：右邊那一格可能沒被擋住）
-        const m = mirror - i
-        if (r > TIP) rc[i] = rv[i] = 0
-        else if (X > 0 && m >= 0) {
-          rc[i] = rc[m]
-          rv[i] = rv[m]
-          rm[i] = rm[m]
-        } else this.fur(i, r, Math.abs(ang[p]), Y * iz)
         if (so[k] === OBJ.SUB || so[k] === OBJ.LORD) continue
+        const X = (i + 0.5 - D.cx) / D.u
+        const h = full ? 1 : this.open(X, Y)
         if (h <= 0) {
           sv[k] *= D.dim
           continue
         }
         so[k] = OBJ.WATER
         sr[k] = 0
-        const c = rc[i]
-        const fv = rv[i] * c
-        let v = fv
-        let mt = rm[i]
-        if (c < 1) {
-          let bv: number
-          let bm: number = MAT.BEAST_IRIS
-          if (r < mid) bv = (0.05 + 0.4 * D.rage) * smoothstep(0.45, 1, r / D.pupil)
-          else {
-            // 隧道：越靠中間越遠，排得越密
-            const glow = (zoom === 1 ? far[p] : smoothstep(DR.FAR[0], DR.FAR[1], r)) * side
-            const d = row[p] * zoom + bent[p] + 1.5 * D.flow
-            const id = Math.floor(d)
-            const u = ((ang[p] + DR.BEND * sine(0.9 * d)) * DR.NB) / TAU + 0.5 * (id & 1)
-            const iu = Math.floor(u)
-            const fu = u - iu
-            const fd = d - id
-            if (fu < 0.07 || fd < 0.08) bv = 0.03 * glow
-            else if (fd > 0.7 || fu > 0.84) {
-              bm = BRICK_SIDE
-              bv = 0.17 * glow
-            } else {
-              if (iu !== this.hx || id !== this.hy) {
-                this.hx = iu
-                this.hy = id
-                const ix = iu - DR.NB * Math.floor(iu / DR.NB)
-                this.h1 = hash2(ix, id, DR.SEED + 4)
-                this.h2 = hash2(ix, id, DR.SEED + 5)
-              }
-              let q = 0
-              while (this.h2 >= BRICK[q][0]) q++
-              bm = BRICK[q][1]
-              bv = (0.26 + 0.74 * this.h1 * this.h1 + 0.12 * (1 - fd)) * glow
-            }
-          }
-          bv *= 1 - c
-          v += bv
-          if (bv > fv) mt = bm
+        const r = rad[p] * iz
+        if (r < pupil - 0.5 * DR.RIM) {
+          // 瞳孔裡面：只有靠近邊的地方透一點紅光
+          sv[k] = glow * Math.exp(9 * (r - pupil))
+          sm[k] = MAT.BEAST_IRIS
+        } else {
+          const q = 1 / rad[p]
+          this.fire(k, sv, sm, r, log[p] - lz, ang[p], X * q, Y * q, flow, glow)
         }
-        // 眼皮的邊：一條紅紅的光
+        // 眼皮的邊：燒得紅紅的
         if (h < 0.3) {
-          v *= smoothstep(0, 0.3, h)
-          if (h < 0.035) {
-            mt = MAT.BEAST_IRIS
-            v = 0.75 * (1 - h / 0.035)
+          sv[k] *= smoothstep(0, 0.3, h)
+          if (h < 0.05) {
+            sm[k] = h < 0.02 ? MAT.LAVA : MAT.BEAST_IRIS
+            sv[k] = 0.95 * (1 - h / 0.05)
           }
         }
-        sv[k] = v
-        sm[k] = mt
       }
     }
     // 蓋住的格子：不要再畫魚、氣泡、千眼的圓點（世界全黑以後本來就沒有）
@@ -271,42 +295,98 @@ export class DreamSkin {
     for (let j = 0, q = 0; j < H; j++) {
       const Y = (D.cy - j * SY - SY / 2) / D.u
       for (let i = 0; i < W; i++, q++) {
-        const X = (i * SX + SX / 2 - D.cx) / D.u
-        if (D.lid * (1 - D.kx * X * X) - Math.abs(Y) <= 0) continue
+        if (this.open((i * SX + SX / 2 - D.cx) / D.u, Y) <= 0) continue
         glyph[q] = 0
         if (alt !== null) alt[q] = 0
       }
     }
   }
 
-  /** 這一列第 i 個取樣點的毛：r 是離中間多遠、a 是離正上方多少（0～π）、Y 是離中間多高 */
-  private fur(i: number, r: number, a: number, Y: number): void {
+  /** 在眼皮裡面多深（負的 = 外面）：像紙燒開的邊，參差不齊 */
+  private open(X: number, Y: number): number {
     const D = this.frame
-    const S = DR.SEED
-    const w = (r - this.mid) / this.half
-    const aw = Math.abs(w)
-    this.rc[i] = 0
-    this.rv[i] = 0
-    if (aw >= 1.35) return
-    // 毛輕輕地飄
-    const th = a + 0.05 * sine(D.sway + 4 * w) * sine(a)
-    // 中間的毛朝著自己（短短一點一點），越往兩邊越躺平（長長一絲一絲）
-    const q = w / (0.4 + aw)
-    const p = 0.62 * this.n3.at(th * DR.PATCH[0] + 2, (w + D.flow) * DR.PATCH[1], S + 2) + 0.38 * this.n4.at(th * 4.3, (w + D.flow) * 3.1 + 9, S + 3)
-    const x = th * D.u * DR.HAIR + DR.CURL * sine(9 * p + 3 * q)
-    const y = q * DR.LEN + 1.6 * D.flow
-    const h = 0.6 * this.n1.at(x, y, S) + 0.4 * this.n2.at(0.31 * x + 5, 0.55 * y, S + 1)
-    const c = 1 - smoothstep(0.84, 1.02, aw + DR.FRAY * (0.5 - h))
-    if (c <= 0) return
-    this.rc[i] = c
-    // 正上、正下的深紅
-    const g = DR.BLOT[0]
-    const o = Math.min(th, Math.PI - th) / g
-    const hue = p + DR.MIX * (h - 0.5) + (o < 3 ? DR.BLOT[1] * Math.exp(-o * o) : 0) + 0.3 * D.rage
-    let m = 0
-    while (hue >= FUR[m][0]) m++
-    this.rm[i] = FUR[m][1]
-    const lit = 0.3 + 0.6 * Math.sqrt(Math.max(0, 1 - 0.9 * w * w)) + (0.16 * w * Y) / r
-    this.rv[i] = FUR[m][2] * lit * (0.16 + 1.05 * smoothstep(0.24, 0.8, h))
+    const h = D.lid * (1 - D.kx * X * X) - Math.abs(Y)
+    if (h > D.char || h < -D.char) return h
+    return h + D.char * (vnoise2(8 * X + 5 * Y, 8 * Y - 5 * X - 3 * D.flow, DR.SEED + 6) + vnoise2(18 * X - 15 * Y, 18 * Y + 15 * X, DR.SEED + 7) - 1)
+  }
+
+  /** 第 k 個取樣點的火：離中間 r（對數 lr）、方向 a（和它的 sin、cos） */
+  private fire(k: number, sv: Float32Array, sm: Uint8Array, r: number, lr: number, a: number, sa: number, ca: number, flow: number, glow: number): void {
+    const { frame: D, root, reach } = this
+    const g = (r - root) * reach
+    const gg = g > 0 ? g : 0
+    // 火往上燒：越外面越往上彎。疏密不一樣，再左右擺；火尖擺得最大、根不動
+    const ab = (a / TAU + 0.5) * NB
+    const ai = Math.min(NB - 1, Math.floor(ab))
+    let th = a + DR.RISE * gg * sa + this.bunch[ai] + (this.bunch[ai + 1] - this.bunch[ai]) * (ab - ai)
+    const e = this.curl.at(th * (CURL[0] / TAU), CURL[1] * lr - CURL[2] * flow)
+    if (gg > 0) th += gg * (0.1 * sine(3 * th + 7 * lr - 4 * flow) + 0.05 * sine(8 * th - 13 * lr + 7 * flow + 1.7) + 0.35 * (e - 0.5))
+    const c = this.wisp.at(th * (WISP[0] / TAU), WISP[1] * lr - WISP[2] * flow)
+    // 一絲一絲的：只有瞳孔的邊、有火的地方才要算（這裡 -1 是還沒算）
+    const far = r - D.pupil
+    let n = far < 0.07 ? this.strand(th, c, lr, flow) : -1
+    const edge = far + DR.RIM * (0.5 - n)
+    let v: number
+    let m: number = MAT.BEAST_IRIS
+    if (edge < 0) v = glow * Math.exp(9 * Math.min(0, far))
+    else {
+      // 根是連成一片的；越外面越容易斷開、飛走。往上的比較長
+      let heat = Math.max(0, 1 - 7 * gg)
+      const cut = 0.55 * (c - 0.3) * ramp(g, DR.TORN[0], TORN_K) + 0.35 * (e - 0.5) * gg
+      const up = gg * (1 - 0.23 * ca)
+      // 從最燙的那一層往後算：後面的不可能更燙就不用算了
+      for (let l = LAYERS.length - 1; l >= 0; l--) {
+        const T = LAYERS[l]
+        if (heat >= T.top) break
+        const x = th * T.turn + T.off
+        const kx = Math.floor(x)
+        const y = up * this.tall[l][kx < 0 ? kx + T.n : kx]
+        const d = (y < 1 ? (1 - y) * (1.2 + 0.3 * y - 0.9 * y * y) : 1 - y) - Math.abs(2 * (x - kx) - 1) - T.torn * cut
+        if (d <= T.from) continue
+        const q = T.cool + T.hot * ramp(d, T.from, T.k)
+        if (q > heat) heat = q
+      }
+      if (heat > 0) {
+        if (n < 0) n = this.strand(th, c, lr, flow)
+        // 轉盤底下的火暗一點，瞳孔的邊一直是燒紅的一圈
+        if (r < DR.SHADE[1]) heat *= Math.max(DR.DIM + (1 - DR.DIM) * ramp(r, DR.SHADE[0], SHADE_K), 1 - 14 * edge)
+        heat *= 0.42 + ramp(n, DR.LIT[0], LIT_K)
+      }
+      v = 0.05 + 1.15 * heat
+      heat -= 0.5 * D.rage
+      let q = 0
+      while (heat >= HUE_TO[q]) q++
+      m = HUE_MAT[q]
+    }
+    if (g > 0.05) {
+      const x = th * (SPARK.N / TAU)
+      const y = SPARK.LEN * lr - SPARK.V * flow
+      const kx = Math.floor(x)
+      const ky = Math.floor(y)
+      if (kx !== this.kx || ky !== this.ky) {
+        this.kx = kx
+        this.ky = ky
+        const ix = kx - SPARK.N * Math.floor(kx / SPARK.N)
+        this.h1 = hash2(ix, ky, DR.SEED + 30)
+        this.h2 = 0.25 + 0.5 * hash2(ix, ky, DR.SEED + 31)
+        this.h3 = 0.25 + 0.5 * hash2(ix, ky, DR.SEED + 32)
+      }
+      if (this.h1 < SPARK.P) {
+        const dx = (x - kx - this.h2) * (TAU / SPARK.N) * r
+        const dy = (y - ky - this.h3) * (SPARK.THIN / SPARK.LEN) * r
+        const s = 1 - Math.sqrt(dx * dx + dy * dy) / Math.max(1.2 / D.u, SPARK.R[0] + SPARK.R[1] * r * (this.h1 / SPARK.P))
+        if (s > 0 && 0.4 + s > v) {
+          v = 0.4 + s
+          m = s > 0.45 ? MAT.MAGMA : MAT.LAVA
+        }
+      }
+    }
+    sv[k] = v
+    sm[k] = m
+  }
+
+  /** 火裡面一絲一絲的亮紋（0～1） */
+  private strand(th: number, c: number, lr: number, flow: number): number {
+    return 0.55 * this.hair.at(th * (HAIR[0] / TAU) + 1.2 * c, HAIR[1] * lr - HAIR[2] * flow) + 0.45 * c
   }
 }

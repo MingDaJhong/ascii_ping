@@ -51,7 +51,8 @@ export class FlowMark {
 
   update(w: World, box: Box): void {
     const lv0 = w.level
-    const on = !!lv0 && !lv0.done && box.w > 0
+    // 在轉水密門的手輪：船沒有電、開不了，圖標又剛好疊在手輪的鍵帽上，先收起來
+    const on = !!lv0 && !lv0.done && box.w > 0 && !w.faults.wheelShown(w.t)
     if (!on) {
       this.lastT = -1
       this.fx = this.fy = 0

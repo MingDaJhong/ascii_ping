@@ -20,6 +20,7 @@
  *   （輪流：每一輪 2、3、4 個各一次，順序照雜湊；很窄），游標經過的時候按空白鍵焊上
  *   （變綠、一直記著，哪一趟焊的都算），每個都焊上就補好這一處。按在沒有焊點的地方會燒穿：水一下子衝進來一點（WELD_SURGE）、
  *   一下子不能按，但焊上的不會掉（以前漏掉一個、按錯一下就整道重來，覺得有按到卻一直重來，修不好）。游標也比冰封、當機快。
+ *   被怪物打壞的（千眼咬滿三口、井主拍碎）焊完了別的艙又裂開：不再焊，把水密門的手輪轉緊（WHEEL_V；觸控點一下）。
  *   觸控：洞畫圈、裂縫小範圍左右來回（ui/touch-repair.ts）。斷電、沉到底了也焊得了（補丁是手動焊的，不用電）；
  *   斷電了才補好的話最後還要點火（igniting）：先輸入兩組點火碼（跟過載斷電的開機碼同一套：鍵盤方向鍵、觸控一筆畫），
  *   再跟螺旋槳試轉一樣按住、轉速到綠色的時候放開；有電了抽水機才會抽水。點火是整艘重新開機：過載斷電、當機一起好
@@ -76,8 +77,35 @@ export const WELD_MAX = 4
  */
 export const HOLE_PASS = [0, 3, 4, 5]
 export const CRACK_PASS = 1
-/** 被千眼咬滿三口、船壞掉（World.bitten）：補完一輪又裂開一輪，總共幾輪（使用者決定的：要修比較久，才像打輸了 Boss） */
+/**
+ * 被千眼咬滿三口、被井主拍碎（World.bitten、crushed）：總共幾輪（使用者決定的：要修比較久，才像打輸了 Boss）。
+ * 第一輪焊船殼；補完了別的艙又裂開，第二輪起不再焊，把水密門的手輪轉緊（Faults.wheel）。
+ * 以前兩輪都是焊的：一模一樣的事做兩次，像人一樣修要 37 秒、按 55 下，使用者覺得太冗長
+ */
 export const MAUL_ROUNDS = 2
+/**
+ * 轉手輪：指針繞著圈轉，掃進亮的那一段就按，手輪轉一格、鎖上一根門栓。每鎖上一根，指針就反過來轉、更快，亮的那一段更窄；
+ * 最後兩根的時候，亮的那一段自己也往指針滑過來。按錯彈開一根，也退回那一根的樣子（不會越錯越難）；錯過了等它再轉一圈。
+ * 第一版一直往同一邊慢慢轉、按錯不會退，使用者說「太簡單，可以難很多」。現在每一下跟井主的轉盤（lord.ts 的 SPIN、ZONE）差不多難，
+ * 可是只要 6 下、沒有時間限制，整個還是比井主的簡單（使用者一開始就說的）。
+ * 一秒轉幾圈、亮的那一段幾圈寬（第一根、最後一根）、第幾根開始會滑和一秒滑幾圈、早一點點和晚一點點也算（秒：螢幕、鍵盤都會慢幾毫秒）
+ */
+export const WHEEL_V = [0.78, 1.2] as const
+export const WHEEL_W = [0.11, 0.08] as const
+export const WHEEL_SLIDE = [4, 0.25] as const
+const WHEEL_SLACK = [0.01, 0.025] as const
+/** 幾秒以後掃到下一段（最快、最慢：換了方向，要來得及看）、剛開始的那一段久一點（要先看懂換了一種）、按錯以後多幾秒（還不能按、要重新看） */
+const WHEEL_NEXT = [0.42, 0.72] as const
+const WHEEL_FIRST = 1.15
+const WHEEL_WAIT = 0.25
+/**
+ * 按錯超過幾次以後，每再錯一次亮的那一段寬幾圈、指針慢幾成（最多算幾次）：手感不好的人也一定修得完。
+ * 量過（誤差 40～50 毫秒是一般人）：大約 7～9 秒、彈開兩三根；誤差 110 毫秒的不放寬會修到九十幾秒，放寬了最慢三十幾秒
+ */
+const WHEEL_EASE = [2, 0.018, 0.05, 8] as const
+/** 一處幾根門栓（三處一共 6 根） */
+export const WHEEL_PASS = 2
+export const WHEEL_N = SPOTS * WHEEL_PASS
 /**
  * 破洞全部焊好、斷電了要點火的時候：焊好的樣子（滿的進度條、全部焊上的軌道）先留幾秒才換成點火碼。
  * 不然最後一道一焊完提示馬上換掉，進度條還沒走到滿，看起來像沒焊完
@@ -218,9 +246,18 @@ export class Faults {
   passN = 0
   passDone = 0
   passAll = 0
-  /** 破洞：總共要補幾輪、現在是第幾輪（平常只有一輪；被千眼咬壞的補完一輪，別的地方又裂開：MAUL_ROUNDS） */
+  /** 破洞：總共幾輪、現在是第幾輪（平常只有一輪；被怪物打壞的焊完一輪，別的艙又裂開，要轉手輪：MAUL_ROUNDS） */
   rounds = 1
   round = 1
+  /** 轉手輪：指針 wheelT0 的時候在第幾圈（0～1，正上方是 0、順時針）、一秒轉幾圈（負的是反過來轉） */
+  wheelT0 = 0
+  private wheelU0 = 0
+  wheelV: number = WHEEL_V[0]
+  /** 轉手輪：亮的那一段 wheelT0 的時候中間在第幾圈、一秒滑幾圈、幾圈寬；按錯幾次了 */
+  private wheelA0 = 0
+  wheelD = 0
+  wheelW: number = WHEEL_W[0]
+  private slips = 0
   /** 破洞：什麼時候焊完開始點火的（DONE_SHOW） */
   ignT = -Infinity
   /** 破洞：焊點數的袋子（2、3、4 各一個，打亂了一個一個拿，拿完再裝：每一輪三種都會出現，不會一直都是 2 個） */
@@ -369,7 +406,7 @@ export class Faults {
   /**
    * 被大火山噴穿（World.wreck）：直接一個最大的破洞，不管隔多久、已經有幾種（剛補好一樣會破）。
    * 別的故障都不用修了：只剩修洞一件事，修好要點火，反正整艘重新開機。
-   * 本來就有破洞的話變成最大的，焊好的不會掉；只是船底裂開的話不算，換成船殼的大洞。rounds：要補幾輪（被千眼咬壞的比較久）
+   * 本來就有破洞的話變成最大的，焊好的不會掉；只是船底裂開的話不算，換成船殼的大洞。rounds：總共幾輪（被怪物打壞的後面還要轉手輪）
    */
   wreck(t: number, rounds = 1): void {
     for (let k = 0; k < this.sev.length; k++) if (k !== FAULT.BREACH && this.sev[k] > 0) this.fixed(k, t)
@@ -378,7 +415,7 @@ export class Faults {
     this.start(FAULT.BREACH, 3, t)
     // 後面幾輪的道數先算進來：進度條是全部幾輪一起的，不會補到滿了又退回去
     if (rounds <= this.rounds) return
-    this.passAll += (rounds - this.rounds) * (HOLE_PASS[3] + (SPOTS - 1) * CRACK_PASS)
+    this.passAll += (rounds - this.rounds) * WHEEL_N
     this.rounds = rounds
     this.prog[FAULT.BREACH] = this.passDone / this.passAll
   }
@@ -405,7 +442,7 @@ export class Faults {
   /** 變嚴重（舵卡死：順序重排、更長；系統當機：時間加長） */
   private worsen(k: number, sev: number): void {
     // 破洞變大：洞還沒補完的話多焊幾道（進度條的分母跟著加）
-    if (k === FAULT.BREACH && this.spotK === 0) {
+    if (k === FAULT.BREACH && this.spotK === 0 && !this.wheel) {
       const add = HOLE_PASS[sev] - HOLE_PASS[this.sev[k]]
       this.passN += add
       this.passAll += add
@@ -504,9 +541,62 @@ export class Faults {
     this.igniting = this.ignBoot = false
   }
 
-  /** 破洞：正在補全部的第幾處（0 開始；補好幾輪的話接著算下去：第二輪的洞是第 SPOTS 處），提示的文字用 */
+  /** 破洞：正在補全部的第幾處（0 開始；轉手輪的接著算下去：第一處是第 SPOTS 處），測試用 */
   get spotNo(): number {
     return (this.round - 1) * SPOTS + Math.min(SPOTS - 1, this.spotK)
+  }
+
+  /** 破洞：現在是後半段，不用焊，要把水密門的手輪轉緊（見 WHEEL_V） */
+  get wheel(): boolean {
+    return this.sev[FAULT.BREACH] > 0 && this.round > 1 && !this.igniting
+  }
+
+  /** 轉手輪：鎖上幾根門栓了（0～WHEEL_N；全部鎖上、等著點火的時候是滿的） */
+  get bolts(): number {
+    return this.round > 1 ? Math.min(WHEEL_N, this.spotK * WHEEL_PASS + this.passK) : 0
+  }
+
+  /** 轉手輪：現在要畫出來嗎（全部鎖上以後多留一下再換成點火碼） */
+  wheelShown(t: number): boolean {
+    return this.wheel || (this.round > 1 && this.justWelded(t))
+  }
+
+  /** 轉手輪：指針在第幾圈（0～1，正上方是 0、順時針） */
+  wheelPos(t: number): number {
+    const p = this.wheelU0 + this.wheelV * (t - this.wheelT0)
+    return p - Math.floor(p)
+  }
+
+  /** 轉手輪：亮的那一段的中間在第幾圈 */
+  wheelAt(t: number): number {
+    return this.wheelA0 + this.wheelD * (t - this.wheelT0)
+  }
+
+  /** 轉手輪：照指針轉的方向，過了亮的那一段的頭多遠（圈；0～wheelW 就是在裡面，負的是還沒到） */
+  wheelPast(t: number): number {
+    const d = (this.wheelPos(t) - this.wheelAt(t)) * Math.sign(this.wheelV)
+    return d - Math.round(d) + this.wheelW / 2
+  }
+
+  /** 轉手輪：從現在的地方往 dir（1 順時針、-1 反過來）轉，照鎖上幾根決定多快、多寬、會不會滑；wait 秒以後掃到亮的那一段 */
+  private aim(t: number, dir: number, wait: number): void {
+    const n = this.bolts
+    const p = n / (WHEEL_N - 1)
+    const ease = Math.min(WHEEL_EASE[3], Math.max(0, this.slips - WHEEL_EASE[0]))
+    const slow = 1 - WHEEL_EASE[2] * ease
+    const v = slow * WHEEL_V[0] * (WHEEL_V[1] / WHEEL_V[0]) ** p
+    const slide = n >= WHEEL_SLIDE[0] ? slow * WHEEL_SLIDE[1] : 0
+    this.wheelU0 = this.wheelPos(t)
+    this.wheelT0 = t
+    this.wheelV = dir * v
+    this.wheelD = -dir * slide
+    this.wheelW = WHEEL_W[0] + (WHEEL_W[1] - WHEEL_W[0]) * p + WHEEL_EASE[1] * ease
+    this.wheelA0 = this.wheelU0 + dir * (Math.min(0.85, wait * (v + slide)) + this.wheelW / 2)
+  }
+
+  /** 轉手輪：幾秒以後掃到下一段 */
+  private get wait(): number {
+    return WHEEL_NEXT[0] + (WHEEL_NEXT[1] - WHEEL_NEXT[0]) * this.rnd()
   }
 
   /** 破洞：正在補的是那個大洞嗎（觸控畫圈；不是的話是裂縫，左右來回）。船底裂開的三處都是裂縫 */
@@ -733,11 +823,14 @@ export class Faults {
     return -this.lastUD
   }
 
-  /** 游標現在在不在亮的那一格裡（破洞：在不在還沒焊的焊點上；RouteBot、畫面的提示、測試用） */
+  /** 游標現在在不在亮的那一格裡（破洞：在不在還沒焊的焊點上；轉手輪：指針在不在亮的那一段裡；RouteBot、畫面的提示、測試用） */
   qteIn(t: number): boolean {
     const k = this.qteFor
     if (k < 0 || t < this.qteLock) return false
-    return k === FAULT.BREACH ? this.weldOn(t) >= 0 : Math.abs(this.qtePos(t) - this.qteAt) <= this.qteW / 2
+    if (k !== FAULT.BREACH) return Math.abs(this.qtePos(t) - this.qteAt) <= this.qteW / 2
+    if (!this.wheel) return this.weldOn(t) >= 0
+    const u = this.wheelPast(t)
+    return u >= 0 && u <= this.wheelW
   }
 
   /** 修好了：清掉、記下什麼時候以後才會再來 */
@@ -786,7 +879,8 @@ export class Faults {
       // 點火碼還沒輸完：空白鍵沒有用（不算錯，焊好的洞不會燒穿）
       if (k === FAULT.BREACH && this.igniting) return true
       if (t < this.qteLock) return true
-      if (k === FAULT.BREACH) this.weldPress(t)
+      if (this.wheel) this.turnPress(t)
+      else if (k === FAULT.BREACH) this.weldPress(t)
       else if (this.qteIn(t)) this.hit(k, t)
       else {
         // 按錯：冰又結回去一點，一下子不能再按
@@ -823,7 +917,30 @@ export class Faults {
     if (!this.full) this.surge += WELD_SURGE
   }
 
-  /** 破洞（鍵盤）：焊好一道。這一處的道數都焊完了就補好這一處（hit），不然換下一道的焊點 */
+  /** 轉手輪：按了空白鍵、點了畫面。指針在亮的那一段裡就鎖上一根，換另一邊轉；按錯彈開一根，一下子不能再按 */
+  private turnPress(t: number): void {
+    const u = this.wheelPast(t)
+    const v = Math.abs(this.wheelV - this.wheelD)
+    const dir = Math.sign(this.wheelV)
+    if (u > -WHEEL_SLACK[0] * v && u < this.wheelW + WHEEL_SLACK[1] * v) {
+      this.pass(t)
+      if (this.wheel) this.aim(t, -dir, this.wait)
+      return
+    }
+    this.slips++
+    if (this.passK > 0) this.passK--
+    else if (this.spotK > 0) {
+      this.spotK--
+      this.passK = WHEEL_PASS - 1
+    } else this.passDone++
+    this.passDone--
+    this.prog[FAULT.BREACH] = this.passDone / this.passAll
+    this.feedback(false, t)
+    this.qteLock = t + QTE_LOCK
+    this.aim(t, dir, this.wait + WHEEL_WAIT)
+  }
+
+  /** 破洞（鍵盤）：焊好一道（轉手輪：轉了一格）。這一處的道數都焊完了就補好這一處（hit），不然換下一道的焊點 */
   private pass(t: number): void {
     this.passK++
     this.passDone++
@@ -833,7 +950,7 @@ export class Faults {
     }
     this.feedback(true, t)
     this.prog[FAULT.BREACH] = this.passDone / this.passAll
-    this.newWeld()
+    if (!this.wheel) this.newWeld()
   }
 
   /** 破洞：正在補的那一處還沒焊的道數佔全部的幾成（觸控一處一次補好：畫到一半的圈照這個算進度） */
@@ -961,17 +1078,22 @@ export class Faults {
       this.passDone += this.passN - this.passK
       this.spotK++
       this.passK = 0
-      this.passN = CRACK_PASS
+      this.passN = this.round > 1 ? WHEEL_PASS : CRACK_PASS
       if (this.spotK >= SPOTS && this.round < this.rounds) {
-        // 這一輪補完了，別的地方又裂開（被千眼咬壞的）：換三處新的，補過的道數照樣算
+        // 這一輪焊完了，別的艙又裂開（被怪物打壞的）：換三處新的，焊過的道數照樣算。不再焊，改成轉手輪
         const done = this.passDone
         const all = this.passAll
         this.round++
         this.newSpots(this.sev[k])
         this.passDone = done
         this.passAll = all
+        this.passN = WHEEL_PASS
         this.prog[k] = done / all
-        this.newWeld()
+        this.slips = 0
+        this.wheelU0 = 0
+        this.wheelV = WHEEL_V[0]
+        this.wheelT0 = t
+        this.aim(t, 1, WHEEL_FIRST)
         return
       }
       this.prog[k] = this.spotK >= SPOTS ? 1 : this.passDone / this.passAll
@@ -995,8 +1117,8 @@ export class Faults {
       if (this.powerLeft < 0.6) this.fixed(k, t)
     }
     if (this.sev[k] > 0) {
-      if (k === FAULT.BREACH) this.newWeld()
-      else this.newWindow()
+      if (k !== FAULT.BREACH) this.newWindow()
+      else if (!this.wheel) this.newWeld()
     }
   }
 

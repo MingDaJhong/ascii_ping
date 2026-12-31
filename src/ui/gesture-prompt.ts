@@ -25,7 +25,7 @@
  * 修對一下整組變綠、滑錯變紅晃一下（跟鍵帽一樣）。
  * 卡片的每一格動畫都是先排好的字串，每一格只在換格的時候碰 DOM
  */
-import { BOOT_H, BOOT_N, BOOT_ROUNDS, BOOT_W, CRACK_HL, FAULT, type Faults, MAUL_ROUNDS, NEED_ICE, SEQ_KEYS, SPOTS } from '../core/fault'
+import { BOOT_H, BOOT_N, BOOT_ROUNDS, BOOT_W, CRACK_HL, FAULT, type Faults, NEED_ICE, SEQ_KEYS, SPOTS } from '../core/fault'
 import { toWorld } from '../core/sub'
 import type { World } from '../core/world'
 import { anchorAbove, belowOf } from './keys'
@@ -199,17 +199,13 @@ export const HOW_TOUCH: Record<number, string> = {
 }
 /**
  * 破洞的說明：補第幾處（洞畫圈、裂縫左右來回）、斷電了才補好的話最後點火。
- * [總共幾輪 - 1][全部的第幾處]：被千眼咬壞的補完一輪又裂開（Faults.rounds），處數接著算到 6
+ * 被怪物打壞的焊完還要轉水密門的手輪：wheel-dial.ts 自己有說明
  */
-const SPOT_HOW: string[][] = []
-for (let r = 1; r <= MAUL_ROUNDS; r++) {
-  const a: string[] = []
-  for (let i = 0; i < r * SPOTS; i++) {
-    a.push(i % SPOTS === 0
-      ? `破洞 ${i + 1}／${r * SPOTS}：在畫面上一直畫圈焊補丁，停下來會冷掉，來回刷會燒穿`
-      : `裂縫 ${i + 1}／${r * SPOTS}：在畫面上小範圍左右來回，沿著裂縫焊，停下來會冷掉`)
-  }
-  SPOT_HOW.push(a)
+const SPOT_HOW: string[] = []
+for (let i = 1; i <= SPOTS; i++) {
+  SPOT_HOW.push(i === 1
+    ? `破洞 1／${SPOTS}：在畫面上一直畫圈焊補丁，停下來會冷掉，來回刷會燒穿`
+    : `裂縫 ${i}／${SPOTS}：在畫面上小範圍左右來回，沿著裂縫焊，停下來會冷掉`)
 }
 /** 船底裂開（Faults.low）：三處都是裂縫 */
 const LOW_HOW: string[] = []
@@ -297,9 +293,10 @@ export class GesturePrompt {
     const F = w.faults
     const lv = w.level
     const on = !!lv && !lv.done && box.w > 0
-    const k = !on ? -1 : R.pad
+    // 水密門的手輪自己有說明（wheel-dial.ts）
+    const k = !on || (R.pad === FAULT.BREACH && F.wheelShown(w.t)) ? -1 : R.pad
     this.el.classList.toggle('empty', k < 0)
-    this.weldRing(w, box, R, on && R.pad === FAULT.BREACH)
+    this.weldRing(w, box, R, on && k === FAULT.BREACH)
     if (k < 0) {
       this.shown = 0
       return false
@@ -324,7 +321,7 @@ export class GesturePrompt {
     for (let i = used; i < CELLS; i++) this.cell(row.cells[i], '', '')
     const br = Math.min(BOOT_ROUNDS - 1, F.bootR)
     setText(row.how, k === FAULT.SHOCK ? BOOT_HOW[br]
-      : k === FAULT.BREACH ? (!F.igniting || done ? F.low ? LOW_HOW[F.spotNo] : SPOT_HOW[F.rounds - 1][F.spotNo]
+      : k === FAULT.BREACH ? (!F.igniting || done ? (F.low ? LOW_HOW : SPOT_HOW)[Math.min(SPOTS - 1, F.spotK)]
         : F.sev[FAULT.SHOCK] > 0 ? (F.ignBoot ? IGN_BOOT_HOW_Z[br] : IGNITE_HOW_Z) : F.ignBoot ? IGN_BOOT_HOW[br] : IGNITE_HOW) : HOW_TOUCH[k])
     // 開機圖形、點火圖形、舵卡死不畫進度條：卡片上看得到畫到哪裡、按到哪一個（說明寫第幾組），矮的手機上省一行
     this.progress(row, k === FAULT.JAM || (k === F.bootFor && !done) ? -1 : this.progOf(w, k, R))

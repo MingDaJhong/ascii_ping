@@ -105,7 +105,7 @@ export class Coach {
       for (const l of lv.salvage.items) if (l.found && !l.taken && Math.hypot(l.x - x, l.y - y) < LOOT_R) return TIP.LOOT
     }
     if (!S[TIP.LIGHT] && w.lampOn) {
-      for (const L of lv.plan.lumes) if (Math.hypot(L.x - x, L.y - y) < LUME_R) return TIP.LIGHT
+      for (const L of lv.plan.lumes) if (!L.kin && Math.hypot(L.x - x, L.y - y) < LUME_R) return TIP.LIGHT
     }
     return TIP.NONE
   }

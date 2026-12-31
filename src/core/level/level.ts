@@ -14,7 +14,6 @@ import type { Blips } from '../ocean'
 import type { Ping } from '../sonar'
 import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
 import { type Result, resultOf } from './score'
-import { KEEN } from './gem'
 import { LORD, Lord } from './lord'
 import { Yiwen } from './yiwen'
 
@@ -235,7 +234,7 @@ export class Level {
     let best: Eyes | null = null
     for (let k = 0; k < this.eyes.length; k++) {
       const e = this.eyes[k]
-      if (e.here && e.near < (best ? best.near : Infinity)) best = e
+      if (e.here && !e.sated && e.near < (best ? best.near : Infinity)) best = e
     }
     return best
   }
@@ -279,17 +278,17 @@ export class Level {
   }
 
   /**
-   * 井主的井，路線上幾公尺（?lord= 用；這一關沒有的話是 NaN）：1、11 在井口外面一點，10 在守著眼睛的千眼的洞口外面（沒有眼睛的關卡是 NaN），
-   * 其他的直接在井的中間
+   * 井主的井，路線上幾公尺（?lord= 用；這一關沒有的話是 NaN）：1、11 在井口外面一點，10 在千眼的育嬰房的洞口外面（沒有小孩的關卡是 NaN），
+   * 13 在井的出口前面，其他的直接在井的中間
    */
   lordAt(k: number): number {
     const { well, lairs } = this.plan
     if (k === 10) {
-      const l = lairs.find((o) => o.gem)
-      const p = l?.gem!.trail[0] ?? l?.gem
+      const p = lairs.find((o) => o.gem)?.gem!.mouth
       return p ? Math.max(0, this.progress(p.x, p.y - BODY_MID) - WELL_BACK * 2) : NaN
     }
     if (k === 11) k = 1
+    if (well && k === 13) return well.s1 - 70
     return !well ? NaN : k >= 2 ? well.s0 + 0.35 * (well.s1 - well.s0) : Math.max(0, well.s0 - WELL_BACK)
   }
 
@@ -325,10 +324,10 @@ export class Level {
     this.salvage.step(w, dt)
     this.coach?.step(w)
     this.visiting = (this.yiwen !== null && this.yiwen.hosts(w)) || (this.lord !== null && this.lord.hosts(w))
-    const keen = this.lord?.gem?.on ? KEEN : 1
+    const kid = this.lord?.gem?.on ? this.lord.gem : null
     for (let k = 0; k < this.eyes.length; k++) {
       this.eyes[k].hush = this.hushed(k)
-      this.eyes[k].keen = keen
+      this.eyes[k].wrath = kid !== null && kid.lair === this.eyes[k].lair
       this.eyes[k].step(w, dt)
     }
     this.lord?.step(w, dt)
@@ -533,7 +532,7 @@ export class RouteBot {
       w.autoPing = mute ? false : this.auto
       this.mute = mute
     }
-    // 被拖進夢裡：指針進了白格子才按
+    // 被拖進夢裡：指針掃到燒得最旺的那一段才按
     if (lord?.dreaming && lord.past > 0.02 && lord.past < lord.wide - 0.01) lord.tap(w)
     const hush = mute || (den !== null && this.s > den.s0 - HUSH[0] && this.s < den.s1 + HUSH[1])
     if (hush || this.hush) w.sub.light = !hush

@@ -2,27 +2,33 @@
  * 井主：住在很深的井裡（well.ts；還沒放進關卡，那裡的 LORD_ON），靠「讀心」找船。船上的人越瘋（san，0～1，越高越糟），牠越找得到船、靠得越近。
  *
  * 規則（使用者決定的）：
+ *   追         進井幾秒就從黑暗裡衝出來，一來就抓。船跑的話牠越追越快（CHASE_V），全速開也甩不掉；抓完一輪不會自己走
+ *              （以前撲空就退開，光靠閃躲就過得去，沒有理由撞牠）
  *   出手抓     兜帽裡的紅眼睛睜開，船要去的地方開一圈小紅眼睛（圈）→ 觸手撲過去。人還在圈裡就被抓住（GRAB）：
  *              san 大漲、船殼受傷、往回拖一段。看到圈就變向的話撲空：眼睛全部閉上，有兩三秒破綻（ACT.OPEN）。
- *              跟千眼相反：對千眼要停下來，對牠停著就會被抓。越瘋前兆越短、一次連抓兩三下
- *   撞牠       兜帽裡全黑的時候才撞得到：第一次來還沒防備、撲空以後的破綻。眼睛睜著的時候衝過去就是自己送上去給牠抓。
- *              san 降一截、牠退開幾秒。代價：船殼受傷，而且牠會記仇（grudge）：以後一來就睜著眼、san 漲得更快、下次撞降得更少，
- *              夢更難、解開了也不送船。以前隨時都撞得到，大家只要一直撞，這個王就沒意思了
+ *              跟千眼相反：對千眼要停下來，對牠停著就會被抓。越瘋前兆越短、一次連抓兩三下；破綻沒被撞的話下一輪再多抓一下
+ *   撞牠       兜帽裡全黑的時候才撞得到：第一次來還沒出手、撲空以後的破綻。眼睛睜著的時候衝過去就是自己送上去給牠抓。
+ *              san 降一截、牠退開幾秒：只有這幾秒有得休息。代價：船殼受傷，而且牠會記仇（grudge）：以後一來就睜著眼、
+ *              san 漲得更快、下次撞降得更少，夢更難。以前隨時都撞得到，大家只要一直撞，這個王就沒意思了
  *   打跑       抓準破綻撞中 BEATEN 次，牠就逃走，這一關不再來
  *   san 會漲   被抓到漲一大截；牠在畫面裡也一直漲，越久漲得越快；整隻在畫面外面、被岩石擋住就不漲
  *   san 會退   看不到牠就自己慢慢退；退到 0 牠就跟丟了，要一陣子才會再來
  *   燈、聲納   不會直接讓 san 漲，可是牠靠這些找船：開著的話一次多抓一下、來得更勤
  *   san 滿了   被拖進解夢（DREAM，30 秒，見下面）
  *   酒         先拔掉了（WINE_ON）：開局一瓶、san 不漲就自己喝、滿了硬灌、倒半瓶給牠直接解夢，都沒有了
- *   解夢       船擺到畫面正中間，一顆毛茸茸的大眼睛在船後面張開（dreamskin.ts），一圈刻度圍著船（ui/lord-mark.ts 的 DreamDial）：
- *              指針（一把聖劍）順時針一直轉，轉到白格子按空白鍵加進度，按錯倒扣一大截；越後面轉越快、格子越窄。時間越少瞳孔縮得越小、
+ *   解夢       船擺到畫面正中間，一顆燒著的大眼睛在船後面張開（dreamskin.ts），一圈火苗圍著船（ui/lord-mark.ts 的 DreamDial）：
+ *              指針（一把聖劍）順時針一直轉，轉到燒得最旺的那一段按空白鍵加進度，按錯倒扣一大截；越後面轉越快、那一段越窄。時間越少瞳孔縮得越小、
  *              觸手離船越近、畫面晃得越大（轉盤不晃）。DREAM_T 秒以內加滿就贏。結束的時候船還在原地，直接接下去：
- *                贏了：船衝過瞳孔，四周亮回來，牠看你一眼就轉身沉下去。帶著項鍊缺的眼睛（gem.ts）、又沒撞過牠的話，
- *                  眼睛飛回墜子、整條項鍊亮起來，牠用觸手把船送到井的另一頭（CARRY）。以前解開就送，結果故意被抓變成過井最快的辦法
+ *                贏了：船衝過瞳孔，四周亮回來，牠看你一眼就轉身沉下去（只放你走：解開就送船的話，故意被抓變成過井最快的辦法）
  *                輸了（使用者要的兩種，各一半）：
  *                  觸手當著牠的面把船拍碎（CRUSH），眼睛才在船後面闔上
- *                  觸手縮回去卻沒有合起來（SHED），眼睛闔上，牠的項鍊斷掉、眼珠一顆一顆滑下來聚成一隻千眼來追你（HATCH）
+ *                  觸手鬆開了，可是夢沒有醒（CURSE，curse.ts）：眼睛闔上，牠帶著項鍊走了，夢裡的火燒到外面來，
+ *                  一下是燒著的假地形、一下是真的。在井裡火只燒到畫面邊上，出了井才整片燒，再 40 秒才醒。以前是項鍊斷掉變成千眼：牠要船幫牠找齊項鍊，不應該留下來（使用者決定的）
  *              不管哪一種，牠都轉身離開，這一關不再出手（不會卡死）
+ *   互助       船上帶著項鍊缺的眼睛（千眼的小孩，gem.ts）：牠一來就認出來，不抓你、不用解夢，san 也不漲。眼睛飛回墜子、整條項鍊亮起來，
+ *              牠用觸手把船送到井的另一頭（CARRY）。以前要先解夢、又沒撞過牠才送，使用者改成直接互助
+ *   媽媽來了   帶著小孩、牠的媽媽又追在附近的話不送船：小孩嚇得叫媽媽，井主站在那裡等，媽媽一到就把牠趕走（FRAY，feud.ts）：
+ *              炸開成一堆眼睛圍著牠咬，項鍊斷掉，牠逃走，這一關不再來（使用者決定的：這樣去偷小孩才合理）
  *
  * san 高的時候會看到假的東西：聲納多出假的回波（pinged）、黑暗裡睜開假的眼睛（lie），不是只有畫面變糊。
  *
@@ -33,19 +39,20 @@ import { hash1, hash2, smoothstep } from '../noise'
 import type { Blips } from '../ocean'
 import { type Ping, ringAmp, SPEED } from '../sonar'
 import type { World } from '../world'
-import { Eyes } from './eyes'
+import { Curse } from './curse'
+import type { Eyes } from './eyes'
+import { FEUD, FEUD_NEAR, FEUD_R, FEUD_WAIT, fallX, fallY } from './feud'
 import { GEM, Gem } from './gem'
-import { MID } from './lair'
 import type { Level } from './level'
 import { LordCloth } from './lordcloth'
 import { BODY_MID } from './plan'
-import { type Well, wellLair } from './well'
+import type { Well } from './well'
 
 /** 越來越快：u 從 0 走到 1，k 越大越慢熱、最後衝得越猛 */
 const expo = (k: number, u: number): number => (u <= 0 ? 0 : u >= 1 ? 1 : (Math.exp(k * u) - 1) / (Math.exp(k) - 1))
 
-/** 不在、跟著船、被撞退、解夢、拍下來、送船、離開、這一關不再出現、抓到船往回拖、縮回去沒有拍下來、項鍊斷掉變成千眼 */
-export const LORD = { AWAY: 0, STALK: 1, BACK: 2, DREAM: 3, CRUSH: 4, CARRY: 5, LEAVE: 6, DONE: 7, GRAB: 8, SHED: 9, HATCH: 10 } as const
+/** 不在、跟著船、被撞退、解夢、拍下來、送船、離開、這一關不再出現、抓到船往回拖、鬆開船可是夢沒有醒、被千眼的媽媽圍攻 */
+export const LORD = { AWAY: 0, STALK: 1, BACK: 2, DREAM: 3, CRUSH: 4, CARRY: 5, LEAVE: 6, DONE: 7, GRAB: 8, CURSE: 9, FRAY: 10 } as const
 /** 跟著船的時候出手抓到哪一段：還沒、盯著（圈開了）、觸手射出去了、撲空（破綻） */
 export const ACT = { NONE: 0, AIM: 1, SHOOT: 2, OPEN: 3 } as const
 
@@ -57,15 +64,15 @@ export const WINE_ON: boolean = false
 
 // ── san、酒（1 = 100%，每秒）──
 /**
- * 牠在畫面裡的時候漲多少（還要乘下面的 RAMP）。會出手抓以前是 0.16（七秒就滿）：那時候只能靠它嚇人。
- * 現在一次來要躲兩三下、再等破綻，在畫面裡待十秒上下，這樣漲的話躲得再好也一定滿；大頭改成被抓到的那一下（GRAB_SAN）
+ * 牠在畫面裡的時候一秒漲多少（還要乘下面的 RAMP）。使用者嫌慢過四次：漲得慢的話躲一躲就過去了，沒有理由冒險去撞牠。
+ * 現在都不撞的話，躲得再好也是二十秒左右就滿；撞開牠的那幾秒才退得下來
  */
-const SEEN = 0.028
+const SEEN = 0.044
 /**
- * 越漲越快：一開始是上面的幾倍，連續 RAMP_T 秒以後再加多少倍；看不到牠、或牠轉身要走了以後 RAMP_OFF 秒歸零。
- * 整段一樣快的話，快到有感覺就來不及反應；這樣一看到牠馬上躲、馬上撞只漲一點，愣在那裡才會衝上去
+ * 越漲越快：一開始是上面的幾倍，連續 RAMP_T 秒以後再加多少倍；看不到牠、撞開牠以後 RAMP_OFF 秒歸零。
+ * 整段一樣快的話，快到有感覺就來不及反應；這樣馬上撞開牠只漲一點，拖著不撞才會衝上去
  */
-const RAMP = [0.3, 0.9] as const
+const RAMP = [0.5, 1] as const
 const RAMP_T = 4
 const RAMP_OFF = 1.5
 /**
@@ -81,32 +88,39 @@ export const BOOZE_MAX = 2
 /** 一次硬灌多少、倒給牠多少 */
 export const GULP = 0.5
 /** 沒酒的時候在井裡、離開井以後 san 每秒自己降多少 */
-const EASE_IN = 0.02
+const EASE_IN = 0.03
 const EASE_OUT = 0.05
 
 // ── 牠怎麼動 ──
-/** 進井幾秒以後才出現 */
-const RISE_T = 5
+/** 進井幾秒以後才出現；帶著小孩、被媽媽追進來的話馬上出來 */
+const RISE_T = 3
+const RISE_NOW = 0.7
 /**
- * 牠一陣子靠過來、一陣子整隻退到畫面外面：在畫面裡 san 就會漲，一直待著的話永遠冷靜不下來。
- * 退開的時候在畫面的邊外面幾公尺（斗篷往船這邊伸 27 公尺）；靠過來的時候離船幾公尺（還沒瘋、瘋到 STAY 以上）：
- * 兜帽一定要在畫面裡，眼睛有沒有睜開是玩家要看的東西
+ * 退開的時候（被撞開、剛抓到放手、一直沒機會出手）在畫面的邊外面幾公尺（斗篷往船這邊伸 27 公尺）；
+ * 靠過來的時候離船幾公尺（還沒瘋、瘋到 STAY 以上）：兜帽一定要在畫面裡，眼睛有沒有睜開是玩家要看的東西
  */
 const OUT = 33
 const CLOSE = [41, 35] as const
-/** 靠過來這麼久都沒機會出手（中間一直有岩石）就先走；隔多久再來（最短幾秒、再加多少；瘋滿的時候隔得短幾成） */
-const PEEK_T = 7
-const PEEK_GAP = [5, 3]
+/** 靠過來這麼久都沒機會出手（中間一直有岩石）就先走，換個地方再來；隔多久（最短幾秒、再加多少；瘋滿的時候隔得短幾成） */
+const PEEK_T = 5
+const PEEK_GAP = [3, 2]
 const GAP_K = 0.5
 /** 燈關著、DARK_PING 秒沒發過聲納：牠找不太到船，一次少抓一下 */
 const DARK_PING = 4
-/** 瘋到這麼多以上，牠把船看得一清二楚：不走了，一輪接一輪抓，只能撞開牠、甩開牠 */
+/** 瘋到這麼多以上，牠把船看得一清二楚：貼得最近，抓到放手以後馬上再來 */
 const STAY = 0.8
 /** 退開的時候游多快（公尺／秒）：要快，不然牠都轉身要走了，san 還一直漲 */
 const AWAY_V = 30
-/** 靠過來的頭 DASH_T 秒從黑暗裡衝出來（公尺／秒），衝到旁邊自己會慢下來；之後才照平常的速度跟（船全速甩得掉） */
-const DASH_V = 32
+/** 靠過來的頭 DASH_T 秒從黑暗裡衝出來（公尺／秒），衝到旁邊自己會慢下來 */
+const DASH_V = 40
 const DASH_T = 1.8
+/**
+ * 船跑掉的時候牠越追越快（公尺／秒：一開始、CHASE_T 秒以後）；離想要的距離 LAG 公尺以上算跑掉了。船全速 20.8：
+ * 一開始拉得開一點，接著牠就衝上來。以前最快 16，全速往反方向開就再也追不上（量過：有一口井從頭到尾一次都沒被抓）
+ */
+const CHASE_V = [14, 40] as const
+const CHASE_T = 1.5
+const LAG = 4
 /** 挑哪一邊出現的時候往旁邊看幾公尺：中間有岩石的話，看得到牠卻撞不到 */
 const ROOM = 60
 /** 讀不到了（san 退到 0、剛硬灌完）：退開多久不來看 */
@@ -152,14 +166,19 @@ const ALIKE = [9, 5, 6, 3.5] as const
 const MID_T = 2
 /** 一筆幾個數字：在哪裡、離中間多遠、多快、是第幾段（被拖走過就不連著了，不能接起來看） */
 const MEMO_N = 7
-/** 靠到旁邊以後幾秒出手；第一次來多看你幾秒：先讓玩家看清楚牠是什麼，也撞得到還沒防備的牠 */
+/** 靠到旁邊以後幾秒出手；第一次來從衝出來算起至少幾秒（以前盯著看三秒多才出手，看起來像「不撞牠，牠就不抓人」） */
 const READY = 0.35
-const FIRST = 3.2
+const FIRST = 1.7
 /** 一次最多連抓幾下 */
 const COMBO_MAX = 3
-/** 撲空以後幾秒動不了（破綻）；眼睛幾秒閉上（這是「現在撞」的訊號，要快） */
+/**
+ * 撲空以後幾秒動不了（破綻）；眼睛幾秒閉上（這是「現在撞」的訊號，要快）。破綻過了沒被撞，牠不走，爬起來再抓一輪。
+ * 船一直往反方向跑的話提早爬起來：至少 RUN_T 秒（要回頭撞的人來得及回頭）、還跑得比 RUN_V 快（公尺／秒）
+ */
 const OPEN_T = 2.8
 const SHUT_T = 0.22
+const RUN_T = 1.3
+const RUN_V = 10
 /** 抓準破綻撞中幾次，牠就逃走 */
 export const BEATEN = 3
 /** 被抓到：san 漲多少、往回拖幾公尺、拖多快（公尺／秒）、頭尾各幾秒慢下來 */
@@ -191,11 +210,11 @@ const MEET = 18
 // ── 解夢 ──
 /** 幾秒以內要加滿（使用者要的：20 秒太短，再久一點） */
 export const DREAM_T = 30
-/** 轉盤一圈幾條刻度；白格子的頭對齊刻度、尾對齊半條：看到的就是算的 */
+/** 轉盤一圈幾朵火苗；要按的那一段的頭對齊火苗、尾對齊半朵：看到的就是算的 */
 export const NOTCH = 72
 /**
  * 轉盤（玩法照使用者要的 DBD 那種）。一圈 = 1，從正上方順時針算：指針一秒轉幾圈（一開始、快滿的時候，中間越來越快）、
- * 白格子多寬、格子開頭全白的那一小塊多寬（按得剛剛好，加比較多）
+ * 要按的那一段多寬、開頭全白的那一小塊多寬（按得剛剛好，加比較多）
  */
 const SPIN = [0.68, 1.1] as const
 const ZONE = [0.14, 0.095] as const
@@ -235,21 +254,15 @@ const SNAP = 0.24
 const SQUEEZE = 0.3
 const CLENCH = 1.86
 const BITE = 0.32
-/**
- * 沒解開的時候多常是項鍊變成千眼（不然是拍碎）。一開始跟拍碎一模一樣，觸手往後縮，可是停在那裡不動（一共幾秒），眼睛就闔上了。
- * 接著牠站在離船這麼遠的地方（公尺；千眼要有一段路衝，太近的話撲過來沒有力道；畫面窄的時候近一點，見 appear），
- * 手機直拿的時候再低 LOW 公尺），項鍊在 CUT 秒斷掉，SPILL 秒以後牠轉身離開。那一邊沒有這麼空的話就只拍碎
- */
-const SHED_P = 0.5
-const SPARE = 0.5
-const STAND = 60
-const LOW = 24
-const CUT = 0.45
-const SPILL = 2.1
-/** 項鍊的墜子在牠身上的哪裡（往船的方向、往上，公尺；照 lordskin.ts 的 jewel 量的） */
-const CHARM = [17, -11] as const
-/** 項鍊變成的千眼的窩：離路線幾公尺（越遠越好，不要睡在路中間） */
-const NEST = 110
+/** 沒解開的時候多常是夢沒有醒（不然是拍碎）；一開始跟拍碎一模一樣，觸手往後縮，可是沒有合起來：盯著船幾秒，眼睛就闔上了 */
+const CURSE_P = 0.5
+const SPARE = 0.6
+/** 夢沒有醒的時候，畫面裡發瘋的樣子（站不穩、暗角、疊影）只有 san 的幾成：假的地形已經夠亂了 */
+const HAZY = 0.45
+/** 還在井裡的時候再乘這個（心跳也是）：在井裡要輕，而且會待很久 */
+const FAINT = 0.4
+/** 出了井以後，要鑽回井裡這麼深（公尺）才算回去：不會在井口一直切換 */
+const BACK_IN = 20
 /** 夢結束以後牠站在離船幾公尺的地方，看你一眼就走；眼皮快闔上了才看得到牠（第幾秒開始、整隻出現） */
 const NOD = 44
 const SHOWN = [0.2, 0.5] as const
@@ -279,11 +292,25 @@ const TOW_V = 50
 const TOW_R = 2.2
 /** 送之前先把眼睛裝回去：牠靠過來幾秒、眼睛飛幾秒、項鍊亮起來幾秒 */
 const GIVE = [1.4, 0.9, 1.3] as const
-/** 不送船的時候牠也把眼睛收走：站出來以後幾秒開始飛、飛幾秒，牠多站幾秒才走；項鍊要斷掉的那一次快一點 */
-const TAKE = [0.55, 0.6, 1.3] as const
-const SNATCH = [0.25, 0.35] as const
-/** 帶著眼睛、沒被抓到就過了井：離開井底幾公尺算過了（到這麼遠為止都算） */
+/** 快到井底了（剩不到 NIGH 公尺）不用送：幾秒開始飛、飛幾秒，牠多站幾秒才走 */
+const NIGH = 60
+const TAKE = [0.55, 0.6, 1.6] as const
+/** 帶著眼睛、沒遇到牠就過了井：離開井底幾公尺算過了（到這麼遠為止都算） */
 const PAST = [50, 400] as const
+/**
+ * 被媽媽圍攻（feud.ts）：被咬得左右、上下晃幾公尺；觸手往四面八方亂揮（一秒換幾個方向、伸多長，公尺）；
+ * 逃走的時候往旁邊、往下多快（公尺／秒，越來越快），幾秒以後隱進黑暗；鏡頭往牠那邊移幾公尺（整隻都看得到）
+ */
+const TOSS = [2.4, 1.5] as const
+const FLAIL = [2.6, 27] as const
+const ROUT = [8, 52] as const
+const ROUT_T = 1.25
+const LEAN = 21
+/** 項鍊的墜子在牠身上的哪裡（往船的方向、往上，公尺；照 lordskin.ts 的 jewel 量的）：斷掉的時候從這裡掉下去 */
+const CHARM = [17, -11] as const
+/** 項鍊、媽媽最後移到哪裡：離斷掉的地方往外、往上幾公尺；直拿的手機左右很窄，移到船的下面（往船那邊、往下） */
+const REGROUP = [20, 7, -11, -19] as const
+
 /** 假的眼睛最多幾隻；出手抓的時候前幾隻去圍成圈 */
 export const LIES = 34
 export const RING_N = 12
@@ -297,9 +324,8 @@ export interface LordSave {
   over: boolean
   /** 抓準破綻撞中幾次（舊的存檔沒有） */
   hits?: number
-  /** 項鍊缺的眼睛怎麼了（GEM；還在窩裡就沒有）；項鍊變成的千眼睡在哪裡（沒有這件事、舊的存檔就沒有） */
+  /** 項鍊缺的眼睛怎麼了（GEM；還在窩裡、舊的存檔就沒有） */
   gem?: number
-  nest?: number[]
 }
 
 export class Lord {
@@ -313,17 +339,12 @@ export class Lord {
   grudge = 0
   hits = 0
   over = false
-  /** 項鍊缺的眼睛：帶著它解開夢，牠才會幫忙（使用者要的：互助要撿到特殊道具才會觸發）。這一關沒有的話是 null，項鍊是完整的 */
+  /** 項鍊缺的眼睛：帶著它牠就幫忙（使用者要的：互助要撿到特殊道具才會觸發）。這一關沒有的話是 null，項鍊是完整的 */
   gem: Gem | null
-  /** 項鍊什麼時候斷的（還沒是無限大）、變成的那隻千眼、牠的窩在哪裡 */
-  cutT = Infinity
-  pet: Eyes | null = null
-  private nest: number[] | null = null
-  /** san 正在漲、正在自己退、正在喝；上一次撞牠降了多少；上一次硬灌、撞牠、倒酒、按對、按得剛剛好、按錯的時間（聲音、圖標） */
-  rising = false
-  easing = false
+  /** 夢沒有醒：假的地形（跟牠在哪裡、在做什麼沒有關係，牠走了還會繼續） */
+  readonly curse: Curse
+  /** 正在喝酒；上一次硬灌、撞牠、倒酒、按對、按得剛剛好、按錯的時間（聲音、圖標） */
   drinking = false
-  drop = 0
   gulpT = -Infinity
   ramT = -Infinity
   pourT = -Infinity
@@ -362,9 +383,10 @@ export class Lord {
   private memoK = -1
   private midX = 0
   private midY = 0
-  /** 這一輪還要抓幾下、這是第幾下；第一次來看過船了 */
+  /** 這一輪還要抓幾下、這是第幾下；連續幾次破綻沒被撞（越來越大膽，一輪多抓幾下）；第一次來看過船了 */
   private combo = 0
   private nth = 0
+  private bold = 0
   private met = false
 
   // ── 樣子（lordskin.ts）──
@@ -381,19 +403,38 @@ export class Lord {
   crushT = -Infinity
   /** 解夢加滿的時間（還沒滿是無限大） */
   fullT = Infinity
-  /** 解夢的轉盤（一圈 = 1，從正上方順時針）：指針在哪裡、白格子從哪裡開始、多寬；加了幾成、要按對幾次、什麼時候結束 */
+  /** 解夢的轉盤（一圈 = 1，從正上方順時針）：指針在哪裡、要按的那一段從哪裡開始、多寬；加了幾成、要按對幾次、什麼時候結束 */
   needle = 0
   zone = 0
   wide: number = ZONE[0]
   prog = 0
   need = NEED
   end = 0
-  /** 夢蓋住畫面幾成；裡面的毛往瞳孔流了多遠、瞳孔多大、多激動（越來越紅）、整顆眼睛放大幾倍（衝過瞳孔的時候） */
+  /** 夢蓋住畫面幾成；火往外燒了多遠、瞳孔多大、多激動（越來越紅）、整顆眼睛放大幾倍（衝過瞳孔的時候） */
   veil = 0
   flow = 0
   pupil: number = PUPIL[0]
   rage = 0
   zoom = 1
+  /** 媽媽撲過來了：是哪一隻、什麼時候開始的；項鍊什麼時候斷、斷的時候墜子在哪裡；帶著小孩等媽媽從什麼時候開始 */
+  foe: Eyes | null = null
+  feudT = Infinity
+  dropT = Infinity
+  dropX = 0
+  dropY = 0
+  /** 接著移到哪裡（離 dropX、dropY 幾公尺） */
+  goX = 0
+  goY = 0
+  private waitT = NaN
+  /** 紅眼睛看著哪裡（平常是船）；鏡頭往旁邊移幾公尺（camera.ts） */
+  private seeX = 0
+  private seeY = 0
+  lean = 0
+  /** 被圍攻的時候站在哪裡（不算晃）、項鍊斷掉的那一刻眼睛圍著哪裡 */
+  private fx = 0
+  private fy = 0
+  private mobX = 0
+  private mobY = 0
   /** 船擺到畫面正中間幾成（camera.ts）；整個畫面斜多少（platform/webgl.ts）、船一頭高一頭低多少（world.ts 的 pose） */
   center = 0
   roll = 0
@@ -412,9 +453,7 @@ export class Lord {
   private woke = false
   /** 身體：面向哪邊、斗篷飄到哪裡（只影響畫面） */
   readonly cloth = new LordCloth()
-  /** san 現在一秒漲多少；這一次漲（開始退才重算）總共漲了多少；心跳：第幾下、這一下過了幾成 */
-  rate = 0
-  gain = 0
+  /** 心跳：第幾下、這一下過了幾成 */
   beats = 0
   beat = 0
   private readonly lk = new Int32Array(LIES).fill(-1)
@@ -428,8 +467,10 @@ export class Lord {
   /** 牠露在畫面裡（shown()，一秒算八次）；連續看了多久（0～1，RAMP_T 秒到 1）：越久漲得越快 */
   private seen = false
   private hold = 0
-  /** 現在靠過來了；被撞開多久了 */
+  /** 現在靠過來了；船跑掉、牠追了多久（0～1，越追越快）；兜帽全黑、船正全速衝過來幾成（牠迎上來，先不出手）；被撞開多久了 */
   private near = false
+  private rush = 0
+  private charge = 0
   private backT = 0
   private restT = -Infinity
   /** 這一輪（從 0 開始漲）最瘋到多少 */
@@ -449,6 +490,8 @@ export class Lord {
   /** 沒解開的時候一定要哪一種結局（除錯用；0 = 看雜湊） */
   private fate = 0
   private tow: { t: number; T: number; R: number; s0: number; s1: number; ox: number; oy: number } | null = null
+  /** 互助：眼睛裝回去、項鍊亮起來以後，什麼時候開始送 */
+  private towT = Infinity
   private readonly pt = { x: 0, y: 0 }
   private readonly level: Level
 
@@ -457,6 +500,7 @@ export class Lord {
     this.level = level
     const l = level.plan.lairs.find((o) => o.gem)
     this.gem = l ? new Gem(l) : null
+    this.curse = new Curse(well.seed)
   }
 
   private rnd(n: number, salt: number): number {
@@ -465,7 +509,7 @@ export class Lord {
 
   /** 解夢、送船、被抓著拖的時候：方向鍵、聲納、燈都不聽玩家的 */
   get busy(): boolean {
-    return this.state === LORD.DREAM || this.state === LORD.CRUSH || this.state === LORD.SHED || this.state === LORD.CARRY || this.state === LORD.GRAB
+    return this.state === LORD.DREAM || this.state === LORD.CRUSH || this.state === LORD.CURSE || this.state === LORD.CARRY || this.state === LORD.GRAB
   }
   /** 兜帽裡是黑的：撞得到牠。看到的就是規則，所以照畫面上的眼睛算 */
   get bare(): boolean {
@@ -473,6 +517,10 @@ export class Lord {
   }
   get dreaming(): boolean {
     return this.state === LORD.DREAM
+  }
+  /** 心跳多快多重：跟著 san，夢沒有醒、船還在井裡的時候輕一點 */
+  get pulse(): number {
+    return this.san * (this.curse.on && this.curse.mild ? FAINT : 1)
   }
   /** 船在井裡，牠也還會出手：這裡的王是牠，千眼吵不醒（level.ts 的 hushed） */
   hosts(w: World): boolean {
@@ -509,7 +557,6 @@ export class Lord {
     const q = this.tow
     if (!q) return false
     const s = w.sub
-    // 要先把眼睛裝回去的話還沒開始走：停在原地
     const u = Math.max(0, w.t - q.t)
     const { R } = q
     const v = (q.s1 - q.s0) / (q.T - R)
@@ -544,25 +591,28 @@ export class Lord {
   step(w: World, dt: number): void {
     const { t } = w
     this.gem?.step(w, dt, this)
+    const { curse } = this
+    curse.step(w, dt, this.inside(w, curse.mild ? 0 : -BACK_IN))
     if (this.state === LORD.DONE) {
       this.san = Math.max(0, this.san - EASE_OUT * dt)
       // 牠不會再來了（被打跑、早就解過夢）：沒有人要還
       if (this.has) this.gem!.drop(t)
-      return
+      // 牠走了，夢還沒醒的話心跳、站不穩照樣算
+      if (!curse.on && this.eyes < 0.01) return
     }
     const s = w.sub
     const cx = s.x - 1.6 * s.k
     const cy = s.y + BODY_MID
-    this.tx = cx
-    this.ty = cy
+    this.tx = this.seeX = cx
+    this.ty = this.seeY = cy
     switch (this.state) {
       case LORD.AWAY:
         this.san = Math.max(0, this.san - EASE_OUT * dt)
         this.show = Math.max(0, this.show - dt)
-        // 進來一陣子才出現；千眼還醒著（追進來的）、船壞著的話等一下
-        if (this.inside(w, -10) && !this.broken(w) && !this.level.eyes.some((e) => e.astir)) this.outT += dt
+        // 進來一陣子才出現；千眼還醒著（追進來的）、船壞著的話等一下。帶著眼睛的話不用等千眼；媽媽就追在後面的話馬上出來
+        if (this.inside(w, -10) && !this.broken(w) && (this.has || !this.level.eyes.some((e) => e.astir))) this.outT += dt
         else this.outT = 0
-        if (this.outT > RISE_T) this.rise(w, cx, cy)
+        if (this.outT > (this.has && this.mom(w) ? RISE_NOW : RISE_T)) this.rise(w, cx, cy)
         // 過了井都沒遇到牠
         if (this.has && !this.inside(w, 0) && this.level.within(s.x, s.y, this.well.s1 + PAST[0], this.well.s1 + PAST[1], 45) > 0) this.gem!.drop(t)
         break
@@ -592,8 +642,8 @@ export class Lord {
         }
         break
       }
-      case LORD.SHED: {
-        // 跟拍碎一樣往後縮，可是沒有合起來：瞳孔放大，盯著船，然後鬆手
+      case LORD.CURSE: {
+        // 跟拍碎一樣往後縮，可是沒有合起來：瞳孔放大，盯著船，然後鬆手。眼睛闔上，夢裡的火留在外面
         const u = t - this.since
         const q = smoothstep(0, WIND, u)
         this.press = this.from - 0.32 * q
@@ -603,39 +653,33 @@ export class Lord {
         if (u > SPARE) {
           w.held = false
           w.jolt = Math.max(w.jolt, 0.5)
-          this.appear(w, STAND)
-          // 直拿：站低一點，項鍊在船的下面，千眼才有地方出來
-          if (w.viewH > w.viewW) this.y -= LOW
-          if (this.has) this.gem!.home(t + SNATCH[0], SNATCH[1])
-          this.go(LORD.HATCH, t)
+          this.nod(w)
+          curse.start(w, this.x, this.y)
         }
         break
       }
-      case LORD.HATCH: {
-        // 牠瞪著船，項鍊斷掉：眼珠順著鍊子滑下來，從斗篷底下拉出一整隻千眼
-        const u = t - this.since
-        this.show = smoothstep(SHOWN[0], SHOWN[1], u)
-        this.x += this.side * 4 * smoothstep(0.8, SPILL, u) * dt
-        // 帶著的眼睛先飛回去，項鍊才斷掉
-        if (u > CUT && this.pet === null && this.gem?.state !== GEM.FLY) this.shed(w)
-        if (u > SPILL) this.go(LORD.LEAVE, t)
-        break
-      }
       case LORD.CARRY:
+        this.san = Math.max(0, this.san - 0.5 * dt)
+        // 眼睛還沒裝回去：船自己慢慢停下來等
+        if (this.towT < Infinity) {
+          s.vx *= Math.exp(-2.5 * dt)
+          s.vy *= Math.exp(-2.5 * dt)
+          if (t > this.towT) this.haul(w)
+        }
+        this.escort(w, dt, cx, cy)
+        break
       case LORD.GRAB: {
-        // 陪在旁邊一起走：先加上船的速度，再慢慢靠到旁邊（一開始就衝過來再煞車的話，斗篷和觸手會整個往上翻）
-        const q = Math.min(1, 2 * smoothstep(0, 1.6, t - this.since) * dt)
-        this.x += s.vx * dt + (cx + this.side * 34 - this.x) * q
-        this.y += s.vy * dt + (cy + 2 - this.y) * q
-        this.show += (1 - this.show) * q
-        this.reach += (1 - this.reach) * q
+        this.escort(w, dt, cx, cy)
         // 抓到的那一下 san 滿了：拖一小段，直接拖進夢裡
-        if (this.state === LORD.GRAB && this.san >= 1 && t - this.since > 1) {
+        if (this.san >= 1 && t - this.since > 1) {
           this.tow = null
           this.sleep(w, false)
         }
         break
       }
+      case LORD.FRAY:
+        this.fray(w, dt)
+        break
       case LORD.LEAVE: {
         const u = t - this.since - this.stay
         // 被打跑的：往旁邊的黑暗裡竄，越竄越快；其他的時候先站著看你一眼，再轉身沉下去
@@ -656,7 +700,7 @@ export class Lord {
         break
       }
     }
-    const held = this.state === LORD.DREAM || this.state === LORD.CRUSH || this.state === LORD.SHED
+    const held = this.state === LORD.DREAM || this.state === LORD.CRUSH || this.state === LORD.CURSE
     if (!held) {
       // 觸手先鬆開，再縮回畫面外面
       this.press = Math.max(0, this.press - 3.5 * dt)
@@ -671,23 +715,24 @@ export class Lord {
     this.flex(t, dt)
     const aiming = this.act === ACT.AIM || this.act === ACT.SHOOT
     const lq = Math.min(1, 9 * dt)
-    this.lookX += ((aiming ? this.aimX : cx) - this.lookX) * lq
-    this.lookY += ((aiming ? this.aimY : cy) - this.lookY) * lq
+    this.lookX += ((aiming ? this.aimX : this.seeX) - this.lookX) * lq
+    this.lookY += ((aiming ? this.aimY : this.seeY) - this.lookY) * lq
     this.ring = aiming ? 1 : Math.max(0, this.ring - dt / 0.18)
     if (this.state !== LORD.CARRY && this.state !== LORD.GRAB) this.reach += ((this.state === LORD.STALK && this.near && this.act === ACT.NONE ? smoothstep(0.15, 0.95, this.san) : 0) - this.reach) * Math.min(1, 1.5 * dt)
     this.lie(w)
-    this.eyes += (this.san - this.eyes) * Math.min(1, 3 * dt)
+    if (curse.on) this.san = curse.left
+    this.eyes += (this.pulse * (curse.on ? HAZY : 1) - this.eyes) * Math.min(1, 3 * dt)
     // 撞過牠、快瘋了：一來就睜著眼。出手的時候、放出千眼的時候一定睜開，撲空了一定閉上
     const limp = this.state === LORD.STALK && this.act === ACT.OPEN
-    this.woke = !limp && (t - this.ramT < GLARE_T || this.act !== ACT.NONE || this.state === LORD.GRAB || this.state === LORD.HATCH || (this.state === LORD.STALK && this.grudge > 0) || this.san > WAKE[this.woke ? 1 : 0])
+    this.woke = !limp && (t - this.ramT < GLARE_T || this.act !== ACT.NONE || this.state === LORD.GRAB || this.state === LORD.FRAY || this.waiting(t) || (this.state === LORD.STALK && this.grudge > 0) || this.san > WAKE[this.woke ? 1 : 0])
     this.wake = this.woke ? Math.min(1, this.wake + dt / WAKE_T[0]) : Math.max(0, this.wake - dt / (limp ? SHUT_T : WAKE_T[1]))
     this.lull = limp ? Math.min(1, this.lull + dt / SHUT_T) : Math.max(0, this.lull - 2 * dt)
     // 要走了：轉身背對著船（被打跑的是一路瞪著你往後竄）
-    const back = this.state === LORD.LEAVE && this.hits < BEATEN && t - this.since > this.stay
+    const back = (this.state === LORD.LEAVE && this.hits < BEATEN && t - this.since > this.stay) || (this.state === LORD.FRAY && t > this.dropT + 0.15)
     if (this.show > 0.02) this.cloth.step(t, dt, this.x, this.y, back ? this.x + 60 * this.side : cx, cy, this.eyes, this.reach, this.state === LORD.CARRY)
     else this.cloth.reset()
     if (this.san > BEAT) {
-      this.beat += dt / (1.8 - 1.05 * this.san)
+      this.beat += dt / (1.8 - 1.05 * this.pulse)
       if (this.beat >= 1) {
         this.beat = 0
         this.beats++
@@ -695,10 +740,29 @@ export class Lord {
     } else this.beat = 1
   }
 
+  /** 陪在旁邊一起走：先加上船的速度，再慢慢靠到旁邊（一開始就衝過來再煞車的話，斗篷和觸手會整個往上翻） */
+  private escort(w: World, dt: number, cx: number, cy: number): void {
+    const s = w.sub
+    const q = Math.min(1, 2 * smoothstep(0, 1.6, w.t - this.since) * dt)
+    this.x += s.vx * dt + (cx + this.side * 34 - this.x) * q
+    this.y += s.vy * dt + (cy + 2 - this.y) * q
+    this.show += (1 - this.show) * q
+    this.reach += (1 - this.reach) * q
+  }
+
   /** 觸手伸出去幾成：瞄準的時候伸出來一截、慢慢往回繃，最後 SHOOT 秒越衝越快射到圈的中間；撲空了軟軟地縮回去 */
   private flex(t: number, dt: number): void {
     const u = t - this.actT
     if (this.state === LORD.GRAB) this.arm = 1
+    else if (this.state === LORD.FRAY) {
+      // 被一堆眼睛圍著：觸手亂揮，一下往這邊、一下往那邊
+      const v = t - this.feudT
+      const c = FLAIL[0] * v
+      const a = this.rnd(Math.floor(c), 51) * 2 * Math.PI
+      this.aimX = this.x + FLAIL[1] * Math.cos(a)
+      this.aimY = this.y - 4 + 0.75 * FLAIL[1] * Math.sin(a)
+      this.arm = Math.abs(Math.sin(Math.PI * c)) * smoothstep(FEUD.RING - 0.5, FEUD.RING, v) * (1 - smoothstep(FEUD.SNAP, FEUD.SNAP + 0.4, v))
+    }
     else if (this.state === LORD.STALK && this.act === ACT.AIM) {
       const to = 0.22 - 0.1 * smoothstep(0.45, 1, u / (this.lead - SHOOT))
       this.arm += (to - this.arm) * Math.min(1, 7 * dt)
@@ -731,8 +795,8 @@ export class Lord {
     this.side = w.sub.k < 0 ? -1 : 1
     this.x = cx + this.side * (w.viewW / 2 + OUT)
     this.y = cy - 40
-    this.vx = this.vy = 0
-    this.peekT = w.t + 3
+    this.vx = this.vy = this.rush = this.bold = 0
+    this.peekT = w.t + 1
     this.go(LORD.STALK, w.t)
   }
 
@@ -759,6 +823,25 @@ export class Lord {
     if (this.state !== LORD.STALK && this.state !== LORD.BACK) return
     this.swim(w, dt, cx, cy, back)
     this.watch(w, dt, cx, cy)
+    if (this.has) {
+      // 牠認出船上那顆眼睛了：不出手（使用者決定的：帶著眼睛就直接互助，不用解夢）。媽媽就在附近的話先等牠過來
+      this.act = ACT.NONE
+      const m = this.mom(w)
+      if (m && this.meets(w, m)) return this.brawl(w, m)
+      if (!this.near || !this.beside(w, cx)) return
+      if (m && Number.isNaN(this.waitT)) {
+        this.waitT = t
+        this.gem!.wail(t)
+      }
+      if (m && this.expects(m, t)) {
+        // 紅眼睛睜開，看著媽媽要來的那一邊
+        this.peekT = t - 1
+        this.seeX = m.ox
+        this.seeY = m.oy
+        m.lure(this.x, this.y, t)
+      } else if (!this.broken(w)) this.help(w)
+      return
+    }
     if (!back && !this.ram(w, cx, cy)) this.hunt(w, cx, cy)
     // 倒酒：按住才倒
     this.pouring = this.pour_ && this.canPour ? this.pouring + dt / POUR_T : 0
@@ -790,6 +873,11 @@ export class Lord {
     return ROOM
   }
 
+  /** 衝到旁邊了，兩邊都看得到對方 */
+  private beside(w: World, cx: number): boolean {
+    return this.seen && this.show > 0.8 && Math.abs(this.x - cx) < this.gap(w, true) + 12
+  }
+
   /** 牠想離船幾公尺：靠過來的時候越瘋越近，不然整隻退到畫面外面 */
   private gap(w: World, near: boolean): number {
     const half = w.viewW / 2
@@ -802,7 +890,7 @@ export class Lord {
     const s = w.sub
     // 一直沒機會出手（中間有岩石）：先走，換個地方再來
     if (this.act === ACT.NONE && t > this.peekT + PEEK_T) this.part(t)
-    this.near = !back && !this.broken(w) && t > this.peekT
+    this.near = !back && (this.has || !this.broken(w)) && t > this.peekT
     // 牠要你看到牠：從船頭那一邊來，船頭那邊有岩石擋著、另一邊比較空的話才從後面來。
     // 退到畫面外面、整隻隱進黑暗裡了才換邊（在眼前從船底下鑽過去的話，看得到卻撞不到）
     if (!this.near && this.show < 0.05 && Math.floor(t * 4) !== Math.floor((t - dt) * 4)) {
@@ -820,20 +908,27 @@ export class Lord {
     const gx = cx + this.side * this.gap(w, this.near)
     const gy = cy + 3 * Math.sin(t * 0.23 + 2) + 1.5 * Math.sin(t * 0.61)
     const dash = this.near && t - this.peekT < DASH_T
-    const vm = back ? 34 : dash ? DASH_V : this.near ? 11 + 5 * this.san : AWAY_V
-    // 兜帽全黑的時候：船慢慢靠過去牠會讓開；全速衝過去牠不躲、還迎上來（MEET）。
+    // 船跑掉了：越追越快；追上了自己慢慢鬆下來
+    const fled = this.near && this.act !== ACT.OPEN && (this.x - gx) * this.side > LAG
+    this.rush = fled ? Math.min(1, this.rush + dt / CHASE_T) : Math.max(0, this.rush - dt / CHASE_T)
+    const k = expo(3, this.rush)
+    const vm = back ? 34 : dash ? DASH_V : this.near ? CHASE_V[0] + (CHASE_V[1] - CHASE_V[0]) * k : AWAY_V
+    // 兜帽全黑的時候：船慢慢靠過去牠會讓開；全速衝過去牠不躲、還迎上來（MEET）。帶著牠的眼睛就不用撞了。
     // 睜著眼、退到畫面外面以後：船開多快牠就退多快。圈常常開在牠的反方向，要回頭才躲得掉，不能一回頭就撞進牠懷裡
     const toward = s.vx * this.side
     const open = this.near || this.seen
-    const charge = back || !open || !this.bare ? 0 : smoothstep(YIELD - 2, YIELD + 2, toward)
+    const charge = (this.charge = back || !open || !this.bare || this.has ? 0 : smoothstep(YIELD - 2, YIELD + 2, toward))
     const push = toward > 0 ? this.side * (this.near && this.bare ? Math.min(YIELD, toward) : toward) * (1 - charge) : 0
-    let wx = Math.max(-vm, Math.min(vm, 0.8 * (gx - this.x))) + push
+    // 追的時候先加上船逃走的速度：不然離得越近追得越慢，永遠差一截
+    const chase = dash ? 1 : k
+    const after = this.near && toward < 0 ? this.side * toward * chase : 0
+    let wx = Math.max(-vm, Math.min(vm, (0.8 + chase) * (gx - this.x) + after)) + push
     // 撲空了沒力，順著撲出去的勁往船這邊栽
     if (this.act === ACT.OPEN) wx = -this.side * 5
     wx += (-this.side * MEET - wx) * charge
-    // 上下跟得上船（井裡都在往上往下開），左右不跟：這樣才撞得到牠、也甩得開一下
+    // 上下一直跟著船（井裡都在往上往下開）
     const wy = s.vy + Math.max(-16, Math.min(16, 0.8 * (gy - this.y)))
-    const q = Math.min(1, (back || charge > 0.5 || (toward > 4 && !this.bare) ? 5 : this.near && !dash ? 1.8 : 3) * dt)
+    const q = Math.min(1, (back || charge > 0.5 || (toward > 4 && !this.bare) ? 5 : this.near && !dash ? 1.8 + 3 * k : 3) * dt)
     this.vx += (wx - this.vx) * q
     this.vy += (wy - this.vy) * q
     this.x += this.vx * dt
@@ -846,20 +941,14 @@ export class Lord {
   private feel(w: World, dt: number): void {
     const { t } = w
     if (Math.floor(t * 8) !== Math.floor((t - dt) * 8)) this.seen = this.shown(w)
-    const up = this.state === LORD.STALK && this.show > 0.3 && this.seen
+    const up = this.state === LORD.STALK && this.show > 0.3 && this.seen && !this.has
     this.hold = up && this.near ? Math.min(1, this.hold + dt / RAMP_T) : Math.max(0, this.hold - dt / RAMP_OFF)
-    const mad = 1 + GRUDGE * this.grudge
-    this.rate = up ? SEEN * mad * (RAMP[0] + RAMP[1] * this.hold * this.hold) : 0
     if (up) {
       this.lastUp = t
-      if (this.drinking || this.easing) this.gain = 0
-      this.san = Math.min(1, this.san + this.rate * dt)
-      this.gain += this.rate * dt
+      this.san = Math.min(1, this.san + SEEN * (1 + GRUDGE * this.grudge) * (RAMP[0] + RAMP[1] * this.hold * this.hold) * dt)
       this.top = Math.max(this.top, this.san)
     }
-    // 在畫面的邊邊一下看到、一下看不到：圖標多留半秒，不要一直閃
-    this.rising = t - this.lastUp < 0.5
-    this.drinking = this.easing = false
+    this.drinking = false
     // 船壞著、在修的時候停著不退：不然撞到船破反而是最好的休息
     if (t - this.lastUp > CALM_WAIT && this.san > 0 && !this.broken(w)) {
       if (this.booze > 0) {
@@ -867,10 +956,7 @@ export class Lord {
         this.san -= v
         this.booze = Math.max(0, this.booze - v / BOOZE_K)
         this.drinking = true
-      } else {
-        this.san -= EASE_IN * dt
-        this.easing = true
-      }
+      } else this.san -= EASE_IN * dt
       // 退到 0：牠跟丟了（剛被撞開的時候不算，那一段本來就不會來）
       if (this.san <= 1e-6) {
         if (this.top > READ && this.state === LORD.STALK) this.lose(t, REST_T)
@@ -880,7 +966,7 @@ export class Lord {
     if (this.san >= 1) this.full(w)
   }
 
-  /** 這一輪抓完了：退到黑暗裡，過一陣子再來；很瘋的時候不走了，馬上再來一輪 */
+  /** 抓到放手了、一直沒機會出手：退到黑暗裡，過一下子再來；很瘋的時候不走，馬上再來一輪 */
   private part(t: number): void {
     this.act = ACT.NONE
     this.peekT = this.san >= STAY ? t : t + (PEEK_GAP[0] + PEEK_GAP[1] * this.rnd(++this.peeks, 1)) * (1 - GAP_K * this.san)
@@ -926,7 +1012,13 @@ export class Lord {
     const { t } = w
     const u = t - this.actT
     if (this.act === ACT.OPEN) {
-      if (u > OPEN_T) this.part(t)
+      // 沒被撞：不走，爬起來再衝過去抓一輪，而且更大膽。船一直跑的話提早爬起來
+      if (u > OPEN_T || (u > RUN_T && -w.sub.vx * this.side > RUN_V)) {
+        this.act = ACT.NONE
+        this.actT = t
+        this.peekT = t - 0.01
+        this.bold++
+      }
       return
     }
     // 船壞了、離開井了：收手
@@ -935,15 +1027,15 @@ export class Lord {
       return
     }
     if (this.act === ACT.NONE) {
-      // 衝到旁邊、看得到船才出手
-      const there = this.seen && this.show > 0.8 && Math.abs(this.x - cx) < this.gap(w, true) + 12
+      // 衝到旁邊、看得到船才出手；兜帽還全黑、船已經衝過來了就迎上去（快撞到才睜開眼睛的話，看起來像騙人）
+      const there = this.beside(w, cx) && this.charge < 0.5
       if (!there || t - this.peekT < (this.met ? 0 : FIRST) || t - this.actT < READY) {
         if (!there) this.actT = t
         return
       }
       this.met = true
       this.nth = 0
-      this.combo = Math.min(COMBO_MAX, 1 + this.hits + (this.san > 0.6 ? 1 : 0) + (this.dark(w) ? 0 : 1))
+      this.combo = Math.min(COMBO_MAX, 1 + Math.min(1, this.hits) + this.bold + (this.san > 0.6 ? 1 : 0) + (this.dark(w) ? 0 : 1))
       this.aim(w, cx, cy)
       return
     }
@@ -1060,7 +1152,6 @@ export class Lord {
     this.act = ACT.NONE
     this.actT = this.grabT = t
     this.san = Math.min(1, this.san + GRAB_SAN)
-    this.gain += GRAB_SAN
     this.lastUp = t
     this.top = Math.max(this.top, this.san)
     w.held = true
@@ -1106,9 +1197,8 @@ export class Lord {
     this.ramT = w.t
     w.rammed(-n, v)
     // 撞下去人就清醒一截，馬上開始退（不用等 CALM_WAIT）
-    this.drop = this.san * RAM_EASE * RAM_FADE ** k
-    this.san -= this.drop
-    this.gain = this.hold = this.backT = 0
+    this.san -= this.san * RAM_EASE * RAM_FADE ** k
+    this.hold = this.backT = this.rush = this.bold = 0
     this.lastUp = -Infinity
     this.vx = 30 * n
     this.met = true
@@ -1133,7 +1223,7 @@ export class Lord {
     this.zoom = 1
     this.fullT = Infinity
     this.pupil = PUPIL[0]
-    this.rising = this.drinking = this.easing = false
+    this.drinking = false
     w.held = true
     w.jolt = Math.max(w.jolt, 1)
     this.place()
@@ -1155,7 +1245,7 @@ export class Lord {
     else if (this.show <= 0.02) this.grip = Math.min(1, this.grip + dt)
     // 越後面轉越快（照倍數加快，不是一直線）
     if (t > this.turnT && !won) this.needle = (this.needle + SPIN[0] * (SPIN[1] / SPIN[0]) ** this.prog * dt) % 1
-    // 時間越少，瞳孔越小、觸手越近、毛流得越快、越紅；按錯的那一下全部往船撲一下、整顆變紅，按對的那一下退開一點
+    // 時間越少，瞳孔越小、觸手越近、火燒得越快、越紅；按錯的那一下全部往船撲一下、整顆變紅，按對的那一下退開一點
     if (!won) this.used = Math.min(1, Math.max(0, (t - this.turnT) / (this.end - this.turnT)))
     const { used } = this
     const bad = Math.exp(-5 * (t - this.wrongT))
@@ -1170,18 +1260,9 @@ export class Lord {
       this.over = true
       this.san = 0
       this.from = this.press
-      this.go(this.fate || (this.spares(w) ? LORD.SHED : LORD.CRUSH), t)
+      // 是第幾分之幾秒結束的，每次不一樣
+      this.go(this.fate || (this.rnd(Math.floor(t * 60), 41) < CURSE_P ? LORD.CURSE : LORD.CRUSH), t)
     }
-  }
-
-  /**
-   * 沒解開：這次是項鍊變成千眼嗎（看是第幾分之幾秒結束的，每次不一樣）。
-   * 旁邊（直拿的時候是下面）沒有地方給牠衝、船本來就壞著（千眼不咬）的話一定是拍碎
-   */
-  private spares(w: World): boolean {
-    if (this.rnd(Math.floor(w.t * 60), 41) >= SHED_P || this.broken(w)) return false
-    if (w.viewH > w.viewW && w.terrain.sdfLoaded(this.tx, this.ty - 42) < 14) return false
-    return Math.max(this.room(w, 1), this.room(w, -1)) >= ROOM
   }
 
   /**
@@ -1200,40 +1281,6 @@ export class Lord {
     this.lookY = this.ty
     this.show = 0
     this.cloth.reset()
-  }
-
-  /** 項鍊斷掉，變成一隻千眼追過來；牠以後就住在這口井裡，離路線遠一點、四周是空的地方 */
-  private shed(w: World): void {
-    const { t } = w
-    const { tx, ty, side, pt } = this
-    const T = w.terrain
-    this.cutT = t
-    this.level.pointAt(this.level.within(w.sub.x, w.sub.y, this.well.s0, this.well.s1, Infinity), pt)
-    const x = pt.x
-    const y = pt.y + BODY_MID
-    let far = 0
-    for (let q = side, n = 0; n < 2; n++, q = -q) {
-      let d = 0
-      while (d < NEST && T.loadedAt(x + q * (d + 5), y) && T.sdf(x + q * (d + 5), y) > 11) d += 5
-      if (d > Math.abs(far)) far = q * d
-    }
-    this.adopt(x + Math.sign(far) * Math.max(0, Math.abs(far) - MID), y)
-    // 從墜子竄出來，往下（下面是岩石的話往上）繞一個弧，昂起頭對著船。手機直拿左右很窄，一直在船的下面
-    const px = this.x - side * CHARM[0]
-    const py = this.y + CHARM[1]
-    const v = T.sdfLoaded(tx + side * 36, ty - 22) > 9 ? -1 : 1
-    this.pet!.hatch(w.viewH > w.viewW
-      ? [px, py, px - side * 8, py - 16, tx - side * 12, ty - 60, tx - side * 8, ty - 37]
-      : [px, py, px - side * 4, py + 20 * v, tx + side * 37, ty + 26 * v, tx + side * 28, ty + 1], side, t)
-    w.jolt = Math.max(w.jolt, 0.4)
-  }
-
-  /** 多一隻千眼，窩在 (x, y)（剛變出來的、接著開的時候本來就有的） */
-  private adopt(x: number, y: number): void {
-    const { plan } = this.level
-    this.nest = [x, y]
-    this.pet = new Eyes(wellLair(plan, this.well, x, y), plan)
-    this.level.eyes.push(this.pet)
   }
 
   /** 換一格：開在指針前面，越後面越窄。頭尾都對齊刻度 */
@@ -1270,43 +1317,161 @@ export class Lord {
   }
 
   private win(w: World): void {
-    const { t } = w
-    const s = w.sub
     this.over = true
     this.san = 0
     w.held = false
     // 已經衝過瞳孔，四周全黑、只剩船：從這裡慢慢亮回來
     this.zoom = ZOOM
     this.veil = DARK
-    const { s1 } = this.well
-    const at = this.level.within(s.x, s.y, this.well.s0, s1, Infinity)
-    // 沒帶著眼睛、撞過牠：只放你走，看你一眼就轉身沉下去
-    if (!this.has || this.grudge > 0 || !(s1 - at > 60)) {
-      this.nod(w)
-      return
-    }
-    this.gem!.home(t + GIVE[0], GIVE[1], true)
-    this.level.pointAt(at, this.pt)
-    this.tow = { t: t + GIVE[0] + GIVE[1] + GIVE[2], T: 2 * TOW_R + (s1 - at) / TOW_V, R: TOW_R, s0: at, s1, ox: s.x - this.pt.x, oy: s.y - this.pt.y }
-    this.x = this.tx + this.side * 60
-    this.y = this.ty - 30
-    this.go(LORD.CARRY, t)
+    this.nod(w)
   }
 
+  /** 夢結束了：牠看你一眼就走 */
+  private nod(w: World): void {
+    this.appear(w, NOD)
+    this.stay = 0
+    this.go(LORD.LEAVE, w.t)
+  }
+
+  // ── 互助 ─────────────────────────────────────────────────────────
   /** 船上帶著項鍊缺的眼睛（還沒開始還） */
   private get has(): boolean {
     return this.gem !== null && this.gem.state === GEM.CARRY
   }
 
-  /** 夢結束了，不送船：牠看你一眼就走。帶著的眼睛照樣收回去 */
-  private nod(w: World): void {
-    this.appear(w, NOD)
-    this.stay = 0
-    if (this.has) {
-      this.gem!.home(w.t + TAKE[0], TAKE[1])
-      this.stay = TAKE[2]
+  // ── 媽媽來了（feud.ts）───────────────────────────────────────────
+  /** 小孩的媽媽醒著，就在附近 */
+  private mom(w: World): Eyes | null {
+    const m = this.gem!.mother(w)
+    return m && (m.loose || m.tailing) && m.near < FEUD_NEAR ? m : null
+  }
+
+  /** 正在等媽媽過來：不出手，紅眼睛睜著 */
+  private waiting(t: number): boolean {
+    return this.state === LORD.STALK && this.has && t - this.waitT < FEUD_WAIT.MAX
+  }
+
+  /** 媽媽趕得到嗎：才剛叫牠，還不知道；或牠正衝過來，照現在的速度來得及 */
+  private expects(m: Eyes, t: number): boolean {
+    const u = t - this.waitT
+    return u < FEUD_WAIT.FIRST || (m.eta < FEUD_WAIT.ETA && u + m.eta < FEUD_WAIT.MAX)
+  }
+
+  /** 媽媽看到牠了：頭游進畫面裡（在外面就開打的話，看不到牠尖叫、炸開）或已經很近，中間沒有岩石 */
+  private meets(w: World, m: Eyes): boolean {
+    if (this.show < 0.6 || !this.seen) return false
+    const dx = m.x - this.x
+    const dy = m.y - this.y
+    const d = Math.hypot(dx, dy)
+    if (d > FEUD_R || (d > 45 && !(Math.abs(m.x - w.cam.x) < w.viewW / 2 - 6 && Math.abs(m.y - w.cam.y) < w.viewH / 2 - 4))) return false
+    for (let s = 30; s < d; s += 6) if (w.terrain.sdfLoaded(this.x + (dx * s) / d, this.y + (dy * s) / d) < 0) return false
+    return true
+  }
+
+  /** 媽媽撲過來了：這一關牠不會再來 */
+  private brawl(w: World, m: Eyes): void {
+    const { t } = w
+    this.foe = m
+    this.over = true
+    this.feudT = t
+    this.dropT = t + FEUD.SNAP
+    this.dropX = NaN
+    this.fx = this.x
+    this.fy = this.y
+    this.side = this.x < this.tx ? -1 : 1
+    m.rage(this.x, this.y, t)
+    w.jolt = Math.max(w.jolt, 0.5)
+    this.go(LORD.FRAY, t)
+  }
+
+  /** 被圍攻：滑停、被咬得搖來晃去，項鍊斷掉就轉身逃走。媽媽在項鍊掉下去的地方聚起來，小孩飛過去 */
+  private fray(w: World, dt: number): void {
+    const u = w.t - this.feudT
+    const m = this.foe!
+    this.san = Math.max(0, this.san - 0.3 * dt)
+    const k = Math.exp(-4 * dt)
+    this.vx *= k
+    this.vy *= k
+    this.fx += this.vx * dt
+    this.fy += this.vy * dt
+    const f = u - FEUD.SNAP - 0.3
+    if (f > 0 && this.show === 0) this.arm = 0
+    else if (f > 0) {
+      this.fx += this.side * (ROUT[0] + ROUT[1] * f * f) * dt
+      this.fy -= (4 + 16 * f) * dt
+      if (f > 0.5 * ROUT_T) this.show = Math.max(0, this.show - (2 * dt) / ROUT_T)
+    } else this.show = Math.min(1, this.show + 2 * dt)
+    const hurt = smoothstep(FEUD.RING - 0.4, FEUD.RING + 0.8, u) * (1 - smoothstep(FEUD.SNAP, FEUD.SNAP + 0.4, u))
+    this.x = this.fx + TOSS[0] * hurt * (Math.sin(11 * u) + 0.5 * Math.sin(17 * u + 1))
+    this.y = this.fy + TOSS[1] * hurt * (Math.sin(13 * u + 2) + 0.4 * Math.sin(7 * u))
+    // 先瞪著媽媽，再追著繞來繞去的那一堆看
+    const q = smoothstep(FEUD.FLY, FEUD.RING, u)
+    this.seeX = u < FEUD.FLY ? m.x : this.x + 40 * Math.cos(4.2 * u) * q + (m.x - this.x) * (1 - q)
+    this.seeY = u < FEUD.FLY ? m.y : this.y + 16 * Math.sin(2.9 * u) * q + (m.y - this.y) * (1 - q)
+    if (hurt > 0.4 && Math.floor(2.4 * u) !== Math.floor(2.4 * (u - dt))) w.jolt = Math.max(w.jolt, 0.2 + 0.15 * hurt)
+    // 圍著牠轉；項鍊斷掉就鬆開牠，全部繞到項鍊那裡
+    let ox = this.fx - 4 * this.side
+    let oy = this.fy - 3
+    if (u >= FEUD.SNAP) {
+      if (Number.isNaN(this.dropX)) {
+        this.mobX = ox
+        this.mobY = oy
+        this.snap(w, m)
+      }
+      const v = u - FEUD.SNAP
+      const e = smoothstep(0.1, 1.3, v)
+      ox = this.mobX + (this.dropX + fallX(v, this.goX) - this.mobX) * e
+      oy = this.mobY + (this.dropY + fallY(v, this.goY) - this.mobY) * e
     }
-    this.go(LORD.LEAVE, w.t)
+    m.mobbing(ox, oy)
+    if (u > FEUD.GULP + 0.1 && this.gem!.state === GEM.CARRY) this.gem!.join(w.t)
+    // 船自己開走了就不用再看
+    this.lean = this.side * LEAN * smoothstep(0.1, 1.2, u) * (1 - smoothstep(FEUD.WHOLE + 0.8, FEUD.END, u)) * (1 - smoothstep(55, 110, Math.hypot(ox - this.tx, oy - this.ty)))
+    if (u < FEUD.END) return
+    this.foe = null
+    this.lean = this.show = 0
+    this.go(LORD.DONE, w.t)
+  }
+
+  /** 項鍊斷掉：在哪裡掉的、媽媽要在哪裡聚起來（離船遠一點，四周要夠空） */
+  private snap(w: World, m: Eyes): void {
+    this.dropX = this.x - this.side * CHARM[0]
+    this.dropY = this.y + CHARM[1]
+    const tall = w.viewH > w.viewW ? 2 : 0
+    for (let k = 4; k >= 0; k--) {
+      this.goX = (this.side * REGROUP[tall] * k) / 4
+      this.goY = (REGROUP[tall + 1] * k) / 4
+      if (w.terrain.sdfLoaded(this.dropX + this.goX, this.dropY + this.goY) > 15) break
+    }
+    m.regroup(this.dropX + this.goX, this.dropY + this.goY, -this.side)
+    w.jolt = Math.max(w.jolt, 0.7)
+  }
+
+  /** 牠認出船上那顆眼睛：收下來，整條項鍊亮起來，再把船送到井的另一頭（快到井底的話收下就走） */
+  private help(w: World): void {
+    const { t } = w
+    const { s0, s1 } = this.well
+    this.over = true
+    if (s1 - this.level.within(w.sub.x, w.sub.y, s0, s1, Infinity) > NIGH) {
+      this.gem!.home(t + GIVE[0], GIVE[1], true)
+      this.towT = t + GIVE[0] + GIVE[1] + GIVE[2]
+      this.go(LORD.CARRY, t)
+    } else {
+      this.gem!.home(t + TAKE[0], TAKE[1], true)
+      this.stay = TAKE[2]
+      this.go(LORD.LEAVE, t)
+    }
+  }
+
+  /** 開始送：從船現在停的地方 */
+  private haul(w: World): void {
+    const { t } = w
+    const s = w.sub
+    const { s0, s1 } = this.well
+    const at = this.level.within(s.x, s.y, s0, s1, Infinity)
+    this.level.pointAt(at, this.pt)
+    this.towT = Infinity
+    this.tow = { t, T: 2 * TOW_R + (s1 - at) / TOW_V, R: TOW_R, s0: at, s1, ox: s.x - this.pt.x, oy: s.y - this.pt.y }
   }
 
   // ── 假的東西 ─────────────────────────────────────────────────────
@@ -1374,7 +1539,8 @@ export class Lord {
         if (this.peekT > now) this.peekT = Math.max(now, this.peekT - LURE)
       }
     }
-    const n = Math.floor(9 * (this.san - 0.1))
+    // 夢沒有醒的時候只有燒著的是假的，沒在燒的都是真的：不要再混進別的假的
+    const n = this.curse.on ? 0 : Math.floor(9 * (this.san - 0.1))
     for (let k = 0; k < n; k++) {
       const h = p.id * 8 + k
       const a = this.rnd(h, 31) * 2 * Math.PI
@@ -1406,10 +1572,12 @@ export class Lord {
 
   // ── 存檔、除錯 ───────────────────────────────────────────────────
   save(): LordSave {
+    const G = this.gem?.state ?? GEM.HOME
+    // 正飛回墜子、媽媽正在趕走牠：當成已經做完了
+    const gem = this.state === LORD.FRAY ? GEM.KIN : G === GEM.FLY ? GEM.BACK : G === GEM.TAKEN ? GEM.HOME : G
     return {
       san: this.san, booze: this.booze, grudge: this.grudge, over: this.over, hits: this.hits,
-      ...(this.gem && this.gem.state !== GEM.HOME ? { gem: this.gem.state === GEM.FLY ? GEM.BACK : this.gem.state } : {}),
-      ...(this.nest ? { nest: this.nest } : {}),
+      ...(gem !== GEM.HOME ? { gem } : {}),
     }
   }
 
@@ -1422,26 +1590,27 @@ export class Lord {
     this.met = p.grudge > 0
     this.over = p.over
     if (p.gem) this.gem?.load(p.gem)
+    if (p.gem === GEM.KIN) for (const e of this.level.eyes) if (e.lair === this.gem?.lair) e.feed()
     this.state = p.over ? LORD.DONE : LORD.AWAY
-    if (p.nest) {
-      this.cutT = -Infinity
-      this.adopt(p.nest[0], p.nest[1])
-    }
   }
 
   /**
-   * 除錯（?lord=）：1 井口，不動；2 牠已經在旁邊、san 三成；3 快滿了；4 直接解夢；5 帶著項鍊缺的眼睛解開了、送船；6 撞中過兩次了（再一次就逃走）；
-   * 直接從夢的最後開始：7 沒解開，項鍊變成千眼、8 沒解開，船被拍碎（7、8 還有兩秒，不要按）、9 解開了，放你走；
-   * 10 守著眼睛的千眼的洞口（有眼睛的關卡才有）、11 帶著眼睛在井口
+   * 除錯（?lord=）：1 井口，不動；2 牠已經在旁邊、san 三成；3 快滿了；4 直接解夢；5 帶著項鍊缺的眼睛遇到牠、送船；6 撞中過兩次了（再一次就逃走）；
+   * 直接從夢的最後開始：7 沒解開，夢沒有醒、8 沒解開，船被拍碎（7、8 還有兩秒，不要按）、9 解開了，放你走；
+   * 10 千眼的育嬰房的洞口（有小孩的關卡才有）、11 帶著小孩在井口、12 帶著小孩遇到牠，媽媽正從後面衝過來（有小孩的關卡才有）、
+   * 13 跟 7 一樣，在井的出口前面
    */
   debug(w: World, k: number): void {
     if (k === 5 || k === 11) (this.gem ??= new Gem(null)).give()
-    if (!(k >= 2 && k < 10)) return
+    if (k === 12) this.staged(w)
+    if (!((k >= 2 && k < 10) || k === 12 || k === 13)) return
     const s = w.sub
     // 還沒走第一步，先說船在哪裡：送船從船的旁邊開始（不然牠從三百多公尺外飛過來，斗篷整個翻掉）
     this.tx = s.x - 1.6 * s.k
     this.ty = s.y + BODY_MID
     this.rise(w, s.x, s.y + BODY_MID)
+    // 從黑暗裡衝出來的時候才認出那顆眼睛
+    if (k === 5 || k === 12) return
     this.y += 40
     this.san = k === 3 ? 0.92 : 0.3
     this.x = s.x + this.side * this.gap(w, true)
@@ -1449,20 +1618,29 @@ export class Lord {
     this.show = 1
     if (k === 3) this.booze = 0
     if (k === 6) this.grudge = this.hits = 2
-    if (k === 4 || k === 5) this.sleep(w, false)
-    if (k === 5) this.win(w)
+    if (k === 4) this.sleep(w, false)
     if (!(k >= 7)) return
     this.sleep(w, false)
     this.show = 0
     this.veil = this.grip = this.mid = 1
     this.end = w.t + 2
     this.turnT = this.end - DREAM_T
-    this.fate = k === 7 ? LORD.SHED : LORD.CRUSH
+    this.fate = k === 7 || k === 13 ? LORD.CURSE : LORD.CRUSH
     this.prog = 0.6
     this.place()
     if (k === 9) {
       this.prog = 1
       this.fullT = w.t + 0.3
     }
+  }
+
+  /** 媽媽已經追過來了，就在船後面的水路上 */
+  private staged(w: World): void {
+    const m = this.gem?.mother(w)
+    if (!m) return
+    this.gem!.give()
+    const { pt } = this
+    this.level.pointAt(this.level.within(w.sub.x, w.sub.y, this.well.s0, this.well.s1, Infinity) - 150, pt)
+    m.stage(pt.x, pt.y + BODY_MID, w.sub.x, w.sub.y + BODY_MID, w.t)
   }
 }

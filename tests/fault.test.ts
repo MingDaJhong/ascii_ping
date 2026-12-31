@@ -1,6 +1,6 @@
 /**
  * 故障與緊急搶修（core/fault.ts、World）：每一種都修得好、修法要真的照規則按、惡化、公平（同時最多兩種、修好隔一陣子才會再來）、
- * 冰封、撞擊的嚴重程度分佈、海流扳舵、被大火山噴穿（直接進水斷電，只剩修洞）、被千眼咬滿三口（補兩輪）、
+ * 冰封、撞擊的嚴重程度分佈、海流扳舵、被大火山噴穿（直接進水斷電，只剩修洞）、被怪物打壞（焊完還要轉緊水密門的手輪）、
  * 撞岩壁的損傷（不會消退、滿了破洞）、破洞三處（焊點、進度）、進水往下沉、兩成半斷電沉到底以後一樣修得好（點火碼、發動）、
  * 船底跟船殼分開（熱泉、火山從下面噴的扣船底，滿了裂開三條縫，比船殼的好修、進水慢）、
  * 一次只修一種、帶電的礦石充電壓（滿了過載斷電、輸入開機碼、開機以後聲納重新啟動；剛好破洞斷電的話跟點火合併）。
@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import {
   BOOT_H, BOOT_LOCK, BOOT_N, BOOT_ROUNDS, BOOT_W, breachSev, CRACK_PASS, DONE_SHOW, FAULT, Faults, FLOOD_T, HOLE_PASS, IGN_T, impactFault, JAM_WORSEN, KEY_ORDER, LOW_LEAK,
   MAUL_ROUNDS, MAX_ACTIVE, NEED_ICE, NEED_TANGLE, POWER_T, QTE_T, NEED_PROP, PROP_K, REARM, SEQ_KEYS, SEQ_N, SPIN_OVER, SPIN_T, SPIN_W, SPOT_LEAK, SPOTS, TANGLE_WORSEN,
-  WELD_EARLY, WELD_LATE, WELD_MAX, WELD_MIN, WELD_SURGE, WELD_T, WELD_W, type FaultKey,
+  WELD_EARLY, WELD_LATE, WELD_MAX, WELD_MIN, WELD_SURGE, WELD_T, WELD_W, WHEEL_N, WHEEL_SLIDE, WHEEL_V, WHEEL_W, type FaultKey,
 } from '../src/core/fault'
 import { hazardAt, newHaz, newVolcNow, volcNow } from '../src/core/level/env'
 import { RouteBot } from '../src/core/level/level'
@@ -1258,8 +1258,8 @@ describe('故障：被大火山噴穿（直接進水 100%，只剩修洞一件�
   })
 })
 
-describe('故障：被千眼咬滿三口（跟噴穿一樣灌滿水、斷電，可是要補兩輪：修更久才像 Boss，使用者要的）', () => {
-  /** 一直補（抓時機抓準），補到第 n 處為止 */
+describe('故障：被怪物打壞（千眼咬滿三口、井主拍碎：跟噴穿一樣灌滿水、斷電，可是焊完還要轉手輪。修更久才像打輸了 Boss，使用者要的）', () => {
+  /** 一直補（抓時機抓準；後半段的手輪也是空白鍵），補到第 n 處為止 */
   const weld = (w: World, n: number): void => {
     const F = w.faults
     const end = w.t + 200
@@ -1287,7 +1287,7 @@ describe('故障：被千眼咬滿三口（跟噴穿一樣灌滿水、斷電，�
     expect(w.blackout).toBe(true)
   })
 
-  it('補完三處，別的地方又裂開三處：一共補 6 處（編號接著算、進度不會退回去）；都補好才點火', () => {
+  it('焊完三處，別的艙又裂開：不再焊，改成把水密門的手輪轉緊、鎖上六根門栓（一樣的事不做兩次，使用者要的）；進度接著算、不會退回去，都鎖好才點火', () => {
     const w = sea({})
     const F = w.faults
     w.bitten(1, 0, true)
@@ -1300,12 +1300,12 @@ describe('故障：被千眼咬滿三口（跟噴穿一樣灌滿水、斷電，�
       expect(F.prog[FAULT.BREACH]).toBeGreaterThanOrEqual(last)
       last = F.prog[FAULT.BREACH]
       at.push(`${F.spotU[n % SPOTS].toFixed(2)},${F.spotV[n % SPOTS].toFixed(2)}`)
-      expect(F.igniting).toBe(false)
+      expect([F.igniting, F.wheel]).toEqual([false, n >= SPOTS])
       weld(w, n + 1)
     }
     // 第二輪的洞在別的地方
     expect(new Set(at).size).toBe(MAUL_ROUNDS * SPOTS)
-    expect(F.igniting).toBe(true)
+    expect([F.igniting, F.wheel, F.bolts]).toEqual([true, false, WHEEL_N])
     ignite(w)
     run(w, 1)
     expect(F.has(FAULT.BREACH)).toBe(false)
@@ -1315,6 +1315,117 @@ describe('故障：被千眼咬滿三口（跟噴穿一樣灌滿水、斷電，�
     w.debugFault('breach')
     expect(F.has(FAULT.BREACH)).toBe(true)
     expect(F.rounds).toBe(1)
+  })
+
+  /** 只有手輪：前半段當成焊完了 */
+  const dial = (seed: number): Faults => {
+    const F = new Faults(seed)
+    F.wreck(10, MAUL_ROUNDS)
+    F.dark = true
+    for (let k = 0; k < SPOTS; k++) F.hit(FAULT.BREACH, 10)
+    expect([F.wheel, F.bolts]).toEqual([true, 0])
+    return F
+  }
+  /** 等指針掃進亮的那一段，回傳那時候 */
+  const sweep = (F: Faults, t0: number): number => {
+    let t = t0
+    while (!F.qteIn(t) && t < t0 + 6) t += 1 / 120
+    expect(F.qteIn(t)).toBe(true)
+    return t
+  }
+
+  it('手輪：指針掃進亮的那一段就按，鎖上一根換另一邊轉、更快、亮的那一段更窄，最後兩根那一段自己還會滑；全部鎖好就等點火', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const F = dial(seed)
+      let t = 10
+      let [dir, v, wide] = [-1, 0, 1]
+      for (let n = 0; n < WHEEL_N; n++) {
+        expect([F.bolts, Math.sign(F.wheelV)]).toEqual([n, -dir])
+        dir = -dir
+        expect(Math.abs(F.wheelV)).toBeGreaterThan(v)
+        expect(F.wheelW).toBeLessThan(wide)
+        v = Math.abs(F.wheelV)
+        wide = F.wheelW
+        // 滑過來，不是滑走
+        if (n >= WHEEL_SLIDE[0]) expect(F.wheelD * dir).toBeLessThan(0)
+        else expect(Math.abs(F.wheelD)).toBe(0)
+        // 換了方向，要來得及看：過一下子才掃到
+        const at = sweep(F, t)
+        expect(at - t).toBeGreaterThan(n === 0 ? 1 : 0.4)
+        t = at + 0.02
+        expect(F.press('space', t)).toBe(true)
+      }
+      expect(v).toBeCloseTo(WHEEL_V[1], 5)
+      expect(wide).toBeCloseTo(WHEEL_W[1], 5)
+      expect([F.wheel, F.igniting, F.bolts]).toEqual([false, true, WHEEL_N])
+    }
+  })
+
+  it('手輪按錯：彈開一根、一下子不能按，退回那一根的樣子；第一根都還沒鎖的話沒得彈，不會退回去焊；水不會灌得更快', () => {
+    const F = dial(3)
+    // 還沒掃到就按
+    F.press('space', 10.1)
+    expect([F.bolts, F.round, F.wheel]).toEqual([0, MAUL_ROUNDS, true])
+    expect(F.qteLock).toBeGreaterThan(10.3)
+    let t = 10.1
+    for (let n = 0; n < 3; n++) F.press('space', (t = sweep(F, t) + 0.02))
+    expect(F.bolts).toBe(3)
+    const [p, dir, v] = [F.prog[FAULT.BREACH], Math.sign(F.wheelV), Math.abs(F.wheelV)]
+    F.press('space', t + 0.1)
+    expect(F.bolts).toBe(2)
+    expect(F.prog[FAULT.BREACH]).toBeLessThan(p)
+    expect(Math.sign(F.wheelV)).toBe(dir)
+    expect(Math.abs(F.wheelV)).toBeLessThan(v)
+    expect(F.surge).toBe(0)
+    // 鎖住的時候按的不算
+    F.press('space', t + 0.2)
+    expect(F.bolts).toBe(2)
+  })
+
+  it('手輪：手感不好的人也修得完（按錯越多次越寬、越慢），手感好的人快很多', () => {
+    /** 看準亮的那一段的中間按，手會早晚 err 秒；回傳鎖好六根要幾秒 */
+    const turn = (seed: number, err: number): number => {
+      const F = dial(seed)
+      let sd = 1000 + 7919 * seed
+      const rnd = (): number => (sd = (sd * 48271) % 2147483647) / 2147483647
+      let [t, ready, due] = [10, 10.45, Infinity]
+      while (F.wheel && t < 200) {
+        t += 1 / 60
+        if (due === Infinity && t >= ready && t >= F.qteLock) {
+          const left = ((((F.wheelW / 2 - F.wheelPast(t)) % 1) + 1) % 1) / Math.abs(F.wheelV - F.wheelD)
+          // 不到 0.2 秒就掃到的來不及反應，等下一圈
+          if (left > 0.2) due = t + left + err * Math.sqrt(-2 * Math.log(rnd())) * Math.cos(2 * Math.PI * rnd())
+          else ready = t + left + 0.1
+        }
+        if (t < due) continue
+        const n = F.bolts
+        F.press('space', t)
+        due = Infinity
+        ready = t + (F.bolts > n ? 0.22 : 0.5)
+      }
+      return t - 10
+    }
+    const all = (err: number): number[] => Array.from({ length: 60 }, (_, k) => turn(k + 1, err)).sort((a, b) => a - b)
+    const [good, bad] = [all(0.03), all(0.11)]
+    expect(good[30]).toBeLessThan(10)
+    expect(bad[30]).toBeGreaterThan(1.3 * good[30])
+    // 最慢的一次也不會卡在這裡
+    expect(bad[59]).toBeLessThan(60)
+  })
+
+  it('被大火山噴穿的只要焊，沒有手輪', () => {
+    const w = sea({})
+    w.debugFault('wreck')
+    run(w, 1)
+    expect(w.faults.rounds).toBe(1)
+    let wheel = false
+    const end = w.t + 60
+    while (!w.faults.igniting && w.t < end) {
+      if (w.faults.qteIn(w.t)) w.press('space')
+      w.step(1 / 60)
+      wheel ||= w.faults.wheel
+    }
+    expect([w.faults.igniting, wheel]).toEqual([true, false])
   })
 
   it('修好一半的時候被大火山噴到：不會少一輪，也不會重來', () => {
@@ -1341,7 +1452,7 @@ describe('故障：被千眼咬滿三口（跟噴穿一樣灌滿水、斷電，�
     expect(w.dent).toBe(PLATE_LEFT)
   })
 
-  it('自動駕駛（RouteBot）也會補兩輪、點火；比被火山噴穿久，但不會修不好', () => {
+  it('自動駕駛（RouteBot）也會焊、轉手輪、點火；比被火山噴穿久，但不會修不好', () => {
     const fix = (how: string): number => {
       const w = new World(1, 0, { ...planLevel(1), volcanoes: [], lairs: [] })
       w.autoPing = false

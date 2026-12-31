@@ -22,13 +22,15 @@
 import { SX, SY } from '../../core/field'
 import { MAT_COUNT } from '../../core/grid'
 import { DOTS0, GLYPHS, glyphOfCode, type HiLook, type HiStyle } from '../../core/hifi'
-import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, EMI_HZ, envOf, LUME_K, lumeK, makeAim, PL_DRIFT, PL_K, viewOf, type View } from '../../core/render'
+import { aimBeam, BEAM_RAYS, chargeNear, CHG_HZ, CHG_VEIN, cryAmp, EMI_HZ, envOf, LUME_K, lumeK, makeAim, PL_DRIFT, PL_K, viewOf, type View } from '../../core/render'
 import { BOMBS, EMBERS, EnvFrame, FOG_F, NCLIFF, NCRATE, NFLOE, NLUME, NVEIL, NVENT, NVOLC, NZONE, SHAFT_F, STREAK_F } from '../../core/level/env'
 import { type Eyes, NEYE } from '../../core/level/eyes'
-import { EYES_MAX, EYES_TEX, eyesIn, eyesLum, packEyes } from '../../core/level/eyeskin'
+import { EYES_MAX, EYES_TEX, eyesIn, eyesLum, layerOf, packEyes } from '../../core/level/eyeskin'
+import { cryR } from '../../core/level/gem'
 import { puffsFor, SITES } from '../../core/level/rock'
 import { FC, FR, HC, HR } from '../../core/level/lordcloth'
 import { DreamFrame, dreamOf } from '../../core/level/dreamskin'
+import { curseOf } from '../../core/level/curseskin'
 import { LORD_TEX, LordPose, lordIn, NLOOK, NSEG, packLord } from '../../core/level/lordskin'
 import { type Look, NE, NV, packRune, packYiwen, PARTS, RUNE0, RUNE_N, RUNE_ROW, RUNE_TEX, YW_TEX, yiwenIn, yiwenLum } from '../../core/level/yiwenskin'
 import { FROST_N, FROST_TILE, ICE_Q } from '../../core/level/ice'
@@ -211,6 +213,7 @@ export class GpuRenderer {
   private readonly lordPose = new LordPose()
   private readonly dream = new DreamFrame()
   private readonly dr = new Float32Array(16)
+  private readonly cu = new Float32Array(12)
   /** 哪幾個外星字的小圖傳過了 */
   private readonly runeUp = new Uint8Array(RUNE_N)
   private readonly runeBuf = new Float32Array(RUNE_TEX * 4)
@@ -755,7 +758,7 @@ export class GpuRenderer {
       d[4 * (AT_BUBBLE + n) + 3] = Math.min(1, (bu.life[n] - bu.age[n]) / 0.6)
     }
     const nEyes = eyesIn(w, x0, x0 + viewW, y0 - viewH, y0, this.eyes)
-    for (let n = 0; n < nEyes; n++) packEyes(this.eyes[n], eyesLum(w, this.eyes[n]), x0, d, AT_EYES + n * EYES_TEX)
+    for (let n = 0; n < nEyes; n++) packEyes(this.eyes[n], eyesLum(w, this.eyes[n]), x0, d, AT_EYES + n * EYES_TEX, layerOf(this.eyes, n))
     const alien = yiwenIn(w, x0, x0 + viewW, y0 - viewH, y0)
     if (alien) {
       packYiwen(alien, yiwenLum(w), t, mps, x0, d, AT_ALIEN)
@@ -858,9 +861,13 @@ export class GpuRenderer {
     pf.f4('u_nbPl', Math.floor(p1), p1 - Math.floor(p1), Math.floor(p2), p2 - Math.floor(p2))
     pf.f2('u_plY', Math.floor(py), py - Math.floor(py))
     pf.f('u_wf', Math.max(0.2, 1.1 * mps))
+    const kid = w.level?.lord?.gem
+    if (kid) pf.f4('u_cry', kid.cx - x0, kid.cy, cryR(t - kid.cryT), cryAmp(kid, t))
+    else pf.f4('u_cry', 0, 0, 0, 0)
+    pf.v4('u_cu', curseOf(w, x0, this.cu))
     // 發光的路標
     const nl = x0 * LUME_K
-    pf.i('u_nLume', E.nLume).v4('u_lume', this.eu.lume).f('u_lumeK', lumeK(E.dark)).f2('u_nbLume', Math.floor(nl), nl - Math.floor(nl))
+    pf.i('u_nLume', E.nLume).i('u_nest', E.nest ? 1 : 0).v4('u_lume', this.eu.lume).f('u_lumeK', lumeK(E.dark)).f2('u_nbLume', Math.floor(nl), nl - Math.floor(nl))
     const pose = w.pose()
     pf.f2('u_sub', pose.x - x0, pose.y)
     pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
@@ -982,7 +989,7 @@ export class GpuRenderer {
     dr[7] = D.pupil
     dr[8] = D.flow
     dr[9] = D.rage
-    dr[10] = D.sway
+    dr[10] = D.char
     dr[11] = dark ? 1 : 0
     dr[12] = D.zoom
     pk.v4('u_dr', dr)
@@ -1130,6 +1137,7 @@ export class GpuRenderer {
       u.lume[4 * k] = L.x - x0
       u.lume[4 * k + 1] = L.y
       u.lume[4 * k + 2] = L.r
+      u.lume[4 * k + 3] = L.kin!
     }
     return E
   }

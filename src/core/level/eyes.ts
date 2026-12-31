@@ -7,6 +7,8 @@
  *   - 睡著的時候第一聲讓牠睜開眼睛（STIR，黃色）、游去聲音那裡找船：安靜、關燈的話牠找一陣子就回去睡；
  *     再吵一次、看到燈 LAMP_T 秒，牠才追過來咬
  *   - 螺旋槳：開越快越吵（noiseOf），慢慢開聽不到；升降是壓艙水，沒有聲音；撞到岩壁很大聲
+ *   - 聲音會被岩石擋住（使用者要的：隔著地板的洞也被牠聽到，追上來咬）：聲納的波掃不到牠就聽不到，螺旋槳、撞擊隔著岩石變小聲（ROCK_K）
+ *   - 只有牠的小孩的叫聲不管岩石（called）：船帶著小孩撞到岩壁，媽媽在地圖的哪裡都聽得到，別隻要在 RANGE 公尺以內
  *   - 牠游去「聲音發出來的地方」，不是你現在的地方：發一次聲納就離開，牠會撲空，在那裡找一陣子才回去睡
  *   - 只有閉著眼睛睡著才看不到燈；眼睛一張開就看得到探照燈（LAMP_R，中間沒有岩石擋住），要關燈才躲得掉
  *   - 追出地盤以後，只要還看得到船就繼續跟；看不到了才放棄
@@ -22,7 +24,12 @@
  *     這段時間牠也看得到船在動（seenV：動得越快越遠看得到），停著的話從旁邊游過去也不會發現
  *
  * 身體照牠游過的路擺（像一列車）：頭在前面，泡泡一顆一顆跟在後面，轉彎的時候跟著彎，才塞得進通道。
- * 還有一種是井主的項鍊變的（hatch，lord.ts 的 shed）：沒解開牠的夢，項鍊斷掉聚成一隻，之後跟別隻一樣，住在井裡。
+ *
+ * 有小孩的那一隻（gem.ts）：小孩被帶走，先半睜開眼睛瞄一下又睡了（rob），MISS_T 秒以後才發現不見了，尖叫著衝出來找（miss）。
+ * 小孩還在船上的時候牠不回窩裡睡，找遍整張地圖（TRIP，使用者決定的，2026-12-31），每一種速度都更快、更不容易跟丟（WRATH）；
+ * 躲的方法一樣：停下來、關燈、不發聲納。剛衝出來的時候牠在找小孩、還不知道有船（blank）：慢慢開從旁邊過去也不會被發現，
+ * 聽到聲音（小孩叫、螺旋槳、聲納）、看到燈才開始找船。
+ * 追到井主那裡的話把牠趕走（feud.ts）：炸開成一堆眼睛圍著牠咬、搶回整條項鍊，變大一圈，這一關不再理船（sated）
  *
  * 決定性：只看世界的時間、雜湊。每一步不配置記憶體
  */
@@ -33,15 +40,16 @@ import { HITBOX, toWorld } from '../sub'
 import type { Terrain } from '../terrain'
 import type { World } from '../world'
 import { hazardAt, newHaz } from './env'
+import { BIG, FEUD, growth, looseness, orbitAt } from './feud'
 import { type Lair, MID } from './lair'
 import { BODY_MID, type LevelPlan } from './plan'
 
 /**
  * 睡著、被吵到（睜開幾隻眼睛看過來）、醒過來、游過去撞、在附近找（巡邏）、游回窩、
  * 只剩一隻小眼睛跟著船、小眼睛跟丟了在附近遊蕩、散掉、不在、重新聚起來、被異文的念力抓著、被消滅了（不會再回來）、
- * 正從井主的項鍊裡竄出來
+ * 炸開成一堆眼睛圍著井主（feud.ts）
  */
-export const EYE = { SLEEP: 0, STIR: 1, WAKE: 2, HUNT: 3, SEARCH: 4, HOME: 5, TAIL: 6, ROAM: 7, BURST: 8, AWAY: 9, BACK: 10, HELD: 11, DEAD: 12, HATCH: 13 } as const
+export const EYE = { SLEEP: 0, STIR: 1, WAKE: 2, HUNT: 3, SEARCH: 4, HOME: 5, TAIL: 6, ROAM: 7, BURST: 8, AWAY: 9, BACK: 10, HELD: 11, DEAD: 12, SWARM: 13 } as const
 /** 心情（眼睛的顏色）：沒發現、在找、聽到了 */
 export const MOOD = { CALM: 0, WARY: 1, HOT: 2 } as const
 
@@ -88,8 +96,8 @@ const SQUASH = [0.55, 0.45, 0.35]
 const KILL_T = 0.9
 const KILL_FAR = 1.5
 const BACK_T = 2.4
-/** 去聲音那裡最多幾秒（被地形卡住的保險） */
-const HUNT_MAX = 40
+/** 去聲音那裡最多幾秒（被地形卡住的保險）；媽媽從地圖的另一頭趕過來要更久 */
+const HUNT_MAX = [40, 110] as const
 /** 被熱泉燙散以後幾秒才再聚起來（船修好了才開始算） */
 const REST = 28
 /** 咬幾口船就壞掉（牠也飽了） */
@@ -122,12 +130,36 @@ const V_BEND = 42
 const RAM_ACC = 200
 const RAM_T = 7
 /**
- * 從井主的項鍊裡竄出來：幾秒整團拉出來。出來以後叫一聲、往後縮再撲過去（跟長滿了那一撞一樣），可是撲的是牠叫的時候船在的地方：
- * 項鍊一散開就關燈、一路往上或往下閃（升降沒有聲音）躲得掉，等牠叫了才動就來不及了
+ * 小孩被帶走的媽媽（使用者要的：追得再久一點、速度都再快一點）：每一種速度快幾倍、在附近找你多久（幾倍）、多久沒看到才算跟丟（幾倍）；
+ * 拿走以後幾秒才發現小孩不見了。
+ *
+ * 使用者試了三次都沒成功，調簡單一點（原本 1.25、1.8、1.5、7 秒）。六關各開幾次，被咬滿三口、小孩被搶回去的：
+ * 每秒 10 公尺、撞兩次牆的從一半變兩成以下，會看圖標的量表的從三成變一成；沒撞牆的多半一口都沒被咬。一路全速衝到井的還是全部被搶回去
  */
-const HATCH_T = 2.3
-/** 出來以後往後縮幾公尺。長滿了那一撞是照離船多遠；這裡的路是彎的，照離船多遠的話會一路退過頭 */
-const HATCH_D = 34
+const WRATH = { V: 1.12, SEEK: 1.25, LOSE: 1.2 } as const
+export const MISS_T = 14
+/**
+ * 小孩被偷走的媽媽找遍整張地圖（使用者決定的：以前只在窩附近巡邏一下就回去睡，一碰到火山、冰洞就停，離遠了撞牆都沒事，太簡單）。
+ * 牠不知道船在哪裡，可是一趟一趟都往船那一帶找過來：
+ *   COME  沿著水路游過來，離船 STOP 公尺（從裡面挑一個）就停。船在冰洞、火山的路段，或船壞著的時候停遠一點（STOP_FAR）：那裡本來就夠忙了
+ *   LOOK  停在那裡四處看 LOOK_T 秒。關著燈、不發聲納、不要開太快就不會被發現
+ *   PART  沒找到：掉頭去離船 AWAY 公尺左右的地方找，再從 COME 開始。船一直往前開的話，隔一分鐘左右才會再遇到
+ * 小孩一叫（called）、聽到船、看到燈：不管在做什麼、多遠，直接衝過去。
+ * LAP_T：剛發現不見的時候在窩附近找幾秒、追過來撲空以後在附近找幾秒（比別隻短：牠還會再來，每一次都躲很久的話只是一直在等）
+ */
+const TRIP = { NONE: 0, COME: 1, LOOK: 2, PART: 3 } as const
+const V_PROWL = 17
+const STOP = [58, 120] as const
+const STOP_FAR = 150
+const LOOK_T = [4.5, 7] as const
+const AWAY = [230, 430] as const
+const LAP_T = [10, 12] as const
+/**
+ * 媽媽衝過來的時候，要去的地方（小孩叫的地方）離船幾公尺以上，船停著、沒聲音的話，牠從旁邊衝過去也不會發現：
+ * 撞到牆就先離開那裡、再停下來躲。牠在這麼遠（公尺）以外聽到小孩叫，會先停下來尖叫一聲（WAKE）才衝：來得及離開
+ */
+const PASS_R = 24
+const WAIL_D = 45
 /** 衝得多快（公尺／秒）身體開始拉長、拉到最長；拉長、縮起來的時候長幾成、窄幾成 */
 const FAST = [34, 60]
 const FAST_LEN = 0.32
@@ -157,6 +189,11 @@ export const NOISE_R = 115
  * 全速的船已經開到聽不到的地方，牠只會游去舊的地方亂找。慢慢開（QUIET_V 以下）一樣完全聽不到，躲得掉
  */
 const HUNT_R = 210
+/**
+ * 耳朵從 NOISE_R 變尖到 HUNT_R（和變回來）要幾秒。以前是一下子變的：牠游過來查看、到了開始找船的那一刻，圖標（ear-mark.ts）上的線
+ * 突然往左跳一半，照著線開的人來不及減速就被聽到（使用者決定改成慢慢移）
+ */
+const EAR_T = 2.5
 /** 越快越吵的曲線（noiseOf） */
 const NOISE_POW = 1.3
 /** 船動得比這個慢（公尺／秒，World.slip：自己開的才算）就算停著：牠看不到，碰到了也不知道 */
@@ -186,6 +223,13 @@ export const KNOCK_R = 75
 export const KNOCK_K = 13
 /** 擦著岩壁一直刮算同一聲：停這麼久（秒）以後再撞才算新的（不然刮一下就等於吵牠兩次） */
 const KNOCK_T = 2.5
+/**
+ * 岩石擋聲音：船和牠中間每一公尺岩石，螺旋槳、撞擊聽起來就多遠幾公尺；多久重新量一次（秒）。
+ * 量過 30 關：同一條通道裡（中間沒有岩石）完全不變；隔著地板、要繞兩倍遠以上才到的洞，全速開被聽到的位置從全部剩四分之一
+ * （剩下的是大洞窟裡直接看得到牠的地方）。再大也沒有差別，再小的話隔著十幾公尺的地板還是聽得到
+ */
+const ROCK_K = 2
+const ROCK_T = 0.12
 /** 近到這樣（公尺），船在動牠就知道 */
 const FEEL_R = 6
 /** 聲音在水路（lair.ts）外面幾公尺以內牠還會過來（最多游到水路的盡頭） */
@@ -201,8 +245,11 @@ export const SKIN_R = 4
 /** 記得游過的路（一公尺一個點） */
 const TRAIL = 120
 
+/** 炸開圍著井主的時候，每一顆泡泡剩幾成大 */
+const MOB_R = 0.52
+
 /** 還沒長出來的泡泡放在哪裡（公尺；聲納、碰撞、畫面都碰不到） */
-const GONE = 1e5
+export const GONE = 1e5
 
 const TAU = Math.PI * 2
 
@@ -211,9 +258,9 @@ export function noiseOf(v: number): number {
   return Math.max(0, Math.min(1, (Math.abs(v) - QUIET_V) / (LOUD_V - QUIET_V))) ** NOISE_POW
 }
 
-/** 牠看得到船在動的時候（Eyes.looks），離牠 d 公尺最多可以動多快（公尺／秒）不被發現：看得到、聽得到螺旋槳取小的。keen：聽得幾倍遠 */
-export function seenV(d: number, keen = 1): number {
-  const hear = QUIET_V + (LOUD_V - QUIET_V) * Math.min(1, Math.max(0, d) / (NOISE_R * keen)) ** (1 / NOISE_POW)
+/** 牠看得到船在動的時候（Eyes.looks），離牠 d 公尺（隔著岩石聽起來像 far 公尺）最多可以動多快（公尺／秒）不被發現：看得到、聽得到螺旋槳取小的 */
+export function seenV(d: number, far = d): number {
+  const hear = QUIET_V + (LOUD_V - QUIET_V) * Math.min(1, Math.max(0, far) / NOISE_R) ** (1 / NOISE_POW)
   return d < SEE_MAX ? Math.min(hear, Math.max(STILL_V, (d - SEE_0) / SEE_K)) : hear
 }
 
@@ -241,12 +288,16 @@ export class Eyes {
   ly: number
   /** 身體表面離船幾公尺（碰到的話是負的）；離得很遠的時候只是大概 */
   near = Infinity
+  /** 中間隔著幾公尺岩石 */
+  rock = 0
+  private rockT = -Infinity
   /** 咬了幾口、上一次什麼時候咬的、上一次叫（聽到聲音）是什麼時候 */
   bites = 0
   biteT = -Infinity
   cryT = -Infinity
-  /** 上一次聽到聲音是什麼時候 */
+  /** 上一次聽到聲音是什麼時候；正衝向井主、不是船（lure） */
   heardT = -Infinity
+  private lureT = -Infinity
   /** 現在看得到船的探照燈（圖標用） */
   lit = false
   /** 到什麼時候以前先不管燈（世界時間）：第一次遇到千眼、還在讀怎麼躲的時候（ui/sonar-scene.ts 的 eyesTip） */
@@ -264,6 +315,13 @@ export class Eyes {
   readonly px = new Float64Array(NEYE)
   readonly py = new Float64Array(NEYE)
   readonly slit = new Uint8Array(NEYE)
+  /** 圍著井主的時候，每顆泡泡、每隻眼睛在牠前面（正的）還是後面；split：要分前後兩層畫（eyeskin.ts） */
+  readonly bz = new Float32Array(NBUB)
+  readonly ez = new Float32Array(NEYE)
+  split = false
+  /** 吸收了井主的項鍊：變大幾倍；小孩全部回來了，這一關不再理船 */
+  big = 1
+  sated = false
   /** 身體蓋到的範圍（含外面那層皮）、身體的中間（皮的顏色跟著它走） */
   x0 = 0
   x1 = 0
@@ -299,28 +357,35 @@ export class Eyes {
   private lungeT = NaN
   /** 鎖定了船、正在撞過去（長滿的時候還跟著船） */
   private ram = false
-  /** 剛從項鍊裡出來，第一次撲過去以前（一樣先往後縮） */
-  private fresh = false
-  /** 整團出來的時候游了幾公尺（看往後縮了多少） */
-  private out = 0
-  /** 從項鍊裡竄出來走的弧（貝茲曲線的四個點） */
-  private readonly arc = new Float64Array(8)
   /** 重組以後的巡邏（SEARCH 的一種）；遊蕩、巡邏繞著哪裡 */
   private patrol = false
+  /** 這次巡邏幾秒 */
+  private lapT = PATROL_T
+  /** 全地圖找小孩：在做什麼（TRIP）、從什麼時候開始、第幾趟；每個點離船多遠（挑下一個地方用） */
+  private trip: number = TRIP.NONE
+  private tripT = 0
+  private trips = 0
+  private anew = false
+  private readonly E: Float64Array
   private wx = 0
   private wy = 0
   private T: Terrain | null = null
   /** 身體現在擠得多窄（每一顆泡泡那裡的通道；1 = 不用擠） */
   private readonly thin = new Float64Array(NBUB).fill(1)
+  /** 耳朵多尖：0 平常（NOISE_R）、1 在找船（HUNT_R） */
+  private prick = 0
   private ear = 0
   private rest = 0
   private deaf = -Infinity
   /** 吵不醒：別的王醒著（Level 每一步更新） */
   hush = false
-  /** 聽得幾倍遠：船上帶著井主的項鍊缺的眼睛的時候（gem.ts 的 KEEN；Level 每一步更新） */
-  keen = 1
-  /** 守著的眼睛剛被拿走：半睜開眼睛瞄一下，沒看到船就繼續睡 */
+  /** 船上帶著的就是牠的小孩（Level 每一步更新）：WRATH */
+  wrath = false
+  /** 小孩剛被拿走：半睜開眼睛瞄一下，沒看到船就繼續睡；什麼時候會發現不見了 */
   private peek = false
+  private missT = Infinity
+  /** 出來找小孩，還沒聽到船的聲音：不知道有船 */
+  private blank = false
   /** 被異文消滅了；正被捏得多扁（0～1） */
   dead = false
   squash = 0
@@ -330,6 +395,11 @@ export class Eyes {
   private hotT = -Infinity
   private stuckT = 0
   private readonly hz = newHaz()
+  /** 圍著哪裡轉、開始幾秒了（負的 = 沒有在圍攻）；orbitAt 的結果 */
+  private hx = 0
+  private hy = 0
+  private mob = -1
+  private readonly orb = new Float64Array(4)
   private readonly tmp = { x: 0, y: 0 }
   private readonly nrm = { x: 0, y: 0 }
   // spine()、snap() 的結果
@@ -350,6 +420,7 @@ export class Eyes {
     this.D = new Float64Array(n)
     this.nx = new Int16Array(n)
     this.done = new Uint8Array(n)
+    this.E = new Float64Array(lair.outer ? n : 0)
     this.ph = 40 * hash1(3, lair.seed)
     this.x = this.y = 0
     this.lay()
@@ -365,7 +436,7 @@ export class Eyes {
   /** 正在追、正在找（警告、聲音用） */
   get hunting(): boolean {
     const s = this.state
-    return s === EYE.WAKE || s === EYE.HUNT || s === EYE.SEARCH || s === EYE.HATCH || this.tailing
+    return s === EYE.WAKE || s === EYE.HUNT || s === EYE.SEARCH || this.tailing
   }
 
   /** 只剩一隻小眼睛跟著船（剛撞散、還在散開的那一下也算）、跟丟了在附近遊蕩 */
@@ -376,7 +447,7 @@ export class Eyes {
 
   /** 醒著、在外面（連剛咬完正在散開、被抓著的也算）：同一時間只有一隻 */
   get astir(): boolean {
-    return this.loose || this.tailing || this.state === EYE.HELD || this.state === EYE.HATCH
+    return this.loose || this.tailing || this.state === EYE.HELD || this.state === EYE.SWARM
   }
 
   /** 看得到船在動（咬過一口以後，到牠放棄、游回窩為止）；平常只聽得到 */
@@ -390,10 +461,26 @@ export class Eyes {
     return this.state !== EYE.SLEEP && this.state < EYE.BURST
   }
 
-  /** 全速的船現在多遠聽得到（公尺）。咬過一口以後改用看的（seenV） */
+  /** 船動得比這個慢（公尺／秒），從旁邊過去牠不會發現。出來找小孩的媽媽還不知道有船：沒聽到聲音以前，慢慢開就好，不用停下來 */
+  private get still(): number {
+    return this.blank ? QUIET_V : STILL_V
+  }
+
+  /** 船的聲音傳到牠那裡，等於隔著水離多遠（公尺）：中間的岩石每公尺算 ROCK_K 公尺 */
+  get far(): number {
+    return Math.max(0, this.near) + ROCK_K * this.rock
+  }
+
+  /** 全速的船現在多遠聽得到（公尺，照 far 算）；這樣算，圖標上的線（far / earR）移得一樣快。咬過一口以後改用看的（seenV） */
   get earR(): number {
+    return NOISE_R / (1 - (1 - NOISE_R / HUNT_R) * this.prick)
+  }
+
+  /** 醒過來、在追、在找的時候耳朵慢慢變尖，不找了慢慢變回來 */
+  private perk(dt: number): void {
     const s = this.state
-    return (!this.pin && (s === EYE.WAKE || s === EYE.HUNT || s === EYE.SEARCH) ? HUNT_R : NOISE_R) * this.keen
+    const up = s === EYE.WAKE || s === EYE.HUNT || s === EYE.SEARCH
+    this.prick = this.pin ? 0 : Math.max(0, Math.min(1, this.prick + (up ? dt : -dt) / EAR_T))
   }
 
   /** 在窩裡擺好：頭朝著路線那一邊，身體的中間在窩的正中間，後半身往裡面（通道會轉彎的話跟著彎） */
@@ -436,14 +523,19 @@ export class Eyes {
   // ── 聽 ──────────────────────────────────────────────────────────
   /** 聽到 (x, y) 有聲音（或看到船在那裡）。離地盤太遠的不管（回傳 false），除非眼睛張開著、直直看得到那裡 */
   private hear(x: number, y: number, t: number): boolean {
-    if (this.state >= EYE.BURST || t < this.deaf || (this.hush && this.state === EYE.SLEEP)) return false
+    if (this.state >= EYE.BURST || t < this.deaf || this.sated || (this.hush && this.state === EYE.SLEEP)) return false
+    // 正衝向井主：不管船
+    if (t - this.lureT < 0.3) return true
+    this.blank = false
     const { hall } = this.lair
     if (!(hall && x > hall.x0 && x < hall.x1 && y > hall.y0 && y < hall.y1)) {
-      const d = this.snap(x, y)
+      const d = this.snap(x, y, this.wrath)
       const nx = this.cx
       const ny = this.cy
-      if (d > 14 && !(this.wide && this.T && this.clear(this.T, this.x, this.y, x, y))) {
-        if (d > OUT_R) return false
+      // 直直看得到那裡；小孩不見的媽媽是從水路上看得到就好（大洞窟裡離路線很遠的地方也找得到）
+      const open = (ax: number, ay: number): boolean => this.wide && this.T !== null && this.clear(this.T, ax, ay, x, y)
+      if (d > 14 && !open(this.x, this.y) && !(this.wrath && open(nx, ny))) {
+        if (d > OUT_R && !this.wrath) return false
         // 通道裡、水路外面，又看不到：游到水路上最近的地方
         x = nx
         y = ny
@@ -487,20 +579,79 @@ export class Eyes {
     if (hit) this.hear(p.ox, p.oy, p.t0 + r1 / SPEED)
   }
 
+  /**
+   * 小孩的叫聲（gem.ts）從 (x, y) 傳出來，波前這一步從 r0 到 r1：跟聲納一樣掃到就聽到，可是穿得過岩石。
+   * 牠的媽媽不管在地圖的哪裡都聽得到（使用者決定的），別隻只有 RANGE 公尺以內
+   */
+  called(x: number, y: number, r0: number, r1: number, t: number): void {
+    const far = this.wrath ? Infinity : RANGE
+    if (this.g < 0.5 || r0 > far) return
+    for (let k = 0; k < NBUB; k += 2) {
+      const r = Math.hypot(this.bx[k] - x, this.by[k] - y)
+      if (r < r0 || r >= r1 || r > far) continue
+      const calm = this.state === EYE.SEARCH
+      if (this.hear(x, y, t) && calm && this.wrath && Math.hypot(this.x - x, this.y - y) > WAIL_D) {
+        this.cryT = t
+        this.go(EYE.WAKE, t)
+      }
+      return
+    }
+  }
+
+  /** 這一次聲納掃得到牠嗎（圖標用：發出去的那一刻就知道） */
+  catches(p: Ping): boolean {
+    if (this.g < 0.5) return false
+    for (let k = 0; k < NBUB; k += 2) {
+      const dx = this.bx[k] - p.ox
+      const dy = this.by[k] - p.oy
+      const r = Math.hypot(dx, dy)
+      if (r <= RANGE && p.shade(dx, dy, r) > 0.5) return true
+    }
+    return false
+  }
+
+  /** 船（中心）和牠身上最近的那顆泡泡中間有幾公尺岩石；地形還沒算好的地方當成水 */
+  private wall(T: Terrain, x: number, y: number): number {
+    let best = Infinity
+    let b = 0
+    for (let k = 0; k < NBUB; k++) {
+      const d = Math.hypot(this.bx[k] - x, this.by[k] - y) - this.br[k]
+      if (d < best) {
+        best = d
+        b = k
+      }
+    }
+    const dx = this.bx[b] - x
+    const dy = this.by[b] - y
+    const L = Math.hypot(dx, dy)
+    let rock = 0
+    for (let s = 0; s < L;) {
+      const d = T.sdfLoaded(x + (dx * s) / L, y + (dy * s) / L)
+      const m = Math.min(L - s, Math.max(0.5, Math.abs(d)))
+      if (d < 0) rock += m
+      s += m
+    }
+    return rock
+  }
+
   /** 螺旋槳、撞岩壁、近到摸得到、探照燈；咬過一口以後也看得到船在動（跟著船的時候轉角擋住也不會跟丟） */
   private listen(w: World, dt: number): void {
     const s = w.sub
     const y = s.y + BODY_MID
-    const moves = w.slip > STILL_V
-    const lamp = w.lampOn && this.wide && this.near < LAMP_R && w.t > this.blind && w.t >= this.deaf
+    const moves = w.slip > this.still
+    const lamp = w.lampOn && this.wide && !this.sated && this.near < LAMP_R && w.t > this.blind && w.t >= this.deaf
     const seen = moves && this.looks && this.near < Math.min(SEE_MAX, SEE_0 + SEE_K * w.slip)
     const open = (lamp || seen) && (this.state === EYE.TAIL || this.clear(w.terrain, this.x, this.y, s.x, y))
     this.lit = lamp && open
-    const loud = (w.noise > 0 && this.near < this.earR * w.noise) || (this.near < FEEL_R && moves) || open
+    if (w.t - this.rockT > ROCK_T) {
+      this.rockT = w.t
+      this.rock = this.near < HUNT_R ? this.wall(w.terrain, s.x, y) : 0
+    }
+    const loud = (w.noise > 0 && this.far < this.earR * w.noise) || (this.near < FEEL_R && moves) || open
     this.ear = loud ? this.ear + dt : Math.max(0, this.ear - dt)
     if (this.state === EYE.STIR && this.lit && Math.hypot(s.x - this.gx, y - this.gy) > 6) this.head(s.x, y)
     if (loud && this.ear > (this.state === EYE.SLEEP ? ROUSE_T : this.state === EYE.STIR ? (this.lit ? LAMP_T : ANGER_T) : 0)) this.hear(s.x, y, w.t)
-    if (w.knock > KNOCK_V && this.near < (KNOCK_R + KNOCK_K * w.knock) * this.keen) {
+    if (w.knock > KNOCK_V && this.far < KNOCK_R + KNOCK_K * w.knock) {
       const fresh = w.t - this.knockT > KNOCK_T
       this.knockT = w.t
       if (fresh || this.state > EYE.STIR) this.hear(s.x, y, w.t)
@@ -508,15 +659,16 @@ export class Eyes {
   }
 
   // ── 找路 ────────────────────────────────────────────────────────
-  /** 水路上離 (x, y) 最近的地方（cx, cy）、在哪兩個點中間（ea, eb）；回傳多遠 */
-  private snap(x: number, y: number): number {
-    const { nodes, links } = this.lair
+  /** 水路上離 (x, y) 最近的地方（cx, cy）、在哪兩個點中間（ea, eb）；回傳多遠。all：平常不去的地方也算 */
+  private snap(x: number, y: number, all = true): number {
+    const { nodes, links, outer } = this.lair
     let best = Infinity
     for (let a = 0; a < nodes.length; a++) {
+      if (!all && outer && outer[a]) continue
       const L = links[a]
       for (let q = 0; q < L.length; q++) {
         const b = L[q]
-        if (b < a) continue
+        if (b < a || (!all && outer && outer[b])) continue
         const p = nodes[a]
         const ex = nodes[b].x - p.x
         const ey = nodes[b].y - p.y
@@ -551,30 +703,26 @@ export class Eyes {
     return T.loadedAt(bx, by) && T.sdf(bx, by) > 0.5
   }
 
-  /** 照水路算每個點離 goal 多遠、下一個往哪裡，挑現在該往哪個點游 */
-  private route(T: Terrain): void {
+  /** 照水路算每個點離 (x, y) 多遠（D）、往那裡去的下一個點（nx，-1 = 直直過去） */
+  private flood(T: Terrain, x: number, y: number): void {
     const { D, nx, done } = this
     const { nodes, links } = this.lair
-    if (this.clear(T, this.x, this.y, this.gx, this.gy)) {
-      this.node = -1
-      return
-    }
     const n = nodes.length
     let any = false
     for (let k = 0; k < n; k++) {
       done[k] = 0
       nx[k] = -1
       const p = nodes[k]
-      const d = Math.hypot(p.x - this.gx, p.y - this.gy)
-      const see = d < NEAR_NODE && this.clear(T, p.x, p.y, this.gx, this.gy)
+      const d = Math.hypot(p.x - x, p.y - y)
+      const see = d < NEAR_NODE && this.clear(T, p.x, p.y, x, y)
       D[k] = see ? d : Infinity
       if (see) any = true
     }
     if (!any) {
-      this.snap(this.gx, this.gy)
+      this.snap(x, y)
       for (let q = 0; q < 2; q++) {
         const k = q === 0 ? this.ea : this.eb
-        D[k] = Math.hypot(nodes[k].x - this.gx, nodes[k].y - this.gy)
+        D[k] = Math.hypot(nodes[k].x - x, nodes[k].y - y)
       }
     }
     for (let m = 0; m < n; m++) {
@@ -592,9 +740,20 @@ export class Eyes {
         }
       }
     }
+  }
+
+  /** 挑現在該往哪個點游（去 goal） */
+  private route(T: Terrain): void {
+    if (this.clear(T, this.x, this.y, this.gx, this.gy)) {
+      this.node = -1
+      return
+    }
+    this.flood(T, this.gx, this.gy)
+    const { D } = this
+    const { nodes } = this.lair
     let best = Infinity
     this.node = -1
-    for (let k = 0; k < n; k++) {
+    for (let k = 0; k < nodes.length; k++) {
       const p = nodes[k]
       const e = Math.hypot(p.x - this.x, p.y - this.y)
       const d = D[k] + e
@@ -611,6 +770,13 @@ export class Eyes {
     }
   }
 
+  /** 沿著水路離 goal 還有幾公尺 */
+  private get way(): number {
+    if (this.node < 0) return Math.hypot(this.gx - this.x, this.gy - this.y)
+    const p = this.lair.nodes[this.node]
+    return this.D[this.node] + Math.hypot(p.x - this.x, p.y - this.y)
+  }
+
   // ── 每一步 ──────────────────────────────────────────────────────
   step(w: World, dt: number): void {
     if (this.state === EYE.DEAD) return
@@ -618,8 +784,9 @@ export class Eyes {
     const s = w.sub
     const T = w.terrain
     this.T = T
-    // 船離牠很遠：睡著的、散掉的都看不到，只算休息的時間；還在半路上的直接回窩裡（那裡的地形也收掉了，游不回去）
-    const far = Math.hypot(s.x - this.x, s.y - this.y) > 420
+    // 船離牠很遠：睡著的、散掉的都看不到，只算休息的時間；還在半路上的直接回窩裡（那裡的地形也收掉了，游不回去）。
+    // 小孩不見的媽媽再遠都照樣游：地形沒算好的地方，照水路的點走
+    const far = !this.wrath && Math.hypot(s.x - this.x, s.y - this.y) > 420
     if (far) {
       this.near = Infinity
       this.lit = false
@@ -627,10 +794,13 @@ export class Eyes {
       else if (this.state !== EYE.SLEEP && this.state < EYE.BURST) this.nap(t)
       if (this.state === EYE.SLEEP || this.state === EYE.AWAY) return
     }
+    this.perk(dt)
     if (this.state < EYE.BURST) this.listen(w, dt)
     else this.lit = this.tailing && w.lampOn
     // 聽完才算：聽到聲音剛換的狀態要從 0 開始（不然睡很久的牠被撞岩壁的聲音吵到，馬上又睡回去）
     const el = t - this.since
+    const mad = this.wrath ? WRATH.V : 1
+    const seek = this.wrath ? WRATH.SEEK : 1
     let v = 0
     let mood: number = MOOD.WARY
     let awake = 1
@@ -639,6 +809,10 @@ export class Eyes {
         mood = MOOD.CALM
         awake = 0
         if (this.awake < 0.03) this.pin = false
+        // 小孩不在身邊（剛被偷走、散掉又聚起來、接著開的時候）：過一下子就會發現
+        if (!this.wrath) this.missT = Infinity
+        else if (this.missT === Infinity) this.missT = t + MISS_T
+        else if (t > this.missT && !this.hush) this.miss(t)
         break
       case EYE.STIR:
         if (this.peek) {
@@ -651,23 +825,23 @@ export class Eyes {
         }
         // 先看一眼，再游去聲音那裡找船；到了（或游太久）就在附近找，找不到才回去睡
         awake = el < STIR_LOOK ? 0.3 : 0.6
-        v = el < STIR_LOOK ? 0 : V_STIR
+        v = el < STIR_LOOK ? 0 : V_STIR * mad
         if (el > STIR_T || (el > STIR_LOOK && !this.lit && Math.hypot(this.gx - this.x, this.gy - this.y) < 6)) this.seek(t)
         break
       case EYE.WAKE:
         mood = MOOD.HOT
         // 長滿了：叫一聲、往後縮，再撞過去
         if (this.ram) v = this.trail(w, this.near, WIND_D)
-        if (this.ram ? el > WIND_MAX || (el > RAM_WAKE && this.near > WIND_D - 6) : el > (this.fresh ? RAM_WAKE : WAKE_T)) {
-          this.fresh = false
-          this.go(EYE.HUNT, t)
+        if (this.ram ? el > WIND_MAX || (el > RAM_WAKE && this.near > WIND_D - 6) : el > WAKE_T) {
+          if (this.blank) this.guard(t)
+          else this.go(EYE.HUNT, t)
         }
         break
       case EYE.HUNT: {
         mood = MOOD.HOT
         if (this.ram) {
           // 鎖定了船：這時候才停下來已經來不及
-          v = Math.min(V_RAM, Math.hypot(s.vx, s.vy) + RAM_0 * Math.exp(RAM_K * el))
+          v = mad * Math.min(V_RAM, Math.hypot(s.vx, s.vy) + RAM_0 * Math.exp(RAM_K * el))
           if (!this.hear(s.x, s.y + BODY_MID, t) || el > RAM_T) this.guard(t)
           break
         }
@@ -676,27 +850,35 @@ export class Eyes {
         const d = Math.hypot(dx, dy)
         if (d >= LUNGE_R || t - this.heardT >= 1.5) this.lungeT = NaN
         else if (Number.isNaN(this.lungeT)) this.lungeT = t
-        v = Math.min(V_HUNT, DASH_0 * Math.exp(DASH_K * el))
+        // 衝向井主的時候拚了命：跟長滿了那一撞一樣快
+        v = Math.min(t - this.lureT < 0.3 ? V_RAM : V_HUNT, DASH_0 * Math.exp(DASH_K * el))
         if (!Number.isNaN(this.lungeT)) v = Math.min(V_LUNGE, v * Math.exp(LUNGE_K * (t - this.lungeT)))
+        v *= mad
         // 頭要真的游到那裡才停：太早停的話身體剛好擦過停著的船，撞不到。衝太快、從旁邊過頭了也算到了（不然會一直繞圈）
         const there = d < 3 || (d < 16 && dx * this.vx + dy * this.vy < 0)
-        if ((there && t - this.heardT > 0.5) || el > HUNT_MAX) {
+        if ((there && t - this.heardT > 0.5) || el > HUNT_MAX[this.wrath ? 1 : 0]) {
           this.seek(t)
         }
         break
       }
       case EYE.SEARCH:
+        if (this.trip !== TRIP.NONE) {
+          // 小孩掉了、還給井主了：不找了
+          if (this.wrath) v = this.prowl(w) * mad
+          else this.home(t)
+          break
+        }
         // 在聲音的附近東看西看；重組以後的巡邏比較久、繞得比較遠
-        v = this.patrol ? V_PATROL : V_SEARCH
-        if (this.patrol) this.wander(T, el, 3.2, PATROL_R)
+        v = (this.patrol ? V_PATROL : V_SEARCH) * mad
+        if (this.patrol) this.wander(T, el, 3.2 / mad, PATROL_R)
         else this.look(T, el)
-        if (el > (this.patrol ? PATROL_T : SEARCH_T)) this.home(t)
+        if (el > (this.patrol ? this.lapT : SEARCH_T) * seek) this.home(t)
         break
       case EYE.TAIL:
         mood = MOOD.HOT
         v = this.trail(w, Math.hypot(s.x - this.x, s.y + BODY_MID - this.y), TAIL_D)
         this.grow(dt, w.faults.active > 0 || w.powerless || w.flood > 0.02 ? FORM_WAIT : 1)
-        if (t - this.heardT > LOSE_T) {
+        if (t - this.heardT > LOSE_T * (this.wrath ? WRATH.LOSE : 1)) {
           this.go(EYE.ROAM, t)
           this.settle()
         } else if (this.form >= 1) {
@@ -706,14 +888,14 @@ export class Eyes {
         }
         break
       case EYE.ROAM:
-        v = V_ROAM
+        v = V_ROAM * mad
         this.grow(dt * ROAM_GROW, 1)
-        this.wander(T, el, 2.2, ROAM_R)
-        if (this.form >= 1 && el > ROAM_MIN) this.guard(t)
+        this.wander(T, el, 2.2 / mad, ROAM_R)
+        if (this.form >= 1 && el > ROAM_MIN * seek) this.guard(t)
         break
       case EYE.HOME:
         // 船不在附近的話游快一點（追出去很遠的時候）
-        v = this.near > 90 ? V_BACK : V_HOME
+        v = (this.near > 90 ? V_BACK : V_HOME) * mad
         awake = 0.45
         if (Math.hypot(this.lair.nook.x - this.x, this.lair.nook.y - this.y) < 4) this.go(EYE.SLEEP, t)
         break
@@ -751,25 +933,22 @@ export class Eyes {
         mood = MOOD.HOT
         if (el > HELD_MAX) this.melt(t)
         break
-      case EYE.HATCH: {
-        mood = MOOD.HOT
-        const e = smoothstep(0, 1, el / HATCH_T)
-        this.slide(e)
-        this.form = e
-        if (el >= HATCH_T) {
-          this.form = 1
-          this.pin = false
-          this.fresh = true
-          this.out = this.run
-          this.gx = s.x
-          this.gy = s.y + BODY_MID
-          this.planT = -Infinity
-          this.heardT = this.cryT = t
-          this.hears++
-          this.go(EYE.WAKE, t)
+      case EYE.SWARM:
+        mood = el < FEUD.GULP + 1 ? MOOD.HOT : MOOD.CALM
+        // 只剩一隻小眼睛跟著船的時候：身體一下子全部冒出來
+        this.form = Math.min(1, this.form + dt / 0.6)
+        this.g = Math.min(1, this.g + dt / 0.5)
+        if (el < FEUD.FLY) this.brake(T, dt)
+        else this.pin = false
+        if (el > FEUD.GULP) this.big = growth(el)
+        this.split = el > FEUD.FLY && el < FEUD.WHOLE
+        // 吸收完了：又是一整隻，吼一聲
+        if (el >= FEUD.WHOLE && el - dt < FEUD.WHOLE) this.cryT = t
+        if (el > FEUD.END) {
+          this.feed()
+          this.home(t)
         }
         break
-      }
       case EYE.BACK:
         mood = MOOD.CALM
         awake = 0.1
@@ -777,6 +956,8 @@ export class Eyes {
         if (el > BACK_T) {
           this.g = 1
           this.go(EYE.SLEEP, t)
+          // 被燙散的媽媽：一聚起來就繼續找
+          if (this.wrath) this.missT = t + 1
         }
         break
     }
@@ -788,10 +969,86 @@ export class Eyes {
       return
     }
     if (this.state < EYE.BURST) this.swim(w, v, dt)
+    this.mob = this.state === EYE.SWARM ? el : -1
     this.gaze(w, dt)
     this.body(T, dt)
     this.reach(w)
-    if (this.state > EYE.SLEEP && this.state < EYE.BURST) this.scald(t)
+    // 媽媽在很遠的地方找的時候自己會閃開：燙得散掉要在船的附近才算（看得到、引得過去）
+    if (this.state > EYE.SLEEP && this.state < EYE.BURST && !(this.wrath && this.near > LAMP_R)) this.scald(t)
+  }
+
+  /** 全地圖找小孩（TRIP）：回傳游多快 */
+  private prowl(w: World): number {
+    const { t } = w
+    const s = w.sub
+    const u = t - this.tripT
+    const h = hash1(this.trips, this.lair.seed + 61)
+    if (this.trip === TRIP.LOOK) {
+      if (u > LOOK_T[0] + (LOOK_T[1] - LOOK_T[0]) * h) this.turn(TRIP.PART, t)
+      return 0
+    }
+    if (this.trip === TRIP.PART) {
+      if (this.anew) this.depart(w)
+      // 甩掉了、離船很遠：不再看著船，咬過的也少算一口（路很長，不然三口遲早會滿）
+      if (this.pin && this.near > LAMP_R) {
+        this.pin = false
+        this.bites = Math.max(0, this.bites - 1)
+      }
+      if (this.way < 12 || u > 45) this.turn(TRIP.COME, t)
+      return V_PROWL
+    }
+    // 船一直在動：跟著改目標（swim 每半秒重算一次路）
+    if (t - this.planT > 0.5) {
+      this.gx = s.x
+      this.gy = s.y + BODY_MID
+    }
+    if (u > 1 && this.way < (this.rough(w) ? STOP_FAR : STOP[0] + (STOP[1] - STOP[0]) * h)) this.turn(TRIP.LOOK, t)
+    return V_PROWL
+  }
+
+  private turn(trip: number, t: number): void {
+    this.trip = trip
+    this.anew = true
+    this.tripT = t
+    this.planT = -Infinity
+    if (trip === TRIP.COME) this.trips++
+  }
+
+  /** 船在冰洞、火山的路段，或船壞著：牠不靠近 */
+  private rough(w: World): boolean {
+    if (w.powerless || w.faults.active > 0 || w.flood > 0.02) return true
+    const { rough } = this.lair
+    if (!rough) return false
+    const at = w.level!.progress(w.sub.x, w.sub.y)
+    for (let k = 0; k < rough.length; k++) if (at > rough[k][0] && at < rough[k][1]) return true
+    return false
+  }
+
+  /**
+   * 沒找到，掉頭去別的地方：挑離船 AWAY 公尺左右、不用從船旁邊擠過去的點。
+   * 牠那一邊是死路、最遠也離船不到 170 公尺的話就擠過去（船停著、沒聲音的話不會發現）：
+   * 不然牠會在死路裡一直打轉，船只要不動就等不到牠走
+   */
+  private depart(w: World): void {
+    this.anew = false
+    const { D, E } = this
+    const { nodes, seed, home } = this.lair
+    this.flood(w.terrain, w.sub.x, w.sub.y + BODY_MID)
+    E.set(D)
+    this.snap(this.x, this.y)
+    const from = (k: number): number => E[k] + Math.hypot(nodes[k].x - this.x, nodes[k].y - this.y)
+    const way = Math.min(from(this.ea), from(this.eb))
+    this.flood(w.terrain, this.x, this.y)
+    let best = home
+    let top = -Infinity
+    for (let k = 0; k < nodes.length; k++) {
+      const past = D[k] > E[k] + way - 25 ? 1 : 0
+      const q = hash2(this.trips, k, seed + 9) - Math.max(0, AWAY[0] - E[k], E[k] - AWAY[1]) / 60 - past
+      if (q <= top) continue
+      top = q
+      best = k
+    }
+    this.head(nodes[best].x, nodes[best].y)
   }
 
   /** 沿著剛剛游過來的路往後退 d 公尺：整個身體跟著退，不會調頭、不會退進岩石 */
@@ -810,7 +1067,7 @@ export class Eyes {
   private trail(w: World, now: number, far: number): number {
     const s = w.sub
     const d = now - far
-    return d > 0 ? Math.min(V_TAIL, 1.2 * d + Math.hypot(s.vx, s.vy)) : d < -4 ? -5 : 0
+    return d > 0 ? Math.min(V_TAIL * (this.wrath ? WRATH.V : 1), 1.2 * d + Math.hypot(s.vx, s.vy)) : d < -4 ? -5 : 0
   }
 
   /** 身體長回來（最多長到 cap） */
@@ -825,10 +1082,15 @@ export class Eyes {
     this.wy = this.gy
   }
 
-  /** 到了聲音發出來的地方：在附近找船 */
+  /** 到了聲音發出來的地方：在附近找船（小孩不見的媽媽找得比較遠：巡邏） */
   private seek(t: number): void {
+    if (this.wrath) {
+      this.guard(t)
+      return
+    }
     this.go(EYE.SEARCH, t)
     this.patrol = false
+    this.trip = TRIP.NONE
     this.roam = -1
   }
 
@@ -838,6 +1100,8 @@ export class Eyes {
     this.roam = -1
     this.ram = false
     this.patrol = true
+    this.trip = TRIP.NONE
+    this.lapT = this.wrath ? LAP_T[this.blank ? 0 : 1] : PATROL_T
     this.go(EYE.SEARCH, t)
   }
 
@@ -913,8 +1177,9 @@ export class Eyes {
     this.planT = -Infinity
   }
 
-  /** 睡著的時候，守著的眼睛被拿走了（gem.ts）：動一下，眼睛半睜開看看前面 */
+  /** 小孩被拿走了（gem.ts）：睡著的話動一下，眼睛半睜開看看前面；過一下子（被引出去的話，回到窩裡）才發現不見了 */
   rob(t: number): void {
+    this.missT = t + MISS_T
     if (this.state !== EYE.SLEEP) return
     this.peek = true
     this.ear = 0
@@ -923,12 +1188,30 @@ export class Eyes {
     this.go(EYE.STIR, t)
   }
 
+  /** 發現小孩不見了：尖叫、眼睛一下子全部張開，衝到外面找。不知道船在哪裡：從牠旁邊擠過去也不會發現停著的船 */
+  private miss(t: number): void {
+    this.missT = Infinity
+    if (!this.wrath) return
+    this.blank = true
+    this.cryT = t
+    this.hears++
+    this.gx = this.lair.gem!.x
+    this.gy = this.lair.gem!.y
+    this.planT = -Infinity
+    this.go(EYE.WAKE, t)
+  }
+
+  /** 咬滿三口，把小孩搶回去了（gem.ts）：不是吃飽了就不再來，船修好、走遠以後帶著小孩在窩裡聚起來 */
+  reclaim(): void {
+    this.bites = 0
+  }
+
   /** 直接在窩裡睡好 */
   private nap(t: number): void {
-    this.peek = false
+    this.peek = this.blank = false
     this.lay()
     this.g = this.form = 1
-    this.awake = 0
+    this.awake = this.prick = 0
     this.pin = this.ram = false
     this.go(EYE.SLEEP, t)
   }
@@ -937,6 +1220,71 @@ export class Eyes {
   private melt(t: number): void {
     this.pin = this.ram = false
     this.go(EYE.BURST, t)
+  }
+
+  // ── 趕走井主（feud.ts；什麼時候開始、圍著哪裡是 lord.ts 的 fray 決定的）──────
+  /** 看到井主脖子上那一整串小孩：尖叫，然後炸開撲過去 */
+  rage(x: number, y: number, t: number): void {
+    this.ram = this.peek = this.blank = this.patrol = false
+    this.trip = TRIP.NONE
+    this.cryT = t
+    this.hears++
+    this.go(EYE.SWARM, t)
+    this.mobbing(x, y)
+  }
+
+  /** 正衝過來的時候看到井主：改衝向牠（小孩在船上，可是抓著一整串小孩的是牠），不咬船 */
+  lure(x: number, y: number, t: number): void {
+    if (this.state !== EYE.HUNT || this.ram) return
+    this.lureT = this.heardT = t
+    if (Math.hypot(x - this.gx, y - this.gy) > 8) this.head(x, y)
+  }
+
+  /** 正衝過來的話，再幾秒會到（不是的話是無限大） */
+  get eta(): number {
+    return this.state === EYE.HUNT ? this.way / (V_BEND * WRATH.V) : this.state === EYE.WAKE ? WAKE_T : Infinity
+  }
+
+  /** 圍著哪裡轉、瞪著哪裡 */
+  mobbing(x: number, y: number): void {
+    // 吸收完了，已經要回窩裡：不要改牠要去哪裡
+    if (this.state !== EYE.SWARM) return
+    this.hx = this.gx = x
+    this.hy = this.gy = y
+  }
+
+  /** 全部的眼睛都在外面繞的時候，把身體擺到 (x, y)（項鍊掉下去的地方）、朝著 dir 那一邊：等一下在這裡聚起來 */
+  regroup(x: number, y: number, dir: number): void {
+    this.ux = dir
+    this.uy = 0
+    this.x = x + dir * MID
+    this.y = y
+    this.vx = this.vy = 0
+    this.qn = 0
+    this.run = 60
+    for (let k = 60; k >= 0; k--) this.mark(this.x - dir * k, y, 60 - k)
+    this.thin.fill(1)
+  }
+
+  /** 項鍊吸收完了（接著開的時候也用） */
+  feed(): void {
+    this.big = BIG
+    this.sated = true
+    this.split = false
+    this.bites = 0
+  }
+
+  /** 煞住：滑一小段停下來（剛從畫面外面衝進來，滑進來一點才看得到牠尖叫） */
+  private brake(T: Terrain, dt: number): void {
+    const k = Math.exp(-3.2 * dt)
+    this.vx *= k
+    this.vy *= k
+    const m = Math.hypot(this.vx, this.vy) * dt
+    if (m < 1e-3 || T.sdfLoaded(this.x + 2 * this.vx * dt, this.y + 2 * this.vy * dt) < 4) return
+    this.x += this.vx * dt
+    this.y += this.vy * dt
+    this.run += m
+    if (this.run - this.qs[(this.qn - 1) % TRAIL] >= 1) this.mark(this.x, this.y, this.run)
   }
 
   // ── 被異文消滅（yiwen.ts 的 protect）───────────────────────────────
@@ -950,9 +1298,9 @@ export class Eyes {
     return this.state === EYE.HUNT || this.coil
   }
 
-  /** 往後縮，像拉弓：長滿了要撞過來、剛從項鍊裡出來要撲過來 */
+  /** 往後縮，像拉弓：長滿了要撞過來 */
   private get coil(): boolean {
-    return this.state === EYE.WAKE && (this.ram || this.fresh)
+    return this.state === EYE.WAKE && this.ram
   }
 
   /** 被 (x, y) 的念力抓住：叫一聲，全部的眼睛都轉過去瞪牠 */
@@ -998,49 +1346,6 @@ export class Eyes {
     this.heardT = this.cryT = t
   }
 
-  /**
-   * 井主的項鍊斷掉，變成牠：最大的那顆眼睛先從 (p[0], p[1]) 竄出來，沿著弧（貝茲曲線的四個點）繞到船的前面，身體一截一截跟著拉出來。
-   * 還沒出來的那一截往 side 那邊排（離船越來越遠，在井主的斗篷後面，看不到）。從這時候開始就一直瞪著船
-   */
-  hatch(p: ArrayLike<number>, side: number, t: number): void {
-    const { arc } = this
-    for (let k = 0; k < 8; k++) arc[k] = p[k]
-    const d = Math.hypot(p[2] - p[0], p[3] - p[1]) || 1
-    this.ux = (p[2] - p[0]) / d
-    this.uy = (p[3] - p[1]) / d
-    this.x = p[0]
-    this.y = p[1]
-    this.vx = this.vy = 0
-    this.qn = 0
-    this.run = 60
-    for (let k = 60; k >= 0; k--) this.mark(this.x + side * k, this.y, 60 - k)
-    this.pin = true
-    this.ram = false
-    this.g = this.awake = 1
-    this.form = 0
-    this.go(EYE.HATCH, t)
-  }
-
-  /** 頭沿著弧走到 e（0～1），路記下來給身體跟 */
-  private slide(e: number): void {
-    const { arc } = this
-    const f = 1 - e
-    const a = f * f * f
-    const b = 3 * f * f * e
-    const c = 3 * f * e * e
-    const d = e * e * e
-    const dx = a * arc[0] + b * arc[2] + c * arc[4] + d * arc[6] - this.x
-    const dy = a * arc[1] + b * arc[3] + c * arc[5] + d * arc[7] - this.y
-    const m = Math.hypot(dx, dy)
-    if (m < 1e-6) return
-    this.ux = dx / m
-    this.uy = dy / m
-    this.x += dx
-    this.y += dy
-    this.run += m
-    if (this.run - this.qs[(this.qn - 1) % TRAIL] >= 1) this.mark(this.x, this.y, this.run)
-  }
-
   /** 已經沒了（接著開的時候也用） */
   bury(): void {
     this.state = EYE.DEAD
@@ -1060,8 +1365,18 @@ export class Eyes {
     this.go(EYE.BACK, w.t)
   }
 
-  /** 游回窩裡：頭要游到窩的裡面，跟在後面的身體才會剛好躺在窩裡（不會有一截拖在路線上） */
+  /**
+   * 游回窩裡：頭要游到窩的裡面，跟在後面的身體才會剛好躺在窩裡（不會有一截拖在路線上）。
+   * 小孩不見的媽媽不回家：聽到過船的話先去別的地方找，剛從窩裡出來的直接往船那一帶找過去（TRIP）
+   */
   private home(t: number): void {
+    if (this.wrath) {
+      this.go(EYE.SEARCH, t)
+      this.ram = this.patrol = false
+      this.turn(this.blank ? TRIP.COME : TRIP.PART, t)
+      this.blank = true
+      return
+    }
     this.go(EYE.HOME, t)
     this.ram = false
     this.gx = this.lair.nook.x
@@ -1075,7 +1390,7 @@ export class Eyes {
     const T = w.terrain
     if (this.coil) {
       // 一開始縮得快、快縮夠了慢下來
-      const back = this.fresh ? HATCH_D - (this.out - this.run) : WIND_D - this.near
+      const back = WIND_D - this.near
       if (back > 2) {
         this.rewind(Math.min(V_WIND, 6 * back) * dt)
         this.stuckT = t
@@ -1102,7 +1417,7 @@ export class Eyes {
       const dy = py - this.y
       const d = Math.hypot(dx, dy)
       const v = this.node < 0 && !chase && this.state !== EYE.HUNT ? speed * Math.min(1, d / 10) :
-        this.node >= 0 ? Math.min(speed, V_BEND) : speed
+        this.node >= 0 ? Math.min(speed, V_BEND * (this.wrath ? WRATH.V : 1)) : speed
       if (d > 0.5) {
         ax = (dx / d) * v
         ay = (dy / d) * v
@@ -1149,10 +1464,14 @@ export class Eyes {
     }
     const last = this.qs[(this.qn - 1) % TRAIL]
     if (this.run - last >= 1) this.mark(this.x, this.y, this.run)
-    // 卡住了：在去的路上的話就在這裡找，回家的話散掉重來
-    if (speed > 0 && v < 1 && this.state !== EYE.SEARCH) {
+    // 卡住了：在去的路上的話就在這裡找，回家的話散掉重來，全地圖找的時候換一個地方
+    if (speed > 0 && v < 1 && (this.state !== EYE.SEARCH || this.trip !== TRIP.NONE)) {
       if (t - this.stuckT > 3) {
         if (this.state === EYE.HOME) this.melt(t)
+        else if (this.state === EYE.SEARCH) {
+          this.turn(TRIP.PART, t)
+          this.stuckT = t
+        }
         else if (this.ram) this.guard(t)
         else if (this.state === EYE.HUNT || this.state === EYE.STIR) this.seek(t)
       }
@@ -1164,13 +1483,17 @@ export class Eyes {
     const t = w.t
     let x = this.gx
     let y = this.gy
-    if (this.state === EYE.TAIL || this.state === EYE.HATCH || (this.pin && this.state === EYE.BURST)) {
+    if (this.state === EYE.TAIL || (this.pin && this.state === EYE.BURST)) {
       x = w.sub.x
       y = w.sub.y + BODY_MID
     } else if (this.state === EYE.SEARCH || this.state === EYE.ROAM) {
       x = this.x + 40 * Math.cos(t * 1.7 + this.hears)
       y = this.y + 18 * Math.sin(t * 1.1)
-    } else if (this.state === EYE.SLEEP || (this.state >= EYE.BURST && this.state !== EYE.HELD)) {
+    } else if (this.mob > FEUD.WHOLE - 0.4) {
+      // 吸收完了：看船一眼
+      x = w.sub.x
+      y = w.sub.y + BODY_MID
+    } else if (this.state === EYE.SLEEP || (this.state >= EYE.BURST && this.state !== EYE.HELD && this.state !== EYE.SWARM)) {
       x = this.x + this.ux * 40
       y = this.y + this.uy * 40
     }
@@ -1225,22 +1548,25 @@ export class Eyes {
    * 還沒冒出來的放到很遠的地方（GONE），兩個版本的畫法、聲納、碰撞都不用另外判斷
    */
   private body(T: Terrain, dt: number): void {
-    const { ph, g, bx, by, br, thin, form } = this
+    const { ph, g, bx, by, br, bz, thin, form, big, mob, orb } = this
+    const loose = mob > FEUD.FLY
     const sd = this.lair.seed
     const surge = 2.5 * this.awake
     const kt = Math.min(1, dt * 2.5)
     // 身體多長、多寬（幾成）；第 0 顆（小眼睛在裡面）：0 在頭上、1 在身體裡原本的位置
     const len = form < 1 ? form ** 0.7 : 1
     // 衝得越快拉得越長；撞過來以前往後縮的時候縮成一團
-    const rush = this.state === EYE.HELD || this.coil ? -0.7 : this.state === EYE.HUNT ? smoothstep(FAST[0], FAST[1], Math.hypot(this.vx, this.vy)) : 0
+    const rush = this.state === EYE.HELD || this.coil || (mob >= 0 && !loose) ? -0.7 : this.state === EYE.HUNT ? smoothstep(FAST[0], FAST[1], Math.hypot(this.vx, this.vy)) : 0
     this.fast += (rush - this.fast) * Math.min(1, dt * 9)
     const long = (1 + FAST_LEN * this.fast) * (1 - SQUASH[0] * this.squash)
     const slim = (1 - FAST_WID * this.fast) * (1 - SQUASH[1] * this.squash)
     const pinch = 1 - SQUASH[2] * this.squash
     const melt = this.pin ? Math.min(g, smoothstep(0, 0.85, form)) : 1
     this.spine(MID * len)
-    this.ox = this.sx
-    this.oy = this.sy
+    // 炸開的時候身體的中間是牠們圍著的地方（皮的顏色跟著這裡走，慢慢移過去才不會忽然變色）
+    const apart = loose ? looseness(0, mob) : 0
+    this.ox = this.sx + (this.hx - this.sx) * apart
+    this.oy = this.sy + (this.hy - this.sy) * apart
     let xa = Infinity
     let xb = -Infinity
     let ya = Infinity
@@ -1255,8 +1581,8 @@ export class Eyes {
       }
       const a = hash1(k, 501) * TAU + ph * (0.1 + 0.12 * hash1(k, 502)) * (k & 1 ? 1 : -1)
       const rho = Math.sqrt(hash1(k, 503)) * 0.85
-      const p = Math.cos(a) * rho * LEN * long + surge * Math.sin(ph * 0.8 + a)
-      const q = Math.sin(a) * rho * WID * slim + 1.1 * Math.cos(ph * 0.47 + 2 * k)
+      const p = Math.cos(a) * rho * LEN * long * big + surge * Math.sin(ph * 0.8 + a)
+      const q = Math.sin(a) * rho * WID * slim * big + 1.1 * Math.cos(ph * 0.47 + 2 * k)
       this.spine((MID - p) * len)
       // 通道窄的地方往中間擠
       const room = T.sdfLoaded(this.sx, this.sy)
@@ -1264,7 +1590,7 @@ export class Eyes {
       const off = q * thin[k] * len
       let x = this.sx - this.ty * off + 0.8 * Math.sin(ph * 0.55 + k)
       let y = this.sy + this.tx * off
-      let r = (3.4 + 4.8 * hash1(k, 504)) * (1 + 0.08 * Math.sin(ph * 1.15 + k * 1.7)) * size * pinch
+      let r = (3.4 + 4.8 * hash1(k, 504)) * (1 + 0.08 * Math.sin(ph * 1.15 + k * 1.7)) * size * pinch * big
       if (k === 0 && melt < 1) {
         x = this.x + (x - this.x) * melt
         y = this.y + (y - this.y) * melt
@@ -1276,6 +1602,18 @@ export class Eyes {
         x += Math.cos(b) * far
         y += Math.sin(b) * far
         r *= g ** (this.dead ? 1.5 : 0.8)
+      }
+      bz[k] = 0
+      if (loose) {
+        // 圍著井主：每一顆縮小、離開身體，繞著牠轉
+        const o = looseness(k, mob)
+        if (o > 0) {
+          orbitAt(k, mob - FEUD.FLY, this.hx, this.hy, orb)
+          x += (orb[0] - x) * o
+          y += (orb[1] - y) * o
+          bz[k] = orb[2] * o
+          r *= 1 + (MOB_R * orb[3] - 1) * o
+        }
       }
       bx[k] = x
       by[k] = y
@@ -1289,7 +1627,7 @@ export class Eyes {
     this.x1 = xb + SKIN_R
     this.y0 = ya - SKIN_R
     this.y1 = yb + SKIN_R
-    const { eo, slit } = this
+    const { eo, slit, ez } = this
     const hold = 0.7 + 0.22 * this.awake
     if (this.pin) {
       // 咬過一口留下來的那隻：一直張著（偶爾眨一下），長回來以後變大；睡著了才閉起來
@@ -1300,13 +1638,19 @@ export class Eyes {
       slit[0] = 1
     }
     for (let n = this.pin ? 1 : 0; n < NEYE; n++) {
+      const o = loose ? looseness(n, mob) : 0
+      if (o > 0.5) {
+        this.stray(n, o)
+        continue
+      }
+      ez[n] = 0
       const u0 = ph / (4.5 + 6 * hash1(n, 511)) + hash1(n, 512)
       const c = Math.floor(u0)
       const u = u0 - c
       // 睡著的時候只有幾隻瞇著，醒過來一隻接一隻全部張開
       const h1 = hash1(n, 517)
       const wake = smoothstep(0.8 * h1, 0.8 * h1 + 0.2, this.awake)
-      const lid = n % 9 === 4 ? Math.max(wake, 0.38) : wake
+      const lid = (n % 9 === 4 ? Math.max(wake, 0.38) : wake) * (1 - smoothstep(0.15, 0.5, o))
       eo[n] = g * lid * smoothstep(0, 0.06, u) * (1 - smoothstep(hold, hold + 0.07, u))
       if (eo[n] < 0.05) {
         eo[n] = 0
@@ -1321,8 +1665,37 @@ export class Eyes {
       const ro = br[k] * 0.78 * Math.sqrt(hash2(n, c, 515))
       const h = hash2(n, c, 516)
       slit[n] = h > 0.45 ? 1 : 0
-      this.pupil(n, bx[k] + Math.cos(a) * ro, by[k] + Math.sin(a) * ro, (n === 0 ? 2.7 : 0.55 + 1.35 * h * h) * Math.min(1, br[k] / 3))
+      ez[n] = bz[k]
+      this.pupil(n, bx[k] + Math.cos(a) * ro, by[k] + Math.sin(a) * ro, (n === 0 ? 2.7 : 0.55 + 1.35 * h * h) * Math.min(1, br[k] / 3) * (0.5 + 0.5 * big))
     }
+  }
+
+  /** 圍著井主的時候第 n 隻眼睛：前面幾隻騎在泡泡上（一顆一隻大的），剩下的自己飄 */
+  private stray(n: number, o: number): void {
+    const { bx, by, br, bz, ez, eo, slit, orb } = this
+    const h = hash1(n, 5213)
+    let r = 0
+    if (n < NBUB) {
+      orb[0] = bx[n]
+      orb[1] = by[n]
+      r = 0.66 * br[n]
+      ez[n] = bz[n]
+    } else {
+      orbitAt(n, this.mob - FEUD.FLY, this.hx, this.hy, orb)
+      r = (1.1 + 1.3 * h * h) * orb[3]
+      ez[n] = orb[2]
+    }
+    // 偶爾眨一下
+    const b = this.ph / (2.2 + 2 * h) + h * 7
+    eo[n] = smoothstep(0.5, 0.75, o) * smoothstep(0, 0.03, Math.abs(b - Math.floor(b) - 0.5))
+    if (eo[n] < 0.05) eo[n] = 0
+    slit[n] = h > 0.35 ? 1 : 0
+    this.pupil(n, orb[0], orb[1], r)
+    // 自己飄的可能在所有泡泡的外面
+    this.x0 = Math.min(this.x0, orb[0] - r)
+    this.x1 = Math.max(this.x1, orb[0] + r)
+    this.y0 = Math.min(this.y0, orb[1] - r)
+    this.y1 = Math.max(this.y1, orb[1] + r)
   }
 
   /** 第 n 隻眼睛：在哪裡、多大，瞳孔偏向看著的地方 */
@@ -1361,11 +1734,13 @@ export class Eyes {
       }
     }
     this.near = Math.min(near, best)
-    if (best > 0) return
-    // 不知道船在這裡（在睡、在找、要回家）：船停著、沒有聲音的話從旁邊滑過去，不會發現
-    if (this.state !== EYE.WAKE && this.state !== EYE.HUNT && w.slip < STILL_V && w.noise <= 0 && w.t - w.lastPing > 1) return
-    // 船壞著、沒電：不咬，走開（不要欺負動不了的船）
-    if (w.powerless || w.faults.active > 0 || w.flood > 0.02 || w.t - this.biteT < 3) {
+    // 小孩全部回來了：碰到船也不咬
+    if (best > 0 || this.sated || w.t - this.lureT < 0.3) return
+    // 不知道船在這裡（在睡、在找、要回家，或媽媽正要衝去別的地方）：船停著、沒有聲音的話從旁邊滑過去，不會發現
+    const past = this.wrath && !this.ram && Math.hypot(this.gx - s.x, this.gy - y) > PASS_R
+    if ((past || (this.state !== EYE.WAKE && this.state !== EYE.HUNT)) && w.slip < this.still && w.noise <= 0 && w.t - w.lastPing > 1) return
+    // 船壞著、沒電：不咬，走開（不要欺負動不了的船）；井主正抓著船送走的時候也不咬
+    if (w.powerless || w.faults.active > 0 || w.flood > 0.02 || w.muffled || w.t - this.biteT < 3) {
       if (this.state === EYE.HUNT || this.state === EYE.SEARCH) {
         this.home(w.t)
         this.deaf = w.t + 8

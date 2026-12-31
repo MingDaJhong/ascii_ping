@@ -9,8 +9,9 @@
  * 聲音關著的時候狀態照樣往前記，打開的時候不會補響以前的；暫停（選單、海圖、說明）的時候底要停。
  * 每一格都跑：不配置記憶體
  */
-import { FAULT, NFAULT } from '../core/fault'
+import { FAULT, NFAULT, WHEEL_N } from '../core/fault'
 import { newVentNow, newVolcNow, ventNow, volcNow } from '../core/level/env'
+import { FEUD } from '../core/level/feud'
 import { BODY_MID } from '../core/level/plan'
 import { LORD, type Lord } from '../core/level/lord'
 import { YW, type Yiwen } from '../core/level/yiwen'
@@ -59,6 +60,8 @@ export class WorldSound {
   private bellyT = 0
   private zapT = 0
   private fbT = 0
+  /** 水密門的手輪鎖上幾根門栓了 */
+  private bolts = 0
   private gotT = 0
   private usedT = 0
   private markT = 0
@@ -99,6 +102,7 @@ export class WorldSound {
     this.erupting.fill(1)
     this.hitT = this.groanT = this.dentT = this.bellyT = this.zapT = this.fbT = this.gotT = this.usedT = this.markT = w.t
     this.note(w)
+    this.bolts = w.faults.bolts
     this.done = w.level?.done ?? false
     this.gateDir = w.level?.gateDir ?? 0
     const Y = w.level?.yiwen
@@ -263,9 +267,13 @@ export class WorldSound {
       if (!back) S.fixed()
     } else if (F.fbT > this.fbT) {
       this.fbT = F.fbT
-      if (F.fbOk) S.good()
-      else S.bad()
+      if (!F.fbOk) {
+        S.bad()
+        if (F.bolts < this.bolts) S.unlatch()
+      } else if (F.bolts > this.bolts) S.latch(F.bolts >= WHEEL_N)
+      else S.good()
     }
+    this.bolts = F.bolts
     if (lv.salvage.gotT > this.gotT) {
       this.gotT = lv.salvage.gotT
       S.pick()
@@ -300,18 +308,28 @@ export class WorldSound {
       this.lordS = L.state
       if (L.state === LORD.STALK && was === LORD.AWAY) S.distant()
       else if (L.state === LORD.DREAM || L.state === LORD.GRAB) S.seize()
-      else if (was === LORD.DREAM && L.state !== LORD.CRUSH && L.state !== LORD.SHED) S.heed()
+      else if (L.state === LORD.CARRY || (was === LORD.DREAM && L.state !== LORD.CRUSH && L.state !== LORD.CURSE)) S.heed()
     }
     // 解夢的結束接著畫面走。解開：先吸緊，衝過瞳孔的時候剛好炸開；沒解開：觸手縮回去再合過來，拍中的那一刻船才碎
     if (this.fresh(L.fullT)) S.fling()
     if (L.state === LORD.CRUSH && this.fresh(L.since + SNAP_LEAD)) S.lash()
     if (this.fresh(L.crushT)) S.bite()
-    // 沒解開的另一種：項鍊斷掉（聚成千眼以後的叫聲跟別隻一樣，在 sonar-scene.ts）
-    if (this.fresh(L.cutT)) S.beads()
+    // 夢沒有醒：假的地形燒起來、燒穿了。還在井裡的時候只有遠遠的一陣（會待很久，一直響很煩）
+    const C = L.curse
+    if (C.on && this.fresh(C.since) && (C.fake || !C.mild)) S.flare(C.fake, C.mild && C.n > 0 ? 0.3 : 1)
     // 項鍊缺的眼睛：從千眼的窩裡拿走、裝回墜子
     if (L.gem) {
       if (this.fresh(L.gem.takeT)) S.pluck()
+      if (this.fresh(L.gem.cryT)) S.whine()
       if (this.fresh(L.gem.backT)) S.mend()
+    }
+    // 千眼的媽媽趕走牠（core/level/feud.ts）：炸開、圍著咬、項鍊斷掉、牠逃走、一顆一顆吸進去。媽媽的尖叫、最後那一聲吼在 sonar-scene.ts
+    if (L.foe) {
+      if (this.fresh(L.feudT + FEUD.FLY - 0.5)) S.fling()
+      for (let k = 0; k < 3; k++) if (this.fresh(L.feudT + FEUD.RING + 0.45 + 0.85 * k)) S.lash()
+      if (this.fresh(L.dropT)) S.beads()
+      if (this.fresh(L.dropT + 0.4)) S.distant()
+      for (let k = 0; k < 4; k++) if (this.fresh(L.feudT + FEUD.GULP + 0.55 + 0.38 * k)) S.pluck()
     }
     const near = Math.hypot(L.x - w.sub.x, L.y - w.sub.y)
     if (this.fresh(L.aimT)) S.stir(near)
@@ -324,7 +342,7 @@ export class WorldSound {
     // 跟畫面四周的暗角同一下（ui/lord-mark.ts 的 MadView）
     if (L.beats !== this.lordBeat) {
       this.lordBeat = L.beats
-      if (L.san > 0) S.beat(0.3 + 0.7 * L.san)
+      if (L.san > 0) S.beat(0.3 + 0.7 * L.pulse)
     }
   }
 

@@ -11,7 +11,7 @@
  *
  * 關卡的環境（core/level/env.ts）分散在這幾步：light 同時算每一格的霧（ENV_CELL 的 envCell，第二個輸出）；
  * zone 算每一格的黑煙、離前景冰牆的洞緣幾公尺（ZONE_FRAG；畫面附近都沒有就跳過）；
- * field 畫冰、熔岩、熱水柱、噴發柱、信標（ENV_FIELD）、終點的閘門（HOME_AT）；sprite 畫熔岩碎塊；
+ * field 畫冰、熔岩、熱水柱、噴發柱、信標（ENV_FIELD）、終點的閘門（HOME_AT）、夢沒有醒的時候燒著的假地形（CURSE_AT：蓋掉真的岩壁和回波）；sprite 畫熔岩碎塊；
  * cell 把霧、黑煙、冰縫的光、碎屑、前景的冰牆、四周的暗疊到每個取樣點
  *
  * 常數都從 core/ 拿（下面的 consts()），改 core/ 的常數兩邊一起變；公式改了要兩邊一起改。
@@ -25,7 +25,7 @@ import { BAYER, CONTRAST, DOT_GAIN, DOT_ROUND, DOTS, DUO_BG, DUO_BG_MAX, PATTERN
 import {
   BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
   CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, PL_BASE, PL_FAT, PL_FLICK, PL_HOT, PL_K,
-  PL_LINE, PL_R, PL_V, ROCK_LIT, SKIN_FADE, VIGNETTE, LUME_DOT, LUME_EDGE, LUME_K, LUME_PATCH, LUME_PULSE, LUME_SKIN, LUME_V,
+  PL_LINE, PL_R, PL_V, CRY, ROCK_LIT, SKIN_FADE, VIGNETTE, LUME_DOT, LUME_EDGE, LUME_K, LUME_PATCH, LUME_PULSE, LUME_SKIN, LUME_V, NEST, NEST_K,
 } from '../../core/render'
 import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, ORE_ECHO, ORE_FADE, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
 import {
@@ -42,9 +42,10 @@ import {
   GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
 } from '../../core/level/env'
 import { NBUB, NEYE } from '../../core/level/eyes'
-import { EYES_ECHO, EYES_ECHO_MAX, EYES_ECHO_T, EYES_GRAIN, EYES_MAT, EYES_REACH, EYES_SEED, EYES_SOFT, EYES_TEX, RIM_W } from '../../core/level/eyeskin'
+import { EYES_ECHO, EYES_ECHO_MAX, EYES_ECHO_T, EYES_FRONT, EYES_GRAIN, EYES_MAT, EYES_REACH, EYES_SEED, EYES_SOFT, EYES_TEX, RIM_W } from '../../core/level/eyeskin'
 import { FC, FOLD, FR, HC, HEM_S, HOOD0, HR, LIP, WARP } from '../../core/level/lordcloth'
-import { BRICK, BRICK_SIDE, DR, FUR } from '../../core/level/dreamskin'
+import { CURL, DR, FIRE_HUE, HAIR, ROWS, SMOULDER, SPARK, TONGUES, WISP } from '../../core/level/dreamskin'
+import { CK, LICKS, LUMP } from '../../core/level/curseskin'
 import { CLOTH_SEED, DEPTH as LORD_Z, FIRE, FIRE_T, GAP, GLOW as LORD_GLOW, LID, LORD_AT as LD, NBACK, TRIM, Z_SHIP } from '../../core/level/lordskin'
 import { CANNON, DASH, DUST, LH, LW, PART_Q, RUNE_ROW, RUNE_TEX, YW_AT } from '../../core/level/yiwenskin'
 import { FROST_FLASH, FROST_GLARE, FROST_GLARE_R, FROST_LAMP, FROST_SEED, FROST_TILE, FROST_V, ICE_GLOW, ICE_Q, ICE_SKIN, ICE_TALL, ICED } from '../../core/level/ice'
@@ -2311,7 +2312,134 @@ float cliffEcho(float x, float y, float mps) {
 }
 `
 
-export const FIELD_FRAG = HEAD + consts() + NOISE + PINGS + TERRAIN + SUB + ENV_U + ENV_FIELD + HOME_AT + CLIFF + `
+/** 夢沒有醒：燒著的假地形（level/curseskin.ts 的 CurseSkin，公式要一樣）。X、Y 離這一段的中間幾公尺 */
+const CURSE_AT = `
+uniform vec4 u_cu[3]; // curseskin.ts 的 curseOf
+/** 在假的岩石裡多深（負的是水裡） */
+float curseDeep(float X, float Y) {
+  int S = int(u_cu[0].w);
+  float n = ${f(LUMP[0][2])} * vnoise2(X / ${f(LUMP[0][0])}, Y / ${f(LUMP[0][1])}, S) + ${f(LUMP[1][2])} * vnoise2(X / ${f(LUMP[1][0])}, Y / ${f(LUMP[1][1])}, S + 1) +
+    ${f(LUMP[2][2])} * (1.0 - abs(2.0 * vnoise2(X / ${f(LUMP[2][0])}, Y / ${f(LUMP[2][1])}, S + 2) - 1.0)) + ${f(LUMP[3][2])} * vnoise2(X / ${f(LUMP[3][0])}, Y / ${f(LUMP[3][1])}, S + 1);
+  vec2 a = vec2(X / ${f(CK.ROOM[0])}, Y / ${f(CK.ROOM[1])});
+  vec2 b = vec2((X - u_cu[2].x) / ${f(CK.SPOT[0])}, (Y - u_cu[2].y) / ${f(CK.SPOT[1])});
+  float o = min((sqrt(dot(a, a)) - 1.0) * ${f(CK.ROOM[1])}, (sqrt(dot(b, b)) - 1.0) * ${f(CK.SPOT[0])});
+  if (X * u_cu[1].x + Y * u_cu[1].y > 0.0) o = min(o, abs(X * u_cu[1].y - Y * u_cu[1].x) - ${f(CK.ROAD)});
+  return min(${f(CK.M)} * (n - ${f(CK.CUT)}), o + ${f(CK.ROUGH)} * (n - ${f(CK.MEAN)})) + u_cu[1].z;
+}
+/** 一絲一絲往上竄 */
+float curseHair(float x, float Y, float c, float flow, int S) {
+  return 0.42 + sst(0.12, 0.85, 0.55 * vnoise2(x / 0.5 + 1.2 * c, Y / 3.2 - 2.6 * flow, S + 9) + 0.45 * c);
+}
+/** 岩壁上的火 */
+float curseWall(float X, float Y, float d, float down, float flow, int S) {
+  float e = vnoise2(X / 7.0, Y / 9.0 - 1.1 * flow, S + 7) - 0.5;
+  float x = X + 3.0 * e + 0.3 * sin(0.8 * Y - 5.0 * flow + 0.3 * X);
+  float c = vnoise2(x / 1.9, Y / 4.2 - 1.9 * flow, S + 8);
+  float b = vnoise2(x / 4.6, Y / 11.0 - 1.1 * flow, S + 4);
+  float near = exp(-d / 4.0) * (1.0 - 0.75 * sst(-0.2, 0.4, down));
+  float heat = sst(0.57 - 0.34 * near, 1.0 - 0.36 * near, 0.6 * b + 0.4 * c) * (0.4 + 0.46 * near);
+  return heat <= 0.0 ? 0.0 : heat * curseHair(x, Y, c, flow, S);
+}
+/** 一層火舌：多寬、最高幾公尺，長短換得多快，邊上多燙、中間再燙多少、多深到中間的溫度 */
+float curseLick(int l, float wide, float tall, float rate, float cool, float hot, float deep, float x, float h, float cut, float flow, int S, float heat) {
+  if (heat >= cool + hot) return heat;
+  float a = x / wide + 0.37 * float(l + 1);
+  float n = floor(a);
+  float s = rate * flow + 9.0 * hash2(int(n), 5, S + 10 + l);
+  float i = floor(s);
+  float q0 = hash2(int(n), int(i), S + 20 + l);
+  float w = s - i;
+  float q = q0 + (hash2(int(n), int(i) + 1, S + 20 + l) - q0) * w * w * (3.0 - 2.0 * w);
+  float y = h / (tall * (0.25 + 0.2 * q + 0.95 * q * q));
+  float z = (y < 1.0 ? (1.0 - y) * (1.2 + 0.3 * y - 0.9 * y * y) : 1.0 - y) - abs(2.0 * (a - n) - 1.0) - (l == 0 ? 0.5 : 1.0) * cut;
+  float from = l == 0 ? -0.15 : 0.0;
+  return z > from ? max(heat, cool + hot * sst(from, deep, z)) : heat;
+}
+/** 水裡的火：d1、d2 是往下 span、2 span 公尺的地方多深 */
+float curseFire(float X, float Y, float d, float d1, float d2, float span, float flow, int S) {
+  float h = -1.0;
+  if (d1 > 0.0) h = (span * -d) / (d1 - d);
+  else if (d2 > 0.0) h = span * (1.0 - d1 / (d2 - d1));
+  if (h < 0.0 && d < ${f(-CK.RIM[0] - CK.RIM[1])}) return 0.0;
+  float e = vnoise2(X / 7.0, Y / 9.0 - 1.1 * flow, S + 7) - 0.5;
+  float up = h < 0.0 ? 0.0 : min(h, 9.0);
+  float x = X + up * 0.9 * e + 0.3 * sin(0.8 * Y - 5.0 * flow + 0.3 * X) * min(1.0, up / 3.0);
+  float c = vnoise2(x / 1.9, Y / 4.2 - 1.9 * flow, S + 8);
+  float heat = max(0.0, 0.7 * (1.0 + d / (${f(CK.RIM[0])} + ${f(CK.RIM[1])} * c)));
+  if (h >= 0.0) {
+    heat = max(heat, 0.85 - h);
+    float g = min(1.0, h / 8.0);
+    float cut = 0.5 * (c - 0.3) * sst(0.1, 0.8, g) + 0.5 * e * g;
+${LICKS.map((L, l) => `    heat = curseLick(${l}, ${L.map(f).join(', ')}, x, h, cut, flow, S, heat);`).reverse().join('\n')}
+  }
+  return heat <= 0.0 ? 0.0 : heat * curseHair(x, Y, c, flow, S);
+}
+/** 火星 */
+float curseSpark(float X, float Y, float flow, int S, float mps) {
+  float a = (X + 1.2 * sin(0.35 * Y + 0.9 * flow)) / ${f(CK.SPARK[0])};
+  float b = (Y - ${f(CK.RISE)} * flow) / ${f(CK.SPARK[1])};
+  int i = int(floor(a));
+  int j = int(floor(b));
+  float h = hash2(i, j, S + 30);
+  if (h >= ${f(CK.P)}) return 0.0;
+  float dx = (fract(a) - 0.2 - 0.6 * hash2(i, j, S + 31)) * ${f(CK.SPARK[0])};
+  float dy = (fract(b) - 0.2 - 0.6 * hash2(i, j, S + 32)) * ${f(CK.SPARK[1])};
+  float q = 1.0 - sqrt(dx * dx + 0.4 * dy * dy) / max(1.2 * mps, ${f(CK.DOT)} * (0.6 + h / ${f(CK.P)}));
+  return q > 0.0 ? 0.35 + 0.8 * q : 0.0;
+}
+/** 蓋掉真的岩壁、波前（這個取樣點還沒燒開的話不動） */
+void curseAt(float x, float y, float mps, inout float v, inout int m, inout int obj) {
+  float X = x + u_cu[0].x;
+  float Y = y - u_cu[0].y;
+  int S = int(u_cu[0].w);
+  float flow = u_cu[1].w;
+  float e = 1.0;
+  if (u_cu[0].z < ${f(1 + CK.EDGE)}) {
+    float r = min(1.0, sqrt(X * X + Y * Y) / ${f(CK.FAR)});
+    e = u_cu[0].z - (${f(CK.TORN)} * vnoise2(X / ${f(CK.BURN[0])}, Y / ${f(CK.BURN[1])}, S + 3) + ${f(1 - CK.TORN)} * (1.0 - r));
+    if (e <= 0.0) return;
+  }
+  float span = max(1.0, floor(${f(0.5 * CK.TALL)} / mps + 0.5)) * mps;
+  float d = curseDeep(X, Y);
+  float d1 = curseDeep(X, Y - span);
+  float heat;
+  if (obj != OBJ_WATER) {
+    v = 0.0;
+    m = M_WATER;
+  }
+  if (d > 0.0) {
+    heat = max(0.8 - 1.9 * d, curseWall(X, Y, d, (d1 - d) / span, flow, S));
+    v = 0.03 + 0.09 * vnoise2(X / 1.2, Y / 0.9, S + 6);
+    m = M_BASALT;
+  } else {
+    // 往下找得到岩壁才要看更下面那一截
+    heat = curseFire(X, Y, d, d1, d1 > 0.0 ? 0.0 : curseDeep(X, Y - 2.0 * span), span, flow, S);
+  }
+  if (d > -0.6 && d < ${f(CK.SKIN)}) {
+    for (int k = 0; k < NP; k++) {
+      if (k >= u_np) break;
+      vec4 P = u_ping[k];
+      if (P.w < 0.5) continue;
+      float dx = x - P.x;
+      float dy = y - P.y;
+      float age = P.z - sqrt(dx * dx + dy * dy) / SPEED;
+      if (age >= 0.0) heat += 0.8 * exp(-age / ${f(CK.FLARE)}) * (1.0 - max(0.0, d) / ${f(CK.SKIN)});
+    }
+  }
+  if (d <= 0.0) heat = max(heat, curseSpark(X, Y, flow, S, mps));
+  if (e < ${f(CK.EDGE)}) heat = max(heat, 1.3 * (1.0 - e / ${f(CK.EDGE)}));
+  if (heat > 0.04) {
+    float g = 0.05 + 1.15 * heat;
+    if (g > v) {
+      v = g;
+      m = ${FIRE_HUE.slice(0, -1).map(([to, mat]) => `heat < ${f(to)} ? ${mat} : `).join('')}${FIRE_HUE[FIRE_HUE.length - 1][1]};
+    }
+  }
+  obj = OBJ_WATER;
+}
+`
+
+export const FIELD_FRAG = HEAD + consts() + NOISE + PINGS + TERRAIN + SUB + ENV_U + ENV_FIELD + HOME_AT + CLIFF + CURSE_AT + `
 uniform float u_mps;
 uniform float u_y0;
 uniform sampler2D u_light; // 每一格的探照燈
@@ -2328,8 +2456,10 @@ uniform int u_chgK;        // 火花擲到第幾次（floor(t × CHG_HZ)，CPU �
 uniform vec4 u_nbPl;       // 電漿的兩個雜訊的 x 座標（畫面左邊）：x × PL_K + t × PL_DRIFT、x × PL_K 的整數、小數部分（t 很大的時候 float 不夠準，CPU 先拆好）
 uniform vec2 u_plY;        // 電漿第二個雜訊往上滑了多少（-t × PL_DRIFT）的整數、小數部分
 uniform float u_wf;        // 波前多厚
+uniform vec4 u_cry;        // 千眼的小孩叫了一聲：x（離畫面左邊幾公尺）、y、傳到幾公尺、多亮（0 = 沒有）
 uniform int u_nLume;
-uniform vec4 u_lume[NLUME]; // 發光的路標：x（離畫面左邊幾公尺）、y、半徑
+uniform vec4 u_lume[NLUME]; // 發光的路標：x（離畫面左邊幾公尺）、y、半徑、是千眼的育嬰房的話有多濃（不是的話 0）
+uniform bool u_nest;        // 其中有育嬰房：海水裡還有光暈、觸鬚
 uniform float u_lumeK;      // 看得到幾成（render.ts 的 lumeK：眼睛適應黑暗了多少）
 uniform vec2 u_nbLume;      // 路標雜訊的 x 座標（畫面左邊 × LUME_K）的整數、小數部分
 uniform bool u_icy;         // 畫面附近有沒有冰
@@ -2355,29 +2485,101 @@ float crateLit(float x, float y, float ds, vec2 n, int ca, int cb) {
   return best * (1.0 + ds / ${f(CRATE_SKIN)}) * (0.5 + float(hashU(ca, cb, 29) >> 22u) / 1023.0);
 }
 
-/** 岩石表面發光的路標（render.ts 的 lumeAt）：ca、cb 是地形格（雜湊用） */
+/** 在第 n 圈裡面幾成（render.ts 的 lumeIn） */
+/** 千眼的小孩的叫聲（render.ts 的 cry）：k 是海水 1、岩石暗一點 */
+void cryAt(float x, float y, float k, inout float v, inout int m) {
+  if (u_cry.w < 0.005) return;
+  float dx = x - u_cry.x;
+  float dy = y - u_cry.y;
+  float u = (sqrt(dx * dx + dy * dy) - u_cry.z) / u_wf;
+  float q = u + ${f(CRY.GAP)} / u_wf;
+  float fv = k * u_cry.w * (exp(-u * u) + ${f(CRY.SECOND)} * exp(-q * q));
+  if (fv < 0.004) return;
+  float before = v;
+  v = before + fv;
+  if (fv > 0.05 && fv > before * 0.6) m = M_BEAST_GLOW;
+}
+
+float lumeIn(vec4 L, float x, float y) {
+  float dx = x - L.x;
+  float dy = y - L.y;
+  float q = dx * dx + dy * dy;
+  return q < L.z * L.z ? sst(L.z, L.z * (1.0 - LUME_EDGE), sqrt(q)) : 0.0;
+}
+
+/** 育嬰房整條一起呼吸：現在多亮（render.ts 的 nestK） */
+float nestK() {
+  return ${f(NEST.V)} * (${f(NEST_K[0])} + ${f(NEST_K[1])} * u_lumeK) * (${f(1 - NEST.BREATH[1])} + ${f(NEST.BREATH[1])} * sin(${f(NEST.BREATH[0])} * u_subT));
+}
+
+/** 岩石表面發光的路標（render.ts 的 lumeAt；負的是育嬰房的黏液）：ca、cb 是地形格（雜湊用） */
 float lumeAt(float x, float y, float ds, int ca, int cb) {
   float w = 0.0;
+  float kin = 0.0;
   for (int n = 0; n < NLUME; n++) {
     if (n >= u_nLume) break;
     vec4 L = u_lume[n];
-    float dx = x - L.x;
-    float dy = y - L.y;
-    float q = dx * dx + dy * dy;
-    if (q < L.z * L.z) w = max(w, sst(L.z, L.z * (1.0 - LUME_EDGE), sqrt(q)));
+    float q = lumeIn(L, x, y);
+    if (L.w > 0.0) kin = max(kin, q * L.w);
+    else w = max(w, q);
   }
-  if (w <= 0.0) return 0.0;
+  if (ds <= -LUME_SKIN) w = 0.0;
+  if (w <= 0.0 && kin <= 0.0) return 0.0;
+  uint h = hashU(ca, cb, 37) >> 22u;
+  if (h >= ${NEST.DOT}u) return 0.0;
   float a = u_nbLume.y + x * LUME_K;
   float af = floor(a);
   float yy = y * LUME_K;
   float yf = floor(yy);
   float pn = vnoiseI(int(u_nbLume.x) + int(af), a - af, int(yf), yy - yf, 93);
-  float pt = sst(LUME_PATCH, LUME_PATCH + 0.15, pn);
-  if (pt <= 0.0) return 0.0;
-  uint h = hashU(ca, cb, 37) >> 22u;
-  if (h >= LUME_DOT) return 0.0;
   float pulse = 0.7 + 0.3 * sin(u_subT * LUME_PULSE + pn * 13.0);
-  return LUME_V * u_lumeK * w * pt * (1.0 + ds / LUME_SKIN) * (0.45 + 0.55 * float(h) / float(LUME_DOT)) * pulse;
+  float v = 0.0;
+  if (w > 0.0 && h < LUME_DOT) {
+    v = LUME_V * u_lumeK * w * sst(LUME_PATCH, LUME_PATCH + 0.15, pn) * (1.0 + ds / LUME_SKIN) * (0.45 + 0.55 * float(h) / float(LUME_DOT)) * pulse;
+  }
+  if (kin > 0.0) {
+    float p = ${f(NEST.PATCH[0])} - ${f(NEST.PATCH[0] - NEST.PATCH[1])} * kin;
+    float g = nestK() * (0.4 + 0.6 * kin) * sst(p, p + 0.2, pn) * (1.0 + ds / ${f(NEST.SKIN)}) * (0.4 + 0.6 * float(h) / ${f(NEST.DOT)});
+    if (g > v) return -g;
+  }
+  return v;
+}
+
+/** 育嬰房的海水多亮：光暈、岩壁上長出來的觸鬚（render.ts 的 kelpAt）；N 是最近的岩壁朝哪裡 */
+float kelpAt(float x, float y, float ds, vec2 N) {
+  float kin = 0.0;
+  for (int n = 0; n < NLUME; n++) {
+    if (n >= u_nLume) break;
+    if (u_lume[n].w > 0.0) kin = max(kin, lumeIn(u_lume[n], x, y) * u_lume[n].w);
+  }
+  if (kin <= 0.0) return 0.0;
+  float z = 1.0 - ds / ${f(NEST.HALO)};
+  int side = N.y < -${f(NEST.FLAT)} ? 0 : N.y > ${f(NEST.FLAT)} ? 1 : 2;
+  float h = ds / (side == 2 ? abs(N.x) : abs(N.y));
+  float a = side == 2 ? (y + ${f(NEST.DROOP)} * h * h) * LUME_K : u_nbLume.y + x * LUME_K;
+  float af = floor(a);
+  int c = int(af) + (side == 2 ? 0 : int(u_nbLume.x));
+  float top = side == 0 ? ${f(NEST.LEN[0])} : side == 1 ? ${f(NEST.LEN[1])} : ${f(NEST.LEN[2])};
+  float R = ${f(NEST.R)} + 0.3 * u_mps;
+  float v = 0.0;
+  for (int i = 0; i < 2; i++) {
+    uint H = hashU(c, i, 43 + side + (N.x > 0.0 ? 3 : 0));
+    float r1 = float((H >> 12u) & 1023u) / 1023.0;
+    float ph = float((H >> 2u) & 1023u) / 1023.0;
+    float len = top * kin * (${f(NEST.SHORT)} + ${f(1 - NEST.SHORT)} * r1 * r1);
+    if (h > len + ${f(NEST.TIP)} * R) continue;
+    float dx = abs((a - af - 0.5 * float(i) - 0.1 - 0.3 * float(H >> 22u) / 1023.0) / LUME_K - ${f(NEST.SWAY)} * h * sin(0.7 * u_subT + 6.283 * ph + 0.3 * h));
+    if (dx > ${f(NEST.TIP)} * R) continue;
+    if (h < len && dx < 0.03 + 0.5 * u_mps) v = max(v, ${f(NEST.LINE)});
+    float p = h / ${f(NEST.STEP)} + ph;
+    float b = floor(p);
+    float dy = (p - b - 0.5) * ${f(NEST.STEP)};
+    float d = (dx * dx + dy * dy) / (R * R);
+    if (d < 1.0 && h < len) v = max(v, (1.0 - d) * (0.5 + 0.45 * sin(1.9 * u_subT - 1.1 * b + 6.283 * ph)));
+    float e = (dx * dx + (h - len) * (h - len)) / (${f(NEST.TIP * NEST.TIP)} * R * R);
+    if (e < 1.0) v = max(v, (1.0 - e) * (0.95 + 0.15 * sin(1.3 * u_subT + 6.283 * ph)));
+  }
+  return nestK() * (${f(NEST.HALO_V)} * kin * z * z + (0.45 + 0.55 * kin) * v);
 }
 
 /** 帶電的礦石離船身多近（render.ts 的 chgNear） */
@@ -2410,6 +2612,20 @@ void main() {
     v = wv;
     m = wv > 0.0 ? M_BEAM : M_WATER;
     obj = OBJ_WATER;
+    // 育嬰房的光暈、觸鬚（render.ts 的 base）
+    if (u_nest && ds < ${f(NEST.HALO)}) {
+      float xl = x + u_xoff;
+      float kf = floor(xl / CHUNK_M);
+      int kr = int(kf);
+      int b = int(floor((y - u_yBase) / TEX));
+      if (terrOn(kr, b)) {
+        float g = kelpAt(x, y, ds, terrAt(kr, min(CHUNK - 1, int(floor((xl - kf * CHUNK_M) / TEX))), b).gb);
+        if (g > 0.01) {
+          v = wv + g;
+          if (g > wv * 0.6) m = M_BEAST_GLOW;
+        }
+      }
+    }
     // 電漿：帶電的礦石外面 PL_R 公尺以內的海水，這一格的岩石種類也是帶電的（render.ts 的 base）
     if (u_chg && ds < PL_R) {
       float xl = x + u_xoff;
@@ -2473,6 +2689,15 @@ void main() {
             float z = 1.0 + ds / SKIN_FADE;
             if (z > 0.0) ev = ECHO_GAIN * E.x * echoDecay(age) * z * z * (0.4 + 0.9 * float(hashU(u_gBase.x + g, u_gBase.y + b, 29) >> 22u) / 1023.0);
           }
+        }
+      }
+      // 夢沒有醒：假的地形剛燒掉，真的岩壁自己亮一下
+      if (u_cu[2].z > 0.0 && ds > -SKIN_FADE) {
+        float z = 1.0 + ds / SKIN_FADE;
+        float bv = ECHO_GAIN * u_cu[2].z * z * z * (0.4 + 0.9 * float(hashU(u_gBase.x + g, u_gBase.y + b, 29) >> 22u) / 1023.0);
+        if (bv > ev) {
+          ev = bv;
+          age = u_cu[2].w > 0.0 ? 0.0 : 1.0;
         }
       }
       bool hot = u_nVolc > 0 && ds > -SKIN_FADE;
@@ -2572,18 +2797,20 @@ void main() {
       }
     }
     // 發光的路標（render.ts 的 base）
-    float lg = 0.0;
-    if (u_nLume > 0 && ds > -LUME_SKIN && on) lg = lumeAt(x, y, ds, u_gBase.x + g, u_gBase.y + b);
+    float lw = 0.0;
+    if (u_nLume > 0 && ds > -${f(NEST.SKIN)} && on) lw = lumeAt(x, y, ds, u_gBase.x + g, u_gBase.y + b);
+    float lg = abs(lw);
     v = ev + lit + lav.x + lav.y + cg + lg + ig;
     if (lav.x > 0.05 && lav.x >= lav.y && lav.x > ev && lav.x > lit) m = M_LAVA;
     else if (lav.y > 0.04 && lav.y > ev && lav.y > lit) m = M_LAVA_LIT;
     else if (cg > 0.04 && (spark || (cg > ev && cg > lit * 0.6))) m = spark ? M_ZAP : M_CHARGE;
-    else if (lg > 0.03 && lg > ev && lg > lit * 0.6) m = M_LUME;
+    else if (lg > 0.03 && lg > ev && lg > lit * 0.6) m = lw < 0.0 ? M_BEAST_GLOW : M_LUME;
     else if (ig > 0.02 && ig > ev && ig > lit) m = M_ICE_FG;
     else m = lit * 2.0 >= ev ? (ice ? M_ICE : iced ? (crust > 0.0 ? (white ? M_ICE : M_ICE_FG) : layer ? M_ICE : M_ROCK_ICED)
       : ore ? (glint ? M_ORE_GLINT : M_ORE) : layer ? M_ROCK_LAYER : M_ROCK) : age < 0.35 ? M_ECHO_HOT : M_ECHO;
     obj = OBJ_ROCK;
   }
+  if (obj == OBJ_ROCK && !u_dark) cryAt(x, y, ${f(CRY.ROCK)}, v, m);
   // 聲納的波前（只在海水裡）
   if (obj == OBJ_WATER && !u_dark) {
     for (int k = 0; k < NP; k++) {
@@ -2605,6 +2832,11 @@ void main() {
       v = before + fv;
       if (fv > 0.05 && fv > before * 0.6) m = u > -0.8 - u_wf ? M_RING : M_WAKE;
     }
+    cryAt(x, y, 1.0, v, m);
+  }
+  // 夢沒有醒：燒著的假地形蓋掉真的岩壁、波前；底下這些都還在它前面（危險要看得到）
+  if (u_cu[0].z > 0.0 && !u_dark) curseAt(x, y, mps, v, m, obj);
+  if (obj == OBJ_WATER && !u_dark) {
     // 關卡：熱水柱、噴發柱（加上去）、終點的閘門、信標（比較亮才蓋過去）
     if (u_envOn) {
       int jm;
@@ -3081,7 +3313,8 @@ bool sprite(int id, out ivec2 k, out int n) {
     k = ivec2(int(floor(A.x / u_mps)), int(floor((u_y0 - A.y) / u_mps)));
     v_v = 0.0;
     v_s = vec4(B.xyz, 5.0);
-    v_r0 = vec4(B.w, A.w, float(u_dataAt + at + 2), float(id));
+    // 圍著井主轉、在牠前面的那一層（layerOf）：比牠近（DEPTH）
+    v_r0 = vec4(B.w, A.w, float(u_dataAt + at + 2), float(id) + ${f(EYES_FRONT)} * dataAt(at + 2).w);
     return true;
   }
   if (u_kind == 9) {
@@ -3098,7 +3331,7 @@ bool sprite(int id, out ivec2 k, out int n) {
     k = ivec2(int(floor(E.x / u_mps)), int(floor((u_y0 - E.y) / u_mps)));
     v_v = float(e + 1) / ${f(NEYE + 1)}; // 編號大的在前面
     v_s = vec4(E.xy, ax, 6.0);
-    v_r0 = vec4(dataAt(at + 1).w, dataAt(at).w, 0.0, float(c));
+    v_r0 = vec4(dataAt(at + 1).w, dataAt(at).w, 0.0, float(c) + ${f(EYES_FRONT)} * dataAt(at + 2).w);
     v_r1 = vec4(ay, P.xyz);
     return true;
   }
@@ -3930,72 +4163,105 @@ void main() { o = vec4(float(v_code) / 255.0, 0.0, 0.0, 1.0); }`
 
 /** 解夢的畫面（level/dreamskin.ts 的 DreamSkin，公式要一樣）：每個取樣點自己算，只看在畫面的哪裡 */
 const DREAM_AT = `
-uniform vec4 u_dr[4]; // 中間在第幾個取樣點（左右、上下）、1 有幾個取樣點、1 = 有夢；眼皮多高、往兩邊收多快、外面剩多亮、瞳孔；流到哪裡、多紅、毛晃到哪裡、1 = 外面全黑了；整顆放大幾倍
-/** 在眼皮裡面多深（負的 = 外面）；X、Y 是離畫面中間多遠 */
-float dreamLid(vec2 P) { return u_dr[1].x * (1.0 - u_dr[1].y * P.x * P.x) - abs(P.y); }
+uniform vec4 u_dr[4]; // 中間在第幾個取樣點（左右、上下）、1 有幾個取樣點、1 = 有夢；眼皮多高、往兩邊收多快、外面剩多亮、瞳孔；流到哪裡、多紅、眼皮的邊參差多少、1 = 外面全黑了；整顆放大幾倍
+/** 在眼皮裡面多深（負的 = 外面）：像紙燒開的邊；P 是離畫面中間多遠 */
+float dreamLid(vec2 P) {
+  float h = u_dr[1].x * (1.0 - u_dr[1].y * P.x * P.x) - abs(P.y);
+  float c = u_dr[2].z;
+  if (abs(h) > c) return h;
+  return h + c * (vnoise2(8.0 * P.x + 5.0 * P.y, 8.0 * P.y - 5.0 * P.x - 3.0 * u_dr[2].x, ${DR.SEED + 6}) + vnoise2(18.0 * P.x - 15.0 * P.y, 18.0 * P.y + 15.0 * P.x, ${DR.SEED + 7}) - 1.0);
+}
+/** 一圈的值雜訊：左右 px 格接成一圈，往外的方向每 ${ROWS} 格重複 */
+float ringNoise(float x, float y, int px, int seed) {
+  float xf = floor(x);
+  float yf = floor(y);
+  int x0 = int(xf - float(px) * floor(xf / float(px)));
+  int x1 = x0 + 1 == px ? 0 : x0 + 1;
+  int y0 = int(yf) & ${ROWS - 1};
+  int y1 = (y0 + 1) & ${ROWS - 1};
+  float fx = x - xf;
+  float fy = y - yf;
+  float u = fx * fx * (3.0 - 2.0 * fx);
+  float a = hash2(x0, y0, seed);
+  float b = hash2(x1, y0, seed);
+  float c = hash2(x0, y1, seed);
+  float d = hash2(x1, y1, seed);
+  float top = a + (b - a) * u;
+  return top + (c + (d - c) * u - top) * fy * fy * (3.0 - 2.0 * fy);
+}
+/** 在火舌裡面多深（1 = 正中間、0 = 邊）：這一層 n 條，最長 len；g 是離根多遠 */
+float dreamTongue(float x, float g, int n, float len, float rate, float flow, int seed) {
+  float k = floor(x);
+  int ix = int(k - float(n) * floor(k / float(n)));
+  float s = flow * rate + 9.0 * hash2(ix, 5, seed);
+  float i = floor(s);
+  float u = s - i;
+  float h0 = hash2(ix, int(i), seed + 1);
+  float q = h0 + (hash2(ix, int(i) + 1, seed + 1) - h0) * u * u * (3.0 - 2.0 * u);
+  float y = g / (len * (0.25 + 0.2 * q + 0.95 * q * q));
+  return (y < 1.0 ? (1.0 - y) * (1.2 + 0.3 * y - 0.9 * y * y) : 1.0 - y) - abs(2.0 * (x - k) - 1.0);
+}
 /** 回傳亮度，m 是材質；P 已經除掉整顆放大的倍數 */
 float dreamAt(vec2 P, float inside, out int m) {
   float pupil = u_dr[1].w;
-  float flow = u_dr[2].x;
+  float flow = ${f(DR.FLOW)} * u_dr[2].x;
   float rage = u_dr[2].y;
   float r = length(P);
-  float a = r > 0.0 ? atan(P.x, P.y) : 0.0;
-  float w = (r - 0.5 * (${f(DR.OUT)} + pupil)) / (0.5 * (${f(DR.OUT)} - pupil));
-  float aw = abs(w);
-  float cover = 0.0;
-  float fv = 0.0;
-  int fm = M_CLOAK;
-  if (aw < 1.35) {
-    float th = abs(a) + 0.05 * sin(u_dr[2].z + 4.0 * w) * sin(abs(a));
-    float q = w / (0.4 + aw);
-    float p = 0.62 * vnoise2(th * ${f(DR.PATCH[0])} + 2.0, (w + flow) * ${f(DR.PATCH[1])}, ${DR.SEED + 2}) + 0.38 * vnoise2(th * 4.3, (w + flow) * 3.1 + 9.0, ${DR.SEED + 3});
-    float x = th * u_dr[0].z * ${f(DR.HAIR)} + ${f(DR.CURL)} * sin(9.0 * p + 3.0 * q);
-    float y = q * ${f(DR.LEN)} + 1.6 * flow;
-    float n = 0.6 * vnoise2(x, y, ${DR.SEED}) + 0.4 * vnoise2(0.31 * x + 5.0, 0.55 * y, ${DR.SEED + 1});
-    cover = 1.0 - sst(0.84, 1.02, aw + ${f(DR.FRAY)} * (0.5 - n));
-    if (cover > 0.0) {
-      float o = min(th, ${f(Math.PI)} - th) / ${f(DR.BLOT[0])};
-      float c = p + ${f(DR.MIX)} * (n - 0.5) + (o < 3.0 ? ${f(DR.BLOT[1])} * exp(-o * o) : 0.0) + 0.3 * rage;
-      float al;
-      ${FUR.map(([to, mat, v], k) => `${k > 0 ? 'else ' : ''}${k < FUR.length - 1 ? `if (c < ${f(to)}) ` : ''}{ fm = ${mat}; al = ${f(v)}; }`).join('\n      ')}
-      float lit = 0.3 + 0.6 * sqrt(max(0.0, 1.0 - 0.9 * w * w)) + 0.16 * w * P.y / r;
-      fv = al * lit * (0.16 + 1.05 * sst(0.24, 0.8, n));
-    }
-  }
-  float bv = 0.0;
-  int bm = M_BEAST_IRIS;
-  if (cover < 1.0) {
-    if (w < 0.0) bv = (0.05 + 0.4 * rage) * sst(0.45, 1.0, r / pupil);
+  float glow = 0.16 + 0.5 * rage;
+  float v;
+  m = M_BEAST_IRIS;
+  if (r < pupil - ${f(0.5 * DR.RIM)}) v = glow * exp(9.0 * (r - pupil));
+  else {
+    float a = atan(P.x, P.y);
+    float lr = log(r);
+    float root = max(pupil, ${f(DR.ROOT)});
+    float g = (r - root) / (${f(DR.OUT)} - root);
+    float gg = max(0.0, g);
+    float th = a + ${f(DR.RISE)} * gg * sin(a) + 0.09 * sin(2.0 * a + 1.1 + 0.3 * flow) + 0.05 * sin(5.0 * a - 0.4 * flow);
+    float e = ringNoise(th * ${f(CURL[0] / (2 * Math.PI))}, ${f(CURL[1])} * lr - ${f(CURL[2])} * flow, ${CURL[0]}, ${DR.SEED});
+    th += gg * (0.1 * sin(3.0 * th + 7.0 * lr - 4.0 * flow) + 0.05 * sin(8.0 * th - 13.0 * lr + 7.0 * flow + 1.7) + 0.35 * (e - 0.5));
+    float c = ringNoise(th * ${f(WISP[0] / (2 * Math.PI))}, ${f(WISP[1])} * lr - ${f(WISP[2])} * flow, ${WISP[0]}, ${DR.SEED + 2});
+    float n = 0.55 * ringNoise(th * ${f(HAIR[0] / (2 * Math.PI))} + 1.2 * c, ${f(HAIR[1])} * lr - ${f(HAIR[2])} * flow, ${HAIR[0]}, ${DR.SEED + 1}) + 0.45 * c;
+    float edge = r - pupil + ${f(DR.RIM)} * (0.5 - n);
+    if (edge < 0.0) v = glow * exp(9.0 * min(0.0, r - pupil));
     else {
-      float d = ${f(DR.ROWS)} / r + 1.5 * flow + 0.5 * sin(3.0 * a + 1.0);
-      float fid = floor(d);
-      int id = int(fid);
-      float u = (a + ${f(DR.BEND)} * sin(0.9 * d)) * ${f(DR.NB / (2 * Math.PI))} + 0.5 * float(id & 1);
-      float iu = floor(u);
-      int ix = int(iu - ${f(DR.NB)} * floor(iu / ${f(DR.NB)}));
-      float fu = u - iu;
-      float fd = d - fid;
-      float h1 = hash2(ix, id, ${DR.SEED + 4});
-      float h2 = hash2(ix, id, ${DR.SEED + 5});
-      float e = P.y / ${f(DR.SIDE)};
-      float glow = sst(${f(DR.FAR[0])}, ${f(DR.FAR[1])}, r) * (0.24 + 0.76 * exp(-e * e));
-      if (fu < 0.07 || fd < 0.08) bv = 0.03 * glow;
-      else if (fd > 0.7 || fu > 0.84) {
-        bm = ${BRICK_SIDE};
-        bv = 0.17 * glow;
-      } else {
-        ${BRICK.map(([to, mat], k) => `${k > 0 ? 'else ' : ''}${k < BRICK.length - 1 ? `if (h2 < ${f(to)}) ` : ''}bm = ${mat};`).join('\n        ')}
-        bv = (0.26 + 0.74 * h1 * h1 + 0.12 * (1.0 - fd)) * glow;
+      float cut = 0.55 * (c - 0.3) * sst(${f(DR.TORN[0])}, ${f(DR.TORN[1])}, g) + 0.35 * (e - 0.5) * gg;
+      float up = gg * (1.0 - 0.23 * cos(a)) / (1.0 + ${f(DR.WILD)} * rage);
+      float heat = 1.0 - 7.0 * gg;
+      float d;
+      ${TONGUES.map(([n, len, rate, cool, hot, deep], l) => {
+        const at = `dreamTongue(th * ${f(n / (2 * Math.PI))} + ${f(0.37 * (l + 1))}, up, ${n}, ${f(len)}, ${f(rate)}, flow, ${DR.SEED + 10 + 2 * l})`
+        return l === 0
+          ? `heat = max(heat, ${f(hot)} * sst(${f(-SMOULDER)}, ${f(deep)}, ${at} - 0.5 * cut));`
+          : `d = ${at} - cut;\n      if (d > 0.0) heat = max(heat, ${f(cool)} + ${f(hot)} * sst(0.0, ${f(deep)}, d));`
+      }).join('\n      ')}
+      heat *= max(${f(DR.DIM)} + ${f(1 - DR.DIM)} * sst(${f(DR.SHADE[0])}, ${f(DR.SHADE[1])}, r), 1.0 - 14.0 * edge);
+      heat *= 0.42 + sst(${f(DR.LIT[0])}, ${f(DR.LIT[1])}, n);
+      v = 0.05 + 1.15 * heat;
+      heat -= 0.5 * rage;
+      m = ${FIRE_HUE.map(([to, mat], k) => (k < FIRE_HUE.length - 1 ? `heat < ${f(to)} ? ${mat} : ` : String(mat))).join('')};
+    }
+    if (g > 0.05) {
+      vec2 q = vec2(th * ${f(SPARK.N / (2 * Math.PI))}, ${f(SPARK.LEN)} * lr - ${f(SPARK.V)} * flow);
+      vec2 k = floor(q);
+      int ix = int(k.x - ${f(SPARK.N)} * floor(k.x / ${f(SPARK.N)}));
+      int iy = int(k.y);
+      float h1 = hash2(ix, iy, ${DR.SEED + 30});
+      if (h1 < ${f(SPARK.P)}) {
+        q -= k + 0.25 + 0.5 * vec2(hash2(ix, iy, ${DR.SEED + 31}), hash2(ix, iy, ${DR.SEED + 32}));
+        float s = 1.0 - length(q * vec2(${f((2 * Math.PI) / SPARK.N)}, ${f(SPARK.THIN / SPARK.LEN)}) * r) / max(1.2 / u_dr[0].z, ${f(SPARK.R[0])} + ${f(SPARK.R[1] / SPARK.P)} * r * h1);
+        if (s > 0.0 && 0.4 + s > v) {
+          v = 0.4 + s;
+          m = s > 0.45 ? M_MAGMA : M_LAVA;
+        }
       }
     }
   }
-  float v = fv * cover + bv * (1.0 - cover);
-  m = fv * cover >= bv * (1.0 - cover) ? fm : bm;
   if (inside < 0.3) {
     v *= sst(0.0, 0.3, inside);
-    if (inside < 0.035) {
-      m = M_BEAST_IRIS;
-      v = 0.75 * (1.0 - inside / 0.035);
+    if (inside < 0.05) {
+      m = inside < 0.02 ? M_LAVA : M_BEAST_IRIS;
+      v = 0.95 * (1.0 - inside / 0.05);
     }
   }
   return v;

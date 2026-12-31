@@ -4,8 +4,10 @@
  *   ◎━━━━┃─────
  *
  *   眼睛    牠現在怎樣，顏色跟牠身上的眼睛一樣：◡ 綠 睡著、◎ 黃 被吵到（在找）、◉ 紅 聽到了正在過來
- *   ━━━    你現在多吵：開越快越長；發聲納的那一下整條滿（聲納最吵），撞到岩壁也會跳一下
- *   ┃      牠聽得到的那條線：量表超過這條線牠就聽到了（變紅）；牠離你越近，這條線越靠左邊
+ *   ━━━    你現在多吵：開越快越長；發聲納的那一下整條滿（聲納最吵），撞到岩壁也會跳一下；
+ *          聲納被岩石擋住、掃不到牠的話只跳到線的前面（以前一律整條滿，隔著地板也像被牠聽到了）
+ *   ┃      牠聽得到的那條線：量表超過這條線牠就聽到了（變紅）；牠離你越近，這條線越靠左邊，中間隔著岩石就往右邊退；
+ *          牠開始找船以後耳朵變尖，線兩三秒慢慢往左移（以前突然跳一半，來不及減速）
  *
  * 咬過一口以後：
  *
@@ -21,6 +23,7 @@
  */
 import { BITES, EYE, KNOCK_K, KNOCK_R, KNOCK_V, LOUD_V, NOISE_R, seenV } from '../core/level/eyes'
 import { toWorld } from '../core/sub'
+import { RANGE } from '../core/sonar'
 import type { World } from '../core/world'
 import { type Box, toScreen } from './marks'
 import { h, setText } from './stage'
@@ -29,9 +32,9 @@ import { h, setText } from './stage'
 const BAR_N = 10
 /** 標在船的原點往右幾公尺（跟船溫的圖標同一個地方） */
 const SIDE = 19
-/** 睡著的時候多近才出現、多遠藏起來（公尺；中間不變，在邊上開來開去不會一直閃）。牠聽得幾倍遠（Eyes.keen）就乘幾倍 */
+/** 睡著的時候多近才出現、多遠藏起來（公尺，照聲音傳過去等於多遠算：Eyes.far；中間不變，在邊上開來開去不會一直閃） */
 const SHOW = 120
-const HIDE = 135
+const HIDE = 150
 /** 醒著的時候這麼遠都看得到（再遠就藏起來：早就甩掉了） */
 const FAR = 230
 /** 發聲納、撞到的那一下：量表停多久、再幾秒掉下來 */
@@ -87,6 +90,9 @@ export class EarMark {
   /** 上一次撞到岩壁多吵、什麼時候 */
   private hit = 0
   private hitT = -Infinity
+  /** 看過的最後一次聲納是什麼時候發的、掃不掃得到牠 */
+  private pingT = -Infinity
+  private caught = false
 
   constructor() {
     this.body = h('b', {}, this.icon, this.a, this.b, h('i', { class: 'm' }, '┃'), this.c, this.d, this.lamp, this.bites)
@@ -108,7 +114,9 @@ export class EarMark {
     }
     const e = w.level && !w.level.done && box.w > 0 ? w.level.nearEyes() : null
     // 剛撞散、還在散開的那一下就當成小眼睛（tailing）：圖標不會消失一下又出現
-    this.shown = e !== null && (e.state < EYE.BURST || e.tailing) && e.near < (e.state === EYE.SLEEP ? (this.shown ? HIDE : SHOW) : FAR) * e.keen
+    // 媽媽聽到小孩叫、正從很遠的地方衝過來：再遠也要看得到（紅色的眼睛，線在最右邊一路往左靠）
+    const rush = e !== null && e.wrath && (e.state === EYE.WAKE || e.state === EYE.HUNT)
+    this.shown = e !== null && (e.state < EYE.BURST || e.tailing) && (rush || (e.state === EYE.SLEEP ? e.far < (this.shown ? HIDE : SHOW) : e.near < FAR))
     if (!e || !this.shown) {
       this.setCls('ear off')
       return
@@ -119,8 +127,17 @@ export class EarMark {
     setText(this.lamp, e.lit ? LAMP : '')
     setText(this.bites, BITTEN[Math.min(BITES, e.bites)])
     // 平常是螺旋槳多吵；牠看得到船在動的時候是動得多快（線就是離這麼遠最多可以動多快）
-    const v = Math.max(e.looks ? Math.min(1, w.slip / LOUD_V) : w.noise, fade(t - w.lastPing), this.hit * fade(t - this.hitT))
-    const at = Math.min(1, e.looks ? seenV(e.near, e.keen) / LOUD_V : Math.max(0, e.near) / e.earR)
+    const at = Math.min(1, e.looks ? seenV(e.near, e.far) / LOUD_V : e.far / e.earR)
+    if (w.lastPing !== this.pingT) {
+      this.pingT = w.lastPing
+      const p = w.pings.at(-1)
+      this.caught = p !== undefined && e.catches(p)
+    }
+    const ping = fade(t - w.lastPing)
+    // 小孩的叫聲（core/level/gem.ts）：媽媽再遠都聽得到，岩石也擋不住
+    const kid = w.level!.lord?.gem
+    const v = Math.max(e.looks ? Math.min(1, w.slip / LOUD_V) : w.noise, this.caught ? ping : Math.min(ping, at - 1 / BAR_N),
+      this.hit * fade(t - this.hitT), kid && (e.wrath || e.near < RANGE) ? fade(t - kid.cryT) : 0)
     const m = Math.round(at * BAR_N)
     const q = Math.round(v * BAR_N)
     setText(this.a, FULL[Math.min(q, m)])

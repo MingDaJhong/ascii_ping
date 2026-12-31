@@ -91,6 +91,12 @@ const SOUNDS: readonly [string, readonly [string, (s: Sound) => void][]][] = [
   ['修船', [
     ['修對了', (s) => s.good()],
     ['修錯了', (s) => s.bad()],
+    ['水密門：鎖上一根門栓', (s) => s.latch(false)],
+    ['水密門：按錯，彈開一根', (s) => {
+      s.bad()
+      s.unlatch()
+    }],
+    ['水密門：最後一根，關緊了', (s) => s.latch(true)],
     ['修好了', (s) => s.fixed()],
     ['鋼板補上', (s) => s.plate()],
   ]],
@@ -123,7 +129,10 @@ const SOUNDS: readonly [string, readonly [string, (s: Sound) => void][]][] = [
     ['觸手撲過來', (s) => s.lash()],
     ['項鍊斷掉', (s) => s.beads()],
     ['拿走缺的眼睛', (s) => s.pluck()],
+    ['小孩叫（撞到岩壁）', (s) => s.whine()],
     ['眼睛裝回項鍊', (s) => s.mend()],
+    ['假的地形燒起來', (s) => s.flare(true)],
+    ['火滅掉，露出真的', (s) => s.flare(false)],
   ]],
 ]
 

@@ -335,7 +335,7 @@ export const CLIPS = {
     let at = 1
     return (t) => {
       const { F, w } = H
-      H.cap('三條裂縫，一條一條補')
+      H.cap('三條裂縫')
       const i = F.weldOn(w.t)
       if (t < at || i < 0 || Math.abs(F.qtePos(w.t) - F.weldAt[i]) > 0.035) return
       H.press('space')

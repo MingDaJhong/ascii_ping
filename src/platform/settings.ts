@@ -104,6 +104,8 @@ export interface Prefs {
   dreamed: boolean
   /** 撿過項鍊缺的眼睛了：它是誰的、帶著會怎樣也只教第一次（ui/coach-text.ts 的 GEM_LINE） */
   gemmed: boolean
+  /** 夢沒有醒過了：燒起來的都是假的也只教第一次（ui/coach-text.ts 的 CURSE_LINE） */
+  cursed: boolean
 }
 
 const PREFS_KEY = 'ascii-ping.prefs'

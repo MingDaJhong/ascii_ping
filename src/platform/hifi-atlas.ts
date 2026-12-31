@@ -37,7 +37,7 @@ function drawProc(a: CanvasRenderingContext2D, proc: Proc, x: number, y: number,
 }
 
 /** 字型：字寬剛好等於格寬、一行字上下置中的字型大小和基線（跟 AsciiScreen.buildAtlas 一樣） */
-function fontFor(ctx: CanvasRenderingContext2D, cw: number, ch: number): { css: string; baseline: number } {
+export function fontFor(ctx: CanvasRenderingContext2D, cw: number, ch: number): { css: string; baseline: number } {
   ctx.font = `100px ${FONT_FAMILY}`
   const m = ctx.measureText('M')
   const size = (100 * cw) / (m.width || 60)

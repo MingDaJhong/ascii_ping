@@ -2,6 +2,7 @@
  * 千眼（core/level/eyes.ts）的行為。規則只有一句：聲納是你的眼睛，也是牠的耳朵。
  *   吵兩次才會追、游去聲音發出來的地方，比船快、逃不掉；咬完留一隻小眼睛跟著船，停下來、關聲納、關燈才甩得掉；咬滿三口船壞掉。
  *   眼睛張開著就看得到探照燈（閉著眼睛睡著才沒反應）；同一時間只會醒一隻。
+ *   隔著岩石聲音變小（只有牠的小孩的叫聲例外）；耳朵是慢慢變尖的，圖標上的線不會突然跳。
  * 大部分在一大片水裡測（pond：一隻睡在 (0, 0)，船停在旁邊），只看規則；真的關卡裡的在 eyes-level.test.ts，一隻開到底的在 drive.test.ts
  */
 import { describe, expect, it } from 'vitest'
@@ -145,6 +146,68 @@ describe('千眼：聽', () => {
     expect(e.state).toBe(EYE.WAKE)
     steps(1, 0)
     expect(e.state).toBe(EYE.HUNT)
+  })
+
+  it('隔著岩石聲音變小：全速開、撞牆，中間沒有東西的話吵得醒，隔著四十公尺的地板就吵不醒（使用者回報過：隔著地板的洞也被牠追上來咬）', () => {
+    /** 牠睡在 (0, 0)，船在底下 95 公尺；floor：中間有一層岩石。回傳吵不吵得醒 */
+    const under = (floor: boolean, how: 'run' | 'knock'): { e: Eyes; woke: boolean } => {
+      const { w, e } = pond(how === 'run' ? -90 : 0, -95)
+      if (floor) w.terrain.sdf = w.terrain.sdfLoaded = (_x, y) => Math.abs(y + 55) - 20
+      let woke = false
+      if (how === 'run') until(w, 30, () => w.sub.x > 90, () => {
+        w.input.x = 1
+        woke ||= e.state !== EYE.SLEEP
+      })
+      else {
+        run(w, 0.5)
+        w.knock = 3
+        e.step(w, 1 / 30)
+        woke = e.state !== EYE.SLEEP
+      }
+      return { e, woke }
+    }
+    expect([under(false, 'run').woke, under(false, 'knock').woke]).toEqual([true, true])
+    expect(under(true, 'run').woke).toBe(false)
+    const { e, woke } = under(true, 'knock')
+    expect(woke).toBe(false)
+    expect(e.rock).toBeGreaterThan(35)
+    expect(e.rock).toBeLessThan(45)
+    expect(e.far).toBeGreaterThan(e.near + e.rock)
+  })
+
+  it('小孩的叫聲不管岩石：媽媽多遠都聽得到，別隻只有聲納範圍以內的聽得到', () => {
+    const { e } = pond(60, 0)
+    const hears = (d: number, mom: boolean): boolean => {
+      e.state = EYE.SLEEP
+      e.wrath = mom
+      // 只看波前掃到的距離，不問中間有沒有岩石（聲納要問 shade）
+      e.called(d, 0, 0, d + 40, 1)
+      return e.state !== EYE.SLEEP
+    }
+    expect([hears(RANGE - 30, false), hears(RANGE + 60, false)]).toEqual([true, false])
+    expect([hears(RANGE - 30, true), hears(RANGE + 60, true), hears(1500, true)]).toEqual([true, true, true])
+  })
+
+  it('吵醒以後耳朵變尖是慢慢變的（圖標上的線照它移）：不會一下子跳一半，照著線開的人來得及減速', () => {
+    const { w, e } = pond(60, 0)
+    expect(e.earR).toBe(NOISE_R)
+    // 圖標上的線在 far / earR：一步最多移多少、從醒過來到變尖要幾秒
+    let [step, last, woke, sharp] = [0, 1 / e.earR, NaN, NaN]
+    const watch = (): void => {
+      if (e.pin) return
+      step = Math.max(step, Math.abs(1 / e.earR - last) * NOISE_R)
+      last = 1 / e.earR
+      if (Number.isNaN(woke) && e.state === EYE.WAKE) woke = w.t
+      if (Number.isNaN(sharp) && e.earR > 1.5 * NOISE_R) sharp = w.t
+    }
+    w.ping()
+    run(w, PING_CHARGE + 0.1, watch)
+    w.ping()
+    // 船離得遠一點，牠游過來要好幾秒
+    w.teleport(-170, -60)
+    run(w, 6, watch)
+    expect(sharp - woke).toBeGreaterThan(1)
+    expect(step).toBeLessThan(0.33 / 30)
   })
 
   it('游去聲音發出來的地方，不是船現在的地方：發完就離開的話牠會撲空，在那裡找一陣子，回窩裡睡', () => {

@@ -7,8 +7,8 @@
  *     越瘋瞳孔越大、火越紅，身邊冒出一堆紅眼睛的幻象（Lord 的 lx、ly）
  *   出手抓：眼睛盯著船要去的地方，那裡開一圈紅眼睛（圈，借幻象的前幾隻）；四條觸手從斗篷底下射過去（strike），抓到就纏在船身上
  *   撲空：眼睛、項鍊全部閉上。每被撞中一次破綻，項鍊的眼睛有三分之一再也睜不開：看得出還要撞幾次
- *   沒解開牠的夢：項鍊的眼珠全部變紅、一顆一顆滑下來變成一隻千眼（Lord 的 HATCH），脖子上就空了
- *   項鍊缺的眼睛（gem.ts）：在千眼的窩裡、浮在船頭上、飛回墜子都畫在這裡，跟項鍊同一種眼睛、鑲一圈金邊（跟千眼的眼睛才分得出來）。
+ *   千眼的小孩（項鍊缺的那顆眼睛，gem.ts）：在窩裡、浮在船頭上、飛回墜子都畫在這裡：一隻迷你的千眼，一顆大的旁邊擠著四顆小的，
+ *     全部是綠色的泡泡（媽媽醒著是黃的、紅的，分得出來）。飛回去的時候小的縮進大的裡面，裝進墜子才鑲一圈金邊。
  *     還沒還回去的時候墜子正中間是空的；還了、牠要送船，整條項鍊從墜子往上一顆一顆睜開、變綠
  * 試過、使用者不要的：圓腦袋加細觸鬚（像章魚）、只有一顆長滿牙的大頭、有手爪和翅膀的克蘇魯、平面的斗篷（轉身是壓扁再翻面）、
  * 圓圓的一頂帽子、眼球一直亮著、觸手捲成一圈一圈的。
@@ -28,8 +28,8 @@ import { MAT } from '../grid'
 import { clamp, hash1, smoothstep, VNoise } from '../noise'
 import type { World } from '../world'
 import { BeastSkin, type Bounds } from './eyeskin'
-import { GEM, type Gem } from './gem'
-import { TRAIL } from './lair'
+import { FEUD, fallX, fallY, gulped, loosed } from './feud'
+import { GEM, type Gem, SOB_T } from './gem'
 import { ACT, LIES, LORD, type Lord, RING_N } from './lord'
 import { ARMS, girth, KNOTS, knotAt } from './lordarm'
 import { FC, FOLD, FR, HC, HEM_S, HOOD0, HR, LIP, type LordCloth, NVERT, REST, UNDER, WARP } from './lordcloth'
@@ -37,8 +37,6 @@ import { BODY_MID } from './plan'
 
 const TAU = Math.PI * 2
 const mix = (a: number, b: number, k: number): number => a + (b - a) * k
-/** 項鍊斷掉以後，第 at 秒才鬆開的眼珠滑到墜子那裡幾成（越滑越快；還沒斷是 0） */
-const slid = (cut: number, at: number): number => clamp((cut - at) / 0.42, 0, 1) ** 2
 
 /** 一條幾個點：斗篷裡面的、露在外面的 */
 const NIN = 10
@@ -76,8 +74,10 @@ export const FIRE = { PH: 0.72, OUT: 0.22, FRONT: 0.25, SEED: 97 } as const
 /** 火的顏色，由暗到亮：紅、橘、橘黃、金黃，亮到多少換下一個。使用者要的是「紅色眼睛」：幾乎都是紅的，橘的只留給瞳孔的邊和最燙的幾絲（橘的一多，光暈疊上去整顆就變黃了） */
 export const FIRE_MAT = [MAT.BEAST_IRIS, MAT.LAVA, MAT.EMBER, MAT.MAGMA] as const
 export const FIRE_T = [0.7, 1.12, 1.32] as const
-/** 眼睛：幻象、項鍊缺的眼睛和掉在路上的小眼珠，然後（從第 NFRONT 隻開始）項鍊，最後一隻是眼球 */
-export const NFRONT = LIES + 1 + TRAIL
+/** 千眼的小孩（項鍊缺的眼睛，gem.ts）：中間一顆大的，旁邊擠著幾顆小的 */
+const KIDS = 4
+/** 眼睛：幻象、千眼的小孩，然後（從第 NFRONT 隻開始）項鍊，最後一隻是眼球 */
+export const NFRONT = LIES + 1 + KIDS
 export const NFACE = 2 * CHAIN + CHARM + 1
 export const NLOOK = NFRONT + NFACE
 /** 眼睛的種類（lid）：只有一條縫、千眼的泡泡、燒著的眼球、鑲金邊的泡泡；顏色（hot） */
@@ -91,14 +91,16 @@ export const LORD_TEX = LORD_AT.MESH + 2 * NVERT
 export const DEPTH = [0.465, 0.0005, 88] as const
 /** 船在多前面：身體在船後面，抓船的觸手繞到船前面的那一段蓋得住船 */
 export const Z_SHIP = 40
+/** 掉下來的項鍊有多前面：在井主前面，圍著它的眼睛有的在它前面 */
+const Z_DROP = 34
 /** 解夢的觸手、幻象一律在前面 */
 const Z_STALK = 60
 const Z_LIE = 70
-/** 項鍊缺的眼睛：在窩裡（船從前面經過）、浮在船頭上（蓋得住船）有多前面；多大一顆（公尺；墜子正中間那顆是 CENTER），還有掉在路上的小眼珠 */
+/** 千眼的小孩：在窩裡（船從前面經過）、浮在船頭上（蓋得住船）有多前面；中間那顆多大（公尺；墜子正中間那顆是 CENTER）、旁邊的小顆多大（最小、最大） */
 const Z_GEM = [20, 56] as const
 const CENTER = 2.4
-const GEM_R = 3
-const BEAD_R = 1.4
+const GEM_R = 2.7
+const KID_R = [1.05, 1.6] as const
 /** 離船幾公尺以外的不用畫（左右、上下）：比最大的畫面再大一點 */
 const GEM_FAR = [150, 120] as const
 /** 岩石算多前面（取 2 的次方：zb 是 Float32Array，才比得到一模一樣）；負的是海水 */
@@ -267,7 +269,7 @@ export class LordPose implements Bounds {
     this.lost(L, w, t, show)
   }
 
-  /** 項鍊缺的眼睛、掉在路上的小眼珠 */
+  /** 千眼的小孩：像一隻迷你的千眼，幾顆泡泡擠在一起、每一顆都有眼睛。飛回墜子的時候小的縮進大的裡面，裝回去才鑲金邊（jewel） */
   private lost(L: Lord, w: World, t: number, show: number): void {
     const G = L.gem
     this.ef.fill(0, LIES, NFRONT)
@@ -278,22 +280,23 @@ export class LordPose implements Bounds {
     // 吸過來的時候從船後面繞到前面；飛回墜子（牠出現了才飛得過去）
     const pull = home ? 0 : smoothstep(0.1, 0.5, t - G.takeT)
     const k = show > 0.02 ? G.fly : 0
-    const lum = (1.05 + 0.15 * Math.sin(t * 2.3)) / this.lum
-    const x = mix(G.x, this.cx, k)
-    const y = mix(G.y, this.cy, k)
-    if (this.close(w, x, y)) this.look(LIES, x, y, mix(mix(Z_GEM[0], Z_GEM[1], pull), this.cz, k), mix(GEM_R, CENTER, k), G.open * this.blink(t, 3.7), G.gx, G.gy, lum, LID.GEM, HOT.GREEN, fade)
-    // 小眼珠：看著下一顆，最後一顆看著大的；大的拿走以後一顆一顆闔上
-    const trail = G.lair?.gem?.trail
-    const gone = home ? 0 : t - G.takeT
-    if (!trail || gone > 3) return
-    for (let i = 0; i < trail.length; i++) {
-      const p = trail[i]
-      if (!this.close(w, p.x, p.y)) continue
-      const to = trail[i + 1] ?? G.lair!.gem!
-      const d = Math.hypot(to.x - p.x, to.y - p.y) || 1
-      const shut = smoothstep(0, 0.5, gone - 0.25 * (trail.length - 1 - i))
-      const py = p.y + 0.6 * Math.sin(t * 0.8 + 2 * i)
-      this.look(LIES + 1 + i, p.x + 0.4 * Math.sin(t * 0.55 + i), py, Z_GEM[0], BEAD_R, mix(0.8 * this.blink(t, i), 0.04, shut), (0.4 * (to.x - p.x)) / d, (0.4 * (to.y - p.y)) / d, lum, LID.BUBBLE, HOT.GREEN, 1 - smoothstep(0.6, 1, shut))
+    // 船撞到岩壁：嚇得發抖、亮起來，小的往外彈開
+    const sob = 1 - smoothstep(0.1, SOB_T, t - G.cryT)
+    const lum = (1.05 + 0.15 * Math.sin(t * 2.3) + 0.7 * sob) / this.lum
+    const x = mix(G.x, this.cx, k) + 0.3 * sob * Math.sin(37 * t)
+    const y = mix(G.y, this.cy, k) + 0.2 * sob * Math.sin(29 * t + 1)
+    if (!this.close(w, x, y)) return
+    const z = mix(mix(Z_GEM[0], Z_GEM[1], pull), this.cz, k)
+    const r = mix(GEM_R, CENTER, k)
+    this.look(LIES, x, y, z, r, G.open * this.blink(t, 3.7), G.gx, G.gy, lum, LID.BUBBLE, HOT.GREEN, fade)
+    // 小顆的擠在大顆後面，慢慢地動；在船上的時候往後拖（像小尾巴）
+    const drag = home ? 0 : clamp(0.05 * w.sub.vx, -0.8, 0.8)
+    for (let i = 0; i < KIDS; i++) {
+      const h = hash1(i, 561)
+      const q = mix(KID_R[0], KID_R[1], h) * (1 + 0.07 * Math.sin(1.7 * t + 2.3 * i)) * (1 - k)
+      const a = (i * TAU) / KIDS + 0.7 + 0.35 * Math.sin(0.55 * t + 1.9 * i)
+      const d = (0.8 * r + 0.55 * q + 0.9 * sob) * (1 - k)
+      this.look(LIES + 1 + i, x + d * Math.cos(a) - drag * (1.5 + h), y + d * Math.sin(a), z - 0.2 - 0.1 * i, q, 0.95 * G.open * this.blink(t, i), G.gx, G.gy, 0.95 * lum, LID.BUBBLE, HOT.GREEN, q > 0.3 ? fade : 0)
     }
   }
 
@@ -309,15 +312,15 @@ export class LordPose implements Bounds {
     return 1 - 0.95 * smoothstep(0, 0.018, c) * (1 - smoothstep(0.028, 0.055, c))
   }
 
-  /** 項鍊：掛在兜帽外面，貼著布、跟著布動 */
+  /**
+   * 項鍊：掛在兜帽外面，貼著布、跟著布動。媽媽把井主趕走的時候（feud.ts）斷掉，整條浮在水裡慢慢散開，再一顆一顆被牠吸進去
+   */
   private jewel(L: Lord, C: LordCloth, t: number, tx: number, ty: number, show: number): void {
     const { v } = this
     const d = Math.hypot(tx - C.bx, ty - C.by) || 1
     const gx = (tx - C.bx) / d
     const gy = (ty - C.by) / d
     const on = show > 0.02
-    // 斷掉多久了（還沒斷是負的）：眼珠一顆一顆順著鍊子滑到墜子那裡、越滑越快，墜子變成千眼的頭（Eyes.hatch）
-    const cut = t - L.cutT
     // 墜子：一團千眼，輕輕晃
     if (on) C.onHood(0.5 * Math.sin(t * 0.8), 35, 0.9, v)
     const cx = v[0]
@@ -326,12 +329,21 @@ export class LordPose implements Bounds {
     // 還了眼睛以後（不是無限大）過了多久
     const G = L.gem
     const back = G?.glad ? t - G.backT : -Infinity
+    // 媽媽圍過來了幾秒：認出牠，從墜子開始一顆一顆睜開；斷掉幾秒了、整條鬆開幾成
+    const know = L.foe ? t - L.feudT - FEUD.RING - 0.2 : -Infinity
+    const fell = Number.isNaN(L.dropX) ? 0 : t - L.dropT
+    const off = loosed(fell)
     for (let k = 0; k < 2 * CHAIN; k++) {
       // 掛在兜帽外面，從脖子兩邊垂下來
+      const n = CHAIN - 1 - (k % CHAIN) // 離墜子第幾顆
+      const s = k < CHAIN ? 1 : -1
       const h = ((k % CHAIN) + 0.4) / (CHAIN + 0.35)
-      if (on) C.onHood((k < CHAIN ? 1 : -1) * (17 - 14.5 * h), 23 + 9 * h ** 1.3, 0.55, v)
-      const q = slid(cut, 0.1 + 0.16 * (CHAIN - 1 - (k % CHAIN)))
-      this.bead(L, t, k, mix(v[0], cx, q), mix(v[1], cy, q), mix(v[2] + 0.4, cz + 2, q), 0.82, gx, gy, q < 1 ? show : 0, back - 0.3 - 0.09 * (CHAIN - 1 - (k % CHAIN)))
+      if (on) C.onHood(s * (17 - 14.5 * h), 23 + 9 * h ** 1.3, 0.55, v)
+      if (off > 0) {
+        this.adrift(L, t, k, 2 * (k % CHAIN) + (s < 0 ? 1 : 0), fell, off, s * (3.4 + 1.5 * n + 0.6 * Math.sin(1.3 * t + 0.55 * n + s)), 2 + 0.17 * n * n + 0.7 * Math.sin(1.6 * t + 0.8 * n + 2 * s), 0.95, know, show)
+        continue
+      }
+      this.bead(L, t, k, v[0], v[1], v[2] + 0.4, 0.82, gx, gy, show, Math.max(back - 0.3 - 0.09 * n, know - 0.4 - 0.24 * n))
     }
     const c = Math.cos(C.yaw)
     const s = Math.sin(C.yaw)
@@ -339,19 +351,39 @@ export class LordPose implements Bounds {
       const last = k === CHARM - 1
       const a = (k / (CHARM - 1)) * TAU + 0.3 + 0.12 * Math.sin(t * 0.7)
       const r = last ? 0 : 3 + 0.15 * Math.sin(t * 1.3 + 2 * k)
-      const q = last ? (cut > 0 ? 1 : 0) : slid(cut, 0.05 * k)
-      const l = r * Math.cos(a) * (1 - q)
+      const l = r * Math.cos(a)
       const x = cx - s * l + (last ? 0.9 * c : 0)
-      const y = cy + r * Math.sin(a) * (1 - q)
+      const y = cy + r * Math.sin(a)
       const z = cz + c * l + (last ? 0.9 * s : 0) + 0.5
+      const size = last ? CENTER : 1.3 + 0.25 * hash1(k, 551)
+      if (off > 0 && !last) {
+        v[0] = x
+        v[1] = y
+        v[2] = z
+        this.adrift(L, t, 2 * CHAIN + k, 2 * CHAIN + k, fell, off, 3.2 * Math.cos(a + 0.4 * fell), 3.2 * Math.sin(a + 0.4 * fell), size * 1.1, know, show)
+        continue
+      }
       // 正中間那顆：這一關它掉在千眼的窩裡的話，還回去以前是空的；還回去的那顆鑲著金邊
-      this.bead(L, t, 2 * CHAIN + k, x, y, z, last ? CENTER : 1.3 + 0.25 * hash1(k, 551), gx, gy, q < 1 && !(last && G && G.state !== GEM.BACK) ? show : 0, back - (last ? 0 : 0.12 + 0.03 * k))
+      this.bead(L, t, 2 * CHAIN + k, x, y, z, size, gx, gy, last && G && G.state !== GEM.BACK ? 0 : show, Math.max(back - (last ? 0 : 0.12 + 0.03 * k), last ? -Infinity : know - 0.06 * k))
       if (!last) continue
       if (G) this.lid[NFRONT + 2 * CHAIN + k] = LID.GEM
       this.cx = x
       this.cy = y
       this.cz = z
     }
+  }
+
+  /**
+   * 掉下來的項鍊的第 k 顆：從還掛在牠身上的地方（v）鬆開 off 成，浮在離項鍊正中間 (dx, dy) 的地方；
+   * 輪到了（第 order 顆）就越來越快地被吸進正中間（媽媽在那裡聚起來）。眼睛往外看，看著圍著它們的那一圈
+   */
+  private adrift(L: Lord, t: number, k: number, order: number, fell: number, off: number, dx: number, dy: number, r: number, know: number, show: number): void {
+    const { v } = this
+    const g = gulped(order, 2 * CHAIN + CHARM, fell)
+    const m = Math.hypot(dx, dy) || 1
+    const x = mix(v[0], L.dropX + fallX(fell, L.goX) + dx * (1 - g), off)
+    const y = mix(v[1], L.dropY + fallY(fell, L.goY) + dy * (1 - g), off)
+    this.bead(L, t, k, x, y, mix(v[2] + 0.4, Z_DROP, off), r * (1 - 0.6 * g), dx / m, dy / m, g < 1 ? mix(show, 1, off) : 0, Math.max(know, 0.5))
   }
 
   /** 眼球：真的一顆球，跟著頭轉（帽緣擋得住它）。眼珠盯著 (tx, ty)，可是一直往鏡頭這邊偏：照真的方向看的話，側面只剩一條邊。閉著的時候不畫，兜帽裡就是黑的 */
@@ -387,10 +419,8 @@ export class LordPose implements Bounds {
   private bead(L: Lord, t: number, k: number, x: number, y: number, z: number, r: number, gx: number, gy: number, fade: number, glad: number): void {
     const h = hash1(k, 552)
     // 被撞中一次破綻，三分之一的眼睛就再也睜不開；撲空沒力的時候全部閉上
-    // 要變成千眼追你了（Lord.HATCH）：全部醒過來、變紅，跟追過來的千眼一樣
-    const mad = L.state === LORD.HATCH
-    const dead = !mad && (k * 5) % 3 < L.hits
-    const hot = mad ? HOT.RED : !dead && L.eyes > 0.03 + 0.4 * h ? HOT.YELLOW : HOT.GREEN
+    const dead = (k * 5) % 3 < L.hits
+    const hot = !dead && L.eyes > 0.03 + 0.4 * h ? HOT.YELLOW : HOT.GREEN
     const u = t / (4 + 4 * h) + 7 * h
     const blink = 1 - smoothstep(0, 0.02, u - Math.floor(u)) * (1 - smoothstep(0.03, 0.06, u - Math.floor(u)))
     if (glad > 0) {
@@ -681,15 +711,15 @@ const ROOTS = [[74, -28], [-36, 46], [-74, 28], [36, -46]] as const
 const HOVER = [[38, -5], [-6, 27], [-38, 5], [6, -27]] as const
 const HULL = [[19.5, 0], [0, 9.5], [-19.5, 0], [0, -9.5]] as const
 
-/** 畫面裡看得到的井主、項鍊缺的眼睛（姿勢算到現在）。y1 是上面 */
+/** 畫面裡看得到的井主、千眼的小孩（姿勢算到現在）。y1 是上面 */
 export function lordIn(w: World, pose: LordPose, x0: number, x1: number, y0: number, y1: number): boolean {
   const L = w.level?.lord
-  if (!L || (L.show <= 0.02 && L.grip <= 0.02 && L.san <= 0.2 && !gemIn(L.gem, w))) return false
+  if (!L || (L.show <= 0.02 && L.grip <= 0.02 && L.san <= 0.2 && !L.foe && !gemIn(L.gem, w))) return false
   pose.update(L, w)
   return pose.x1 > x0 && pose.x0 < x1 && pose.y1 > y0 && pose.y0 < y1
 }
 
-/** 項鍊缺的眼睛（或掉在路上的小眼珠）可能在畫面裡 */
+/** 千眼的小孩可能在畫面裡 */
 function gemIn(G: Gem | null, w: World): boolean {
   if (!G || G.state === GEM.BACK || G.fade <= 0.02) return false
   if (G.state !== GEM.HOME) return true

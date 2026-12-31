@@ -84,7 +84,9 @@ export class FaultMarks {
       const sev = F.sev[m.k]
       // 冰封之前：冰快結滿的時候先暗暗地閃
       const pre = m.k === FAULT.FREEZE && sev === 0 && w.hullIce >= ICE_WARN
-      const cls = !pose || (sev === 0 && !pre) ? 'empty' : sev >= 3 ? 'crit' : pre ? 'pre' : ''
+      // 轉水密門手輪的時候不用標：手輪就圍著整艘船，再閃會跟手輪的說明疊在一起
+      const hide = m.k === FAULT.BREACH && F.wheelShown(w.t)
+      const cls = !pose || hide || (sev === 0 && !pre) ? 'empty' : sev >= 3 ? 'crit' : pre ? 'pre' : ''
       if (cls !== m.cls) {
         m.el.className = cls
         m.cls = cls
