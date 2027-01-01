@@ -17,7 +17,7 @@
  * 改這裡的公式要一起改 platform/gpu/glsl.ts 的 ROCK_AT、sprite() 的火山彈、氣泡
  */
 import { MAT } from '../grid'
-import { hash2 } from '../noise'
+import { fract, hash2 } from '../noise'
 import { BOMB_G, bombAge, bombAt, type Bomb, type VolcNow } from './env'
 
 export const ROCK = {
@@ -146,12 +146,6 @@ export const newRock = (): Rock => ({
   x0: 0, y0: 0, vx0: 0, vy0: 0, r: 1, k: 0, seed: 0,
 })
 
-/**
- * 石頭在畫面上半徑幾個取樣點 → 用幾片殼。一格字是 2 × 4 個取樣點：一片殼至少要佔兩、三格字，裂縫才看得出是線；
- * 太多的話每一格都有裂縫，整顆糊成一團亮的
- */
-export const sitesFor = (px: number): number => (px < 5 ? 4 : px < 8 ? 5 : px < 12 ? 7 : px < 17 ? 9 : NSITE)
-
 const tmp: Bomb = { x: 0, y: 0, r: 0, v: 0, vx: 0, vy: 0 }
 
 /** 火山 c 的第 k 顆火山彈現在的樣子（mps：一個取樣點幾公尺）；現在沒有這一顆回傳 false */
@@ -200,7 +194,10 @@ export function rockOf(c: VolcNow, k: number, mps: number, o: Rock): boolean {
   o.s2 = lump * ROCK.LUMP2 * Math.sin(p2)
   o.c3 = lump * ROCK.LUMP3 * Math.cos(p3)
   o.s3 = lump * ROCK.LUMP3 * Math.sin(p3)
-  o.n = sitesFor(Math.sqrt(o.a * o.b) / mps)
+  // 照石頭在畫面上半徑幾個取樣點決定用幾片殼。一格字是 2 × 4 個取樣點：一片殼至少要佔兩、三格字，裂縫才看得出是線；
+  // 太多的話每一格都有裂縫，整顆糊成一團亮的
+  const px = Math.sqrt(o.a * o.b) / mps
+  o.n = px < 5 ? 4 : px < 8 ? 5 : px < 12 ? 7 : px < 17 ? 9 : NSITE
   o.x0 = c.x
   o.y0 = c.y + 0.5
   o.vx0 = tmp.vx
@@ -257,7 +254,6 @@ function plate(o: Rock, nx: number, ny: number, nz: number): void {
   const az = SITES[4 * s1 + 2] - SITES[4 * s2 + 2]
   gap = (d1 - d2) / Math.sqrt(ax * ax + ay * ay + az * az + 1e-6)
 }
-const fract = (x: number): number => x - Math.floor(x)
 /** 第 k 片殼的高低、明暗（0～1）；兩片中間的裂縫撐多開（0～1，兩邊順序不影響） */
 const toneOf = (k: number): number => fract(SITES[4 * k + 3] * 37.7)
 const openOf = (a: number, b: number): number => fract((SITES[4 * a + 3] + SITES[4 * b + 3]) * 23.3)

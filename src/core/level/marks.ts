@@ -12,6 +12,7 @@
  */
 import { CaveShape } from './cave'
 import { without } from './lair'
+import { hits, legBox } from './track'
 import { BODY_MID, type Box, boxOf, ED, EL, ER, EU, iceAreas, leave, type Leg, type LevelPlan, type Room, routeLength, throwBoxes, type Volcano } from './plan'
 
 export interface Mark {
@@ -94,14 +95,14 @@ export function goalAlone(plan: LevelPlan): void {
   for (const l of quiet) {
     // 沒有火山了：盆地填回去（超大洞窟本來就是一個大洞，留著），煙、火山的岩壁也不要
     if (l.biome === 'volcano') {
-      turf.push(l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1)))
+      turf.push(legBox(plan, l))
       if (!l.box) plan.rooms = plan.rooms.filter((r) => !dead.some((v) => of(v) === l && v.x > r.x0 && v.x < r.x1 && Math.abs(v.floor - 1 - r.y0) < 0.5))
     }
     if (l === last || l.biome === 'volcano') l.biome = 'cave'
     if (l.act === 'volcano' || l.act === 'ice') l.act = 'cavern'
   }
 
-  const touch = (b: Box, gx: number, gy: number): boolean => turf.some((c) => b.x0 < c.x1 + gx && b.x1 > c.x0 - gx && b.y0 < c.y1 + gy && b.y1 > c.y0 - gy)
+  const touch = (b: Box, gx: number, gy: number): boolean => turf.some((c) => hits(b, c, gx, gy))
   // 水域的邊上左右 15、上下 10 公尺慢慢變；隔壁伸進來的退到外面，退不了的（就在這裡面的）拿掉。岩壁的樣子也一起退
   plan.zones = plan.zones.filter((z) => !touch(z, 15, 10) || leave(z, turf, 15, 10, 20, 12))
   Object.assign(plan, without(plan, turf))
@@ -115,7 +116,7 @@ function legOf(plan: LevelPlan, v: Volcano): Leg {
   let out = plan.legs[plan.legs.length - 1]
   for (const l of plan.legs) {
     if (l.biome !== 'volcano') continue
-    const b = l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1))
+    const b = legBox(plan, l)
     if (b.y1 < v.floor) continue
     const d = Math.hypot(Math.max(b.x0 - v.x, 0, v.x - b.x1), Math.max(b.y0 - v.y, 0, v.y - b.y1))
     if (d < best) {

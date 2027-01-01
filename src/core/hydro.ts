@@ -161,13 +161,6 @@ export const AXIAL = (CD_AX * Math.PI * HULL_R * HULL_R) / (CD * A_SIDE)
 
 const v2 = (v: number): number => v * Math.abs(v)
 
-/** 水流平均起來往上多快（m/s，照每一段的阻力加權）：船身上下照這個被帶著走（world.ts 的 VDRAG，跟海流一樣） */
-export function meanFlow(wy: Float64Array): number {
-  let w = 0
-  for (let i = 0; i < NSTRIP; i++) w += STRIP_W[i] * wy[i]
-  return w
-}
-
 /**
  * 水讓船身轉的角加速度（rad/s²，逆時針是正的 = 右邊那一頭往上）：每一段垂直船身的相對流速算阻力 × 離重心多遠。
  * 相對流速 = 這一段往上的水流 wy（垂直船身的那一份：× cos θ）− 船上下動 − 船身轉（離重心 r 的地方多了 ω r）。
@@ -179,7 +172,10 @@ export function meanFlow(wy: Float64Array): number {
  */
 export function hullSpin(wy: Float64Array, vy: number, ang: number, om: number, kk: number): number {
   const c = Math.cos(ang)
-  const bar = (meanFlow(wy) - vy) * c
+  // 水流平均起來往上多快（照每一段的阻力加權）
+  let mean = 0
+  for (let i = 0; i < NSTRIP; i++) mean += STRIP_W[i] * wy[i]
+  const bar = (mean - vy) * c
   let tq = 0
   for (let i = 0; i < NSTRIP; i++) {
     const r = kk * STRIP_R[i]

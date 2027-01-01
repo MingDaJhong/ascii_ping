@@ -5,34 +5,26 @@
  * 看圖看得出按哪一顆，看不出「照順序」「抓時機」這種規則，第一次遇到的人不知道怎麼玩。
  *
  * 說明下面是儀表（gauges.ts），一種故障一個樣子：
- *   破洞  兩塊鋼板中間的裂縫，上面有好幾個焊點，每個都要按到：焊上的變成一顆焊珠（一直記著，不用同一趟）
+ *   破洞  兩塊鋼板中間一條焊縫，上面有好幾段要焊，每段都要按到：焊上的變成一排焊珠（一直記著，不用同一趟）
  *   冰封、當機  一段亮的，指針掃進去變白的時候按：結了冰的軌道、示波器
  *   螺旋槳、點火最後一步  按住試轉的轉速表，到亮的那一段放開
  *   舵卡死、過載斷電的開機碼、點火碼  一排方向鍵照順序按：按過的變綠、現在要按的亮起來
  *   水密門的手輪另外畫（wheel-dial.ts：圍著整艘船）
  * 一開始用框線字元畫（┌───┐│ SPACE │、[·····▒▒◆▒·······]），使用者覺得手輪畫得很漂亮，要其他的也精美一點，改成線條畫的；
- * 樣子喜歡了，又要多一點 ASCII 的風格：現在是同樣的構圖，用遊戲的挑字換成字元（ascii-panel.ts）。
+ * 又要多一點 ASCII 的風格，用遊戲的挑字換成字元（ascii-panel.ts）；再來嫌太可愛，要擬真、硬朗的潛艇儀表；
+ * 又嫌每一格都塗滿實色，跟背景真實的潛艇差很多（像素風、卡通）：現在底是黑的，跟潛艇同一盞燈、同一套挑字和顏色。
  * 手機的還是用字畫的卡片（gesture-prompt.ts；使用者決定的：顧慮效能）。壞了哪裡：船上壞掉的地方有閃爍的 /!\（marks.ts）。
  *
  * 這是疊在畫面上的 DOM（跟儀表一樣），不是畫進 Field 的東西：它是操作提示，不屬於世界，畫質、密度不用影響它。
  * 一次只演一種（Faults.focus：按鍵也只算這一種），修好了才換下一種。儀表第一次用到才建（手機上永遠不會建）
  */
 import { BOOT_ROUNDS, FAULT, type Faults, HOLE_PASS, SPOTS } from '../core/fault'
-import { BODY_MID } from '../core/level/plan'
-import { BU0, BU1, BV1, toWorld } from '../core/sub'
 import type { World } from '../core/world'
 import { type Gauge, KeyRow, Rail, Tach } from './gauges'
-import { toScreen, type Box } from './marks'
+import { type Box, Pin } from './marks'
 import { State } from './rune'
 import { h, setText } from './stage'
 
-/** 提示的中心對著指揮塔（局部座標 u，大約在指揮塔頂的中間） */
-const SAIL_C = 1.3
-/** 提示的底離天線頂多高（公尺）：剛好在船的上面，不會蓋住指揮塔 */
-const LIFT = 1.2
-/** 船身從中間到最遠的那一頭、到天線頂（公尺）：翹起來的時候提示照這個往上移，不會蓋住翹起來的船頭（船尾） */
-const HALF_L = Math.max(-BU0, BU1)
-const HALF_H = BV1 - BODY_MID
 /** 每一種故障的修法（鍵盤）：一行，規則講清楚（交替、照順序、抓時機） */
 export const HOW_KEYS: Record<number, string> = {
   [FAULT.BREACH]: '破洞：電弧掃到亮的焊點就按空白鍵，全部焊上就補好這一處；按在別的地方會燒穿進水',
@@ -84,58 +76,21 @@ const IGNITE_HOW_Z = IGNITE_HOW.replace('點火', '點火＋開機')
 const BOOT_HOW: string[] = []
 for (let r = 0; r < BOOT_ROUNDS; r++) BOOT_HOW.push(`過載斷電：照順序按方向鍵輸入開機碼 ${r + 1}／${BOOT_ROUNDS}（按錯這一組重來）`)
 
-const tmp = { x: 0, y: 0 }
-const scr = { x: 0, y: 0 }
-
-/**
- * 潛水艇正上方的那一點（畫面區裡的 CSS 像素，寫到 out）：對著指揮塔，在天線頂再高一點。高度照船身的中間算（不照天線頂轉）：
- * 平常的俯仰、搖晃不會讓提示上上下下；翹起來（被噴斜）的時候照翹了多少往上移（翹到垂直的時候在翹起來的那一頭上面）。
- * 鍵盤的按鍵提示、觸控的手勢提示（gesture-prompt.ts）都放在這裡
- */
-export function anchorAbove(w: World, box: Box, out: { x: number; y: number }): void {
-  toWorld(w.pose(), SAIL_C, BODY_MID, tmp)
-  const a = w.tilt
-  const ay = tmp.y + HALF_L * Math.abs(Math.sin(a)) + HALF_H * Math.abs(Math.cos(a)) + LIFT
-  toScreen(w, box, tmp.x, ay, out)
-}
-
-/**
- * 提示不能蓋到的東西（上面中間的信標那一行）的下緣，換成提示的座標（提示的 offsetParent 左上角是 0，跟 box 一樣）。
- * 沒有、藏起來的話是 -Infinity。會強制排版：只在提示的大小、畫面的大小變了的時候量
- */
-export function belowOf(el: HTMLElement | null, prompt: HTMLElement): number {
-  if (!el || el.offsetParent === null) return -Infinity
-  const host = prompt.offsetParent
-  return el.getBoundingClientRect().bottom - (host ? host.getBoundingClientRect().top : 0)
-}
-
 /** 用哪一個儀表：抓時機、試轉照故障分，照順序按的加 10、破洞的點火加 20 */
 const ROW = 10
 const FIRE = 20
-/** 儀表的一格多寬：.qte 的字級的幾分之一（1440 × 810 的畫面剛好 6 像素） */
+/** 儀表的一個單位多寬：.qte 的字級的幾分之一（1440 × 810 的畫面剛好 6 像素；字的格子再細一半，見 ascii-panel.ts） */
 const PER_EM = 3
 
 export class KeyPrompt {
-  readonly el: HTMLElement
-  private readonly st: State
   private readonly how = h('div', { class: 'khow' })
   private readonly inner = h('div', { class: 'in' }, this.how)
+  readonly el = h('div', { class: 'qte off', 'aria-hidden': 'true' }, this.inner)
+  readonly pin = new Pin(this.el)
+  private readonly st = new State(this.el, 'qte', 'off')
   private readonly gauges = new Map<number, Gauge>()
   private cur: Gauge | null = null
-  private px = NaN
-  private py = NaN
-  /** 整組多高（像素；換儀表、畫面大小變了才重量）：放不下的時候往下移，不要超出畫面的上緣 */
-  private hPx = 0
   private bh = 0
-  /** 不能蓋到的東西（信標那一行，sonar-scene.ts 設定）、它的下緣（跟 hPx 一起量） */
-  avoid: HTMLElement | null = null
-  private topPx = -Infinity
-
-  constructor() {
-    this.el = h('div', { class: 'qte off', 'aria-hidden': 'true' }, this.inner)
-    this.st = new State(this.el, 'qte')
-    this.st.set('off')
-  }
 
   /**
    * 每一格：現在修哪一種、下一下按哪一顆、抓時機的指針在哪裡；整組放在潛水艇的正上方。
@@ -145,7 +100,7 @@ export class KeyPrompt {
     const F = w.faults
     const { t } = w
     const k = F.focus
-    // 水密門的手輪自己有說明、鍵帽（wheel-dial.ts）
+    // 水密門的手輪自己有說明、按鈕（wheel-dial.ts）
     if (!w.level || w.level.done || box.w <= 0 || k < 0 || (k === FAULT.BREACH && F.wheelShown(t))) {
       this.st.set('off')
       return false
@@ -163,11 +118,10 @@ export class KeyPrompt {
       g.size(parseFloat(getComputedStyle(this.el).fontSize) / PER_EM)
       this.cur = g
       this.bh = box.h
-      this.hPx = this.inner.offsetHeight
-      this.topPx = belowOf(this.avoid, this.el)
+      this.pin.measure(this.inner)
     }
     g.update(F, t)
-    this.place(w, box)
+    this.pin.above(w, box)
     return true
   }
 
@@ -182,19 +136,5 @@ export class KeyPrompt {
       this.gauges.set(id, g)
     }
     return g
-  }
-
-  /**
-   * 放在潛水艇的正上方：對著指揮塔，底在天線頂再高一點。高度照船身的中間算（不照天線頂轉）：
-   * 平常的俯仰、搖晃不會讓提示上上下下；翹起來（被噴斜）的時候照翹了多少往上移（翹到垂直的時候在翹起來的那一頭上面）
-   */
-  private place(w: World, box: Box): void {
-    anchorAbove(w, box, scr)
-    // 矮的畫面、船翹起來的時候船上面放不下：往下移，貼著畫面的上緣、信標那一行的下面（不要跑出去、不要疊在一起）
-    scr.y = Math.max(scr.y, Math.max(box.y, this.topPx) + this.hPx + 4)
-    if (scr.x === this.px && scr.y === this.py) return
-    this.px = scr.x
-    this.py = scr.y
-    this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
   }
 }

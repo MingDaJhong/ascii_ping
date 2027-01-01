@@ -9,9 +9,9 @@
 import { RELIC, RELICS } from '../core/level/den'
 import { LOOT, LOOT_NAME } from '../core/level/loot'
 import { TOSS_MAX, type Yiwen } from '../core/level/yiwen'
-import { toWorld } from '../core/sub'
 import type { World } from '../core/world'
-import { type Box, toScreen } from './marks'
+import { BELOW, type Box, Pin } from './marks'
+import { State } from './rune'
 import { h, setText } from './stage'
 
 /** 就在遺物旁邊，可是現在看不到 */
@@ -20,11 +20,6 @@ const GOT = LOOT_NAME.map((n) => `＋${n}`)
 const GIVEN = Array.from({ length: RELICS + 1 }, (_, k) => `還給牠了 ${k}／${RELICS}`)
 /** 撿到、用掉以後字留幾秒 */
 const SHOW_T = 2.5
-/** 標在船中間往下幾公尺（跟海流的圖標同一個位置，CSS 再往下挪） */
-const BELOW = 10
-
-const tmp = { x: 0, y: 0 }
-const scr = { x: 0, y: 0 }
 
 /** 異文的那一行（沒有要寫的是 null） */
 function relicLine(Y: Yiwen, t: number): string | null {
@@ -36,45 +31,30 @@ function relicLine(Y: Yiwen, t: number): string | null {
 }
 
 export class LootMark {
-  readonly el: HTMLElement
   private readonly text = h('b')
-  private cls = 'lootm off'
-  private px = NaN
-  private py = NaN
-
-  constructor() {
-    this.el = h('div', { class: this.cls, 'aria-hidden': 'true' }, this.text)
-  }
+  readonly el = h('div', { class: 'lootm off', 'aria-hidden': 'true' }, this.text)
+  private readonly st = new State(this.el, 'lootm', 'off')
+  private readonly pin = new Pin(this.el)
 
   update(w: World, box: Box): void {
     const lv = w.level
     let s: string | null = null
-    let cls = 'lootm'
+    let mark = false
     if (lv && !lv.done && box.w > 0) {
       const S = lv.salvage
       if (w.t - lv.markT < SHOW_T) {
         s = '進度記住了'
-        cls = 'lootm got mark'
-      } else if (w.t - S.usedT < SHOW_T) {
-        s = '鋼板補上船殼'
-        cls = 'lootm got'
-      } else if (w.t - S.gotT < SHOW_T) {
-        s = GOT[S.gotKind] ?? GOT[LOOT.CORE]
-        cls = 'lootm got'
-      } else if (lv.yiwen && (s = relicLine(lv.yiwen, w.t)) !== null) cls = 'lootm got mark'
+        mark = true
+      } else if (w.t - S.usedT < SHOW_T) s = '鋼板補上船殼'
+      else if (w.t - S.gotT < SHOW_T) s = GOT[S.gotKind] ?? GOT[LOOT.CORE]
+      else if (lv.yiwen) {
+        s = relicLine(lv.yiwen, w.t)
+        mark = true
+      }
     }
-    if (s === null) cls = 'lootm off'
-    if (cls !== this.cls) {
-      this.cls = cls
-      this.el.className = cls
-    }
+    this.st.set(s === null ? 'off' : mark ? 'got mark' : 'got')
     if (s === null) return
     setText(this.text, s)
-    toWorld(w.pose(), 0, 0, tmp)
-    toScreen(w, box, tmp.x, tmp.y - BELOW, scr)
-    if (scr.x === this.px && scr.y === this.py) return
-    this.px = scr.x
-    this.py = scr.y
-    this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
+    this.pin.beside(w, box, 0, -BELOW)
   }
 }

@@ -13,7 +13,7 @@
  */
 import { type Field, OBJ, SY } from '../field'
 import { MAT } from '../grid'
-import { hash2, smoothstep, VNoise, vnoise2 } from '../noise'
+import { fract, hash2, smoothstep, VNoise, vnoise2 } from '../noise'
 import { SPEED } from '../sonar'
 import type { World } from '../world'
 import { FIRE_HUE } from './dreamskin'
@@ -85,7 +85,6 @@ export function curseDeep(u: Float32Array, X: number, Y: number): number {
 
 const HUE_TO = Float64Array.from(FIRE_HUE, ([to]) => to)
 const HUE_MAT = Uint8Array.from(FIRE_HUE, ([, m]) => m)
-const fract = (x: number): number => x - Math.floor(x)
 
 /** CPU 版 */
 export class CurseSkin {

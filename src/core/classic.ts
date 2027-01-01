@@ -77,14 +77,12 @@ export function approxCovers(): Covers {
   return out
 }
 
-/** 描邊的字多亮：跟精緻模式一樣（hifi.ts 的 edgeTone） */
-const toneCode = (v: number): number => GRAY_OF[Math.max(0, Math.min(255, Math.trunc(edgeTone(v) * 255)))]
-
 /** 第 q 格照字面畫一個字（描邊的字、氣泡、魚） */
 function put(out: Grid, tones: Int16Array | null, q: number, ch: number, m: number, ve: number): void {
   out.chars[q] = ch
   out.mat[q] = m | LITERAL
-  if (tones) tones[q] = toneCode(ve)
+  // 描邊的字多亮：跟精緻模式一樣
+  if (tones) tones[q] = GRAY_OF[Math.max(0, Math.min(255, Math.trunc(edgeTone(ve) * 255)))]
 }
 
 /** 第 q 格照亮度 x 挑字（sol：潛水艇的格子，再暗也至少畫一點） */

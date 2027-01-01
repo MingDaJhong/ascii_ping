@@ -7,7 +7,7 @@
  *
  * 改這裡的公式要一起改 platform/gpu/glsl.ts 的 iceSkin、sprite 的冰晶
  */
-import { hash2 } from '../noise'
+import { hash2, mod, smoothstep } from '../noise'
 import type { EnvFrame } from './env'
 
 // ── 冰的岩壁 ────────────────────────────────────────────────────────
@@ -63,7 +63,7 @@ export const FROST_GLARE = 0.3
 export const FROST_GLARE_R = 16
 
 /** (x, y) 那裡冰晶多濃（0～1）：冰層裡、冷的水裡稀稀疏疏，冰晶暴很多 */
-export function frostW(E: EnvFrame, x: number, y: number): number {
+function frostW(E: EnvFrame, x: number, y: number): number {
   let ice = 0
   let frz = 0
   for (let k = 0; k < E.nZone; k++) {
@@ -71,19 +71,12 @@ export function frostW(E: EnvFrame, x: number, y: number): number {
     const c = Math.max(z.ice, Math.min(1, 1.5 * z.cold))
     if (c <= 0 && z.frz <= 0) continue
     if (x < z.x0 - 15 || x > z.x1 + 15 || y < z.y0 - 10 || y > z.y1 + 10) continue
-    const w = edge(z.x0 - 15, z.x0 + 15, x) * edge(z.x1 + 15, z.x1 - 15, x) * edge(z.y0 - 10, z.y0 + 10, y) * edge(z.y1 + 10, z.y1 - 10, y)
+    const w = smoothstep(z.x0 - 15, z.x0 + 15, x) * smoothstep(z.x1 + 15, z.x1 - 15, x) * smoothstep(z.y0 - 10, z.y0 + 10, y) * smoothstep(z.y1 + 10, z.y1 - 10, y)
     ice += w * c
     frz += w * z.frz
   }
   return Math.min(1, 0.2 * Math.min(1, ice) + 1.1 * frz)
 }
-
-function edge(a: number, b: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
-  return t * t * (3 - 2 * t)
-}
-
-const mod = (a: number, b: number): number => ((a % b) + b) % b
 
 /** 畫面範圍（世界座標）裡的每一顆冰晶：cb(x, y, 閃多亮 0～1)。densK：密度乘幾倍（跟海雪一樣） */
 export function eachFrost(

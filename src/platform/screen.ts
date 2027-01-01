@@ -32,9 +32,10 @@ export type RGB = readonly [number, number, number]
  * 每種東西的顏色（乘在灰階的字上，所以 255 = 不變暗）。
  * 海裡很暗，顏色分兩組：聲納看到的（波前、回波、目標）是螢幕的青綠色、琥珀色，岩壁的回波一律是綠色；
  * 眼睛看到的（探照燈照到的岩石、海雪、潛水艇）是自然的顏色，燈是暖的。
- * 同一片岩壁聲納、探照燈都照到的話用探照燈的顏色（render.ts 的 base()）：綠的 = 聲納記得的，彩色的 = 現在看得到的
+ * 同一片岩壁聲納、探照燈都照到的話用探照燈的顏色（render.ts 的 base()）：綠的 = 聲納記得的，彩色的 = 現在看得到的。
+ * 疊在畫面上的儀表（ui/ascii-panel.ts）也用這一份：鐵件跟船殼要是同一種鐵
  */
-const PALETTE: Record<keyof typeof MAT, RGB> = {
+export const PALETTE: Record<keyof typeof MAT, RGB> = {
   NONE: [255, 255, 255],
   WATER: [60, 130, 170],
   SNOW: [150, 185, 210],

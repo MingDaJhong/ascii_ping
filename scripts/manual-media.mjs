@@ -98,19 +98,26 @@ async function pic(b, base, id) {
 
 const CLIP = { width: 432, height: 243 }
 /** 影片只留中間這一塊 [左, 上, 寬]：說明頁上很小，船、提示要大才看得清楚（manual-clip.css 的 --x、--y、--b 跟著改） */
-const NEAR = [46, 14, 340]
+const NEAR = [46, 11, 340]
 const CLIP_W = 960
+/**
+ * 電腦的影片畫面開大幾倍（鍵帽、說明的字跟著放大，manual-clip.css 的 --z）：儀表一格的大小是固定的（ui/ascii-panel.ts 的 CELL），
+ * 432 像素寬的畫面上比遊戲裡粗三倍，糊成一團、分不出方向鍵是上下左右
+ */
+const KB_ZOOM = 3
 
 async function clip(b, base, id) {
   const c = CLIPS[id]
   const touch = id.endsWith('-touch')
-  await open(b, base, c.q, { ...CLIP, deviceScaleFactor: CLIP_W / NEAR[2] }, fs.readFileSync(path.join(ROOT, 'scripts/manual-clip.css'), 'utf8'))
+  const z = touch ? 1 : KB_ZOOM
+  const size = { width: CLIP.width * z, height: CLIP.height * z, deviceScaleFactor: CLIP_W / NEAR[2] / z }
+  await open(b, base, c.q, size, `:root { --z: ${z}; }\n${fs.readFileSync(path.join(ROOT, 'scripts/manual-clip.css'), 'utf8')}`)
   await b.ev(`void H.clip(${c.go.toString()}, ${touch}, ${JSON.stringify(c.opt ?? {})})`)
   const dir = path.join(TMP, id)
   fs.mkdirSync(dir)
   let n = 0
   while (await b.ev(`H.next(${1 / FPS})`)) {
-    fs.writeFileSync(path.join(dir, `${String(n++).padStart(4, '0')}.jpg`), await shot(b, NEAR, CLIP.height / CLIP.width, NEAR[2], 'jpeg', 92))
+    fs.writeFileSync(path.join(dir, `${String(n++).padStart(4, '0')}.jpg`), await shot(b, NEAR.map((v) => v * z), CLIP.height / CLIP.width, NEAR[2] * z, 'jpeg', 92))
     if (n > FPS * 40) throw new Error(`${id}：超過 40 秒還沒修好`)
   }
   const poster = Math.floor(n * (c.poster ?? 0.3))

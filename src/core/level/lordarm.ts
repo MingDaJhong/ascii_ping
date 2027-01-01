@@ -124,7 +124,7 @@ export class LordArms {
    * put：直接擺成想要的樣子（剛出現的時候）
    */
   step(C: LordCloth, t: number, h: number, sx: number, sy: number, reach: number, hold: boolean, put: boolean): void {
-    const { x, y, z, vx, vy, vz, ox: wasX, oy: wasY, oz: wasZ, root: R, rest } = this
+    const { x, y, z, vx, vy, vz, ox: wasX, oy: wasY, oz: wasZ, root: R } = this
     // 送船的時候水整個跟著牠走（照這一步真的走多少，不照慢慢跟上的 run、rise：不然一煞車觸手就往前甩到斗篷上）；其他時候水不動
     const wx = hold && !put ? (C.bx - this.bx) / h : 0
     const wy = hold && !put ? (C.by - this.by) / h : 0
@@ -138,7 +138,6 @@ export class LordArms {
     const flowZ = 1.2 * Math.sin(t * 0.19 + 4)
     const q0 = 1 - Math.exp(-DRAG * h)
     const q1 = 1 - Math.exp(-GLIDE * h)
-    const wide = (OPEN_V * h) / PULLS
     for (let n = 0; n < ARMS.length; n++) {
       const [length, w0, el, far] = ARMS[n]
       C.hem(n, w0, R)
@@ -156,7 +155,6 @@ export class LordArms {
       const speed = Math.sqrt(run * run + up * up)
       const fast = smoothstep(1.5, 8, speed)
       const calm = 1 - 0.85 * fast
-      const taut = TAUT * fast
       const back = 1 / (speed || 1)
       // 每一條各自慢慢換姿勢：從下襬出來先垂多低、再抬多高、末端往上勾還是往下垂。
       // 不能一路往下垂：下襬離畫面的下緣只有大約 8 公尺，垂下去就看不到了
@@ -243,47 +241,7 @@ export class LordArms {
         y[k] = wasY[i] + vy[k] * h
         z[k] = wasZ[i] + vz[k] * h
       }
-      // ── 不會拉長，也不會折成一個角；碰到布就讓開 ──
-      for (let i = 2; i < KNOTS; i++) {
-        rest[4 * i] = length * LINK[i]
-        rest[4 * i + 1] = length * SPAN[i]
-        for (let e = 0; e < OPEN.length; e++) {
-          const o = OPEN[e]
-          const j = i - o[0]
-          if (j >= 0) rest[4 * i + 2 + e] = length * (U[i] - U[j]) * (o[1] + (o[2] - o[1]) * fast * smoothstep(1, 4, j))
-        }
-      }
-      // 這一段一步要跑兩千多次，所以直接寫在這裡：拆成函式的話，每叫一次都要替傳進去的小數配置一次記憶體
-      for (let it = 0; it <= PULLS; it++) {
-        // 讓開布以後最後再走一次，只管長度
-        const last = it === PULLS
-        for (let i = 2; i < KNOTS; i++) {
-          const b = at + i
-          for (let e = 0; e < (last ? 1 : GAPS.length); e++) {
-            const j = i - GAPS[e]
-            if (j < 0) continue
-            const a = at + j
-            const L = rest[4 * i + e]
-            const dx = x[b] - x[a]
-            const dy = y[b] - y[a]
-            const dz = z[b] - z[a]
-            const d2 = dx * dx + dy * dy + dz * dz
-            if (e > 0 && d2 >= L * L) continue
-            const d = Math.sqrt(d2) || 1e-6
-            const q = Math.max(e > 1 ? -wide : -1e9, d - L) / d
-            // 前面的被拉回去幾成，後面的走剩下的
-            const ka = last || j < 2 ? 0 : taut
-            x[a] += dx * q * ka
-            y[a] += dy * q * ka
-            z[a] += dz * q * ka
-            x[b] -= dx * q * (1 - ka)
-            y[b] -= dy * q * (1 - ka)
-            z[b] -= dz * q * (1 - ka)
-          }
-        }
-        if (last || it < PULLS - 2) continue
-        for (let k = at + 2; k < at + KNOTS; k++) C.shove(x, y, z, k, ROOM)
-      }
+      this.relax(C, at, length, fast, (OPEN_V * h) / PULLS)
       if (put) continue
       for (let i = 2; i < KNOTS; i++) {
         const k = at + i
@@ -291,6 +249,55 @@ export class LordArms {
         vy[k] += (clamp((y[k] - wasY[i]) / h, -60, 60) - vy[k]) * q1
         vz[k] += (clamp((z[k] - wasZ[i]) / h, -60, 60) - vz[k]) * q1
       }
+    }
+  }
+
+  /**
+   * 第 at 個點開始的那一條（全長 length）：不會拉長，也不會折成一個角；碰到布就讓開。
+   * fast：游得多快（0～1）；wide：一次最多撐開幾公尺
+   */
+  private relax(C: LordCloth, at: number, length: number, fast: number, wide: number): void {
+    const { x, y, z, rest } = this
+    const taut = TAUT * fast
+    for (let i = 2; i < KNOTS; i++) {
+      rest[4 * i] = length * LINK[i]
+      rest[4 * i + 1] = length * SPAN[i]
+      for (let e = 0; e < OPEN.length; e++) {
+        const o = OPEN[e]
+        const j = i - o[0]
+        if (j >= 0) rest[4 * i + 2 + e] = length * (U[i] - U[j]) * (o[1] + (o[2] - o[1]) * fast * smoothstep(1, 4, j))
+      }
+    }
+    // 這一段一步要跑兩千多次，所以直接寫在這裡：拆成函式的話，每叫一次都要替傳進去的小數配置一次記憶體
+    for (let it = 0; it <= PULLS; it++) {
+      // 讓開布以後最後再走一次，只管長度
+      const last = it === PULLS
+      for (let i = 2; i < KNOTS; i++) {
+        const b = at + i
+        for (let e = 0; e < (last ? 1 : GAPS.length); e++) {
+          const j = i - GAPS[e]
+          if (j < 0) continue
+          const a = at + j
+          const L = rest[4 * i + e]
+          const dx = x[b] - x[a]
+          const dy = y[b] - y[a]
+          const dz = z[b] - z[a]
+          const d2 = dx * dx + dy * dy + dz * dz
+          if (e > 0 && d2 >= L * L) continue
+          const d = Math.sqrt(d2) || 1e-6
+          const q = Math.max(e > 1 ? -wide : -1e9, d - L) / d
+          // 前面的被拉回去幾成，後面的走剩下的
+          const ka = last || j < 2 ? 0 : taut
+          x[a] += dx * q * ka
+          y[a] += dy * q * ka
+          z[a] += dz * q * ka
+          x[b] -= dx * q * (1 - ka)
+          y[b] -= dy * q * (1 - ka)
+          z[b] -= dz * q * (1 - ka)
+        }
+      }
+      if (last || it < PULLS - 2) continue
+      for (let k = at + 2; k < at + KNOTS; k++) C.shove(x, y, z, k, ROOM)
     }
   }
 

@@ -28,7 +28,8 @@
  */
 import { type Field, OBJ, SX, SY } from '../field'
 import { MAT } from '../grid'
-import { type EnvFrame, fumeH, PLUME_W, plumeSway, sst, type VolcNow } from './env'
+import { type EnvFrame, fumeH, PLUME_W, plumeSway, type VolcNow } from './env'
+import { mod, smoothstep as sst, TAU } from '../noise'
 import { relief, RELIEF_M, RELIEF_N } from './relief'
 
 export const SMOKE = {
@@ -113,9 +114,6 @@ export interface SmokeCell {
 export const newSmokeCell = (): SmokeCell => ({
   s: 0, vx: 0, vy: 0, sl: new Float64Array(9), f: 0, kf: 0, swf: 0, jl: new Float64Array(12), glow: 0, hot: 0, vol: 1,
 })
-
-const mod = (a: number, b: number): number => ((a % b) + b) % b
-const TAU = 2 * Math.PI
 
 /** 每一代煙團出生的時間差一點點（照位置慢慢變）：不然整個畫面的煙一起鼓出來、一起縮回去 */
 export const PHASE = { X1: 0.027, Y1: 0.019, X2: -0.017, Y2: 0.033, A2: 2.1, W1: 0.55, W2: 0.45 }

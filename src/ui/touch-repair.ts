@@ -97,10 +97,6 @@ interface Finger {
   yhi: number
 }
 
-const newFinger = (): Finger => ({
-  id: -1, x: 0, y: 0, x0: 0, y0: 0, t0: 0, last: -1, ax: 0, ay: 0, fx: 0, fy: 0, far: 0, lx: 0, ly: 0, th: NaN, ylo: 0, yhi: 0,
-})
-
 export class TouchRepair {
   /** 觸控板現在修哪一種故障（FAULT 的種類；-1 沒有） */
   pad = -1
@@ -126,7 +122,9 @@ export class TouchRepair {
   private pool: Finger[] = []
 
   constructor() {
-    for (let i = 0; i < MAX_FINGERS; i++) this.pool.push(newFinger())
+    for (let i = 0; i < MAX_FINGERS; i++) {
+      this.pool.push({ id: -1, x: 0, y: 0, x0: 0, y0: 0, t0: 0, last: -1, ax: 0, ay: 0, fx: 0, fy: 0, far: 0, lx: 0, ly: 0, th: NaN, ylo: 0, yhi: 0 })
+    }
   }
 
   /** 照現在的故障決定觸控板修哪一種（每一格、每個手指的事件都先叫）；換一種的時候量表歸零，正在滑的手指從這裡重新算 */

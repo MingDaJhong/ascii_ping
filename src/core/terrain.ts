@@ -12,7 +12,7 @@
  * 地形長什麼樣子由 Shape 決定：預設是 CanyonShape（自由探索那條無限長的峽谷）；關卡用 level/cave.ts 的 CaveShape
  * （有起點、終點，照產生的路線挖出來的洞穴）。Terrain 只管切塊、算距離和法向量、回波記憶，換一種地形不用改這裡
  */
-import { clamp, fbm1, fbm2, hash1, smoothstep } from './noise'
+import { clamp, Fbm, fbm1, hash1, smoothstep } from './noise'
 
 export const TEX = 0.25 // 一格幾公尺
 export const CHUNK = 128 // 一塊幾格寬
@@ -74,9 +74,10 @@ export const TMAT = { ROCK: 0, ICE: 1, ORE: 2, CHARGE: 3, ICED: 4 } as const
 export interface Shape {
   /**
    * 這一欄要用的東西先算好；整欄都是很深的岩石（附近沒有水）就回傳 true，不用一格一格算。
-   * 同時填 lo、hi：這一欄只有 lo～hi 之間可能不是很深的岩石（外面的密度一定 ≥ REACH），其他的列不用算
+   * 同時填 lo、hi：這一欄只有 lo～hi 之間可能不是很深的岩石（外面的密度一定 ≥ REACH），其他的列不用算。
+   * y0～y1：接下來只問這之間的高度（離很遠的東西可以不用看；不寫就是都會問）
    */
-  column(x: number): boolean
+  column(x: number, y0?: number, y1?: number): boolean
   lo: number
   hi: number
   /**
@@ -231,8 +232,6 @@ interface Job {
   /** 花了多久（毫秒） */
   ms: number
 }
-
-const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 
 /** 地形特徵：從天花板垂下來（dir -1）或從地板長上去（dir 1）的尖石；或一塊橢圓的石頭 */
 type Feature =
@@ -439,7 +438,7 @@ export class Terrain {
   private nk = 0
   private nj = 0
 
-  /** x0～x1、y0～y1 裡還沒算（也還沒交出去）的塊，找離中間最近的放到 nk、nj；都好了回傳 false */
+  /** x0～x1、y0～y1 裡還沒算（也還沒交出去、自己沒有在算）的塊，找離中間最近的放到 nk、nj；都好了回傳 false */
   private next(x0: number, x1: number, y0: number, y1: number): boolean {
     const k0 = Math.floor(x0 / CHUNK_M)
     const k1 = Math.floor(x1 / CHUNK_M)
@@ -455,7 +454,7 @@ export class Terrain {
         const d = dx * dx + dy * dy
         if (d >= best) continue
         const id = keyOf(k, j)
-        if (this.chunks.has(id) || this.asked.has(id)) continue
+        if (this.chunks.has(id) || this.asked.has(id) || (this.bg?.k === k && this.bg.j === j)) continue
         best = d
         this.nk = k
         this.nj = j
@@ -466,10 +465,11 @@ export class Terrain {
 
   /**
    * x0～x1、y0～y1 之間的地形先算好，從中間往外（離潛水艇近的先算）。一次最多花大約 budget 毫秒：
-   * 一塊算不完就記著，下一次接著算（每一格畫面都花一點點，不會有哪一格突然卡住）
+   * 一塊算不完就記著，下一次接著算（每一格畫面都花一點點，不會有哪一格突然卡住）。
+   * help：有別的執行緒幫忙的時候自己也一起算（載入的時候；玩的時候不要，時間留給畫面）
    */
-  prefetch(x0: number, x1: number, y0: number, y1: number, budget: number): void {
-    const t0 = now()
+  prefetch(x0: number, x1: number, y0: number, y1: number, budget: number, help = false): void {
+    const t0 = performance.now()
     const farm = this.farm
     if (farm) {
       // 有別的執行緒幫忙：近的先交出去（一次只交幾塊，潛水艇走了以後新的近的塊才不用排在一堆遠的後面）
@@ -477,7 +477,10 @@ export class Terrain {
         this.asked.add(keyOf(this.nk, this.nj))
         farm.send(this.nk, this.nj)
       }
-      return
+      if (!help) {
+        this.bg = null
+        return
+      }
     }
     for (;;) {
       if (!this.bg) {
@@ -489,7 +492,7 @@ export class Terrain {
         this.chunks.set(keyOf(job.k, job.j), this.keep(job.ch!))
         this.bg = null
       }
-      if (now() - t0 > budget) return
+      if (performance.now() - t0 > budget) return
     }
   }
 
@@ -534,7 +537,7 @@ export class Terrain {
 
   /** 算一小段：密度的一欄，或距離、法向量的 16 列。整塊算完回傳 true */
   private work(job: Job): boolean {
-    const t0 = now()
+    const t0 = performance.now()
     if (job.a <= CHUNK + 1) {
       this.column(job)
       // 每一欄都在岩石深處：整塊都是岩石，距離、法向量不用算
@@ -544,13 +547,13 @@ export class Terrain {
         job.water = false
       }
     } else this.rows(job, 16)
-    job.ms += now() - t0
+    job.ms += performance.now() - t0
     if (job.b < VSTRIDE) return false
     if (job.water) job.ch = new Chunk(job.k, job.j, null, FLAT.WATER)
     if (this.coarse && job.ch!.flat === FLAT.NO) {
-      const t1 = now()
+      const t1 = performance.now()
       this.tighten(job.ch!)
-      job.ms += now() - t1
+      job.ms += performance.now() - t1
     }
     this.msBuild = job.ms
     return true
@@ -582,7 +585,14 @@ export class Terrain {
   /** 形狀說這一欄可能有水的那一段（Shape.lo～hi）是這一塊的第幾列到第幾列（bLo > bHi：這一塊裡整欄都是很深的岩石） */
   private bLo = 0
   private bHi = -1
-  private span(job: Job): void {
+
+  /** 準備好算 x 這一欄：填 bLo、bHi */
+  private aim(job: Job, x: number): void {
+    const y0 = Y0 + job.j * CHUNK_HM
+    this.bLo = 0
+    this.bHi = -1
+    // 上下各多算一列
+    if (this.shape.column(x, y0 - TEX, y0 + CHUNK_HM + 2 * TEX)) return
     const g0 = job.j * CHUNK_H
     this.bLo = Math.max(-1, Math.floor((this.shape.lo - Y0) / TEX - 0.5) - g0)
     this.bHi = Math.min(CHUNK_H + 1, Math.ceil((this.shape.hi - Y0) / TEX - 0.5) - g0)
@@ -598,13 +608,10 @@ export class Terrain {
   private fill(job: Job, a: number, half: boolean): void {
     const FW = CHUNK + 3
     const { F, M, L } = job
-    const shape = this.shape
     const x = job.k * CHUNK_M + (a + 0.5) * TEX
-    // 整欄都是很深的岩石（關卡的路線外面）：不用一格一格算；不然只算形狀說可能有水的那一段（其他的是很深的岩石）
-    const deep = shape.column(x)
-    if (!deep) this.span(job)
-    const bLo = deep ? 0 : this.bLo
-    const bHi = deep ? -1 : this.bHi
+    // 只算形狀說可能有水的那一段，其他的是很深的岩石（關卡的路線外面整欄都是）
+    this.aim(job, x)
+    const { bLo, bHi } = this
     for (let b = -1; b <= CHUNK_H + 1; b++) {
       if (half && (b & 1) === 0 && b !== 0 && b !== CHUNK_H && b > bLo && b < bHi) continue
       this.point(job, (b + 1) * FW + (a + 1), x, b, b < bLo || b > bHi)
@@ -626,24 +633,16 @@ export class Terrain {
     const FW = CHUNK + 3
     const { F, M, L } = job
     const x = job.k * CHUNK_M + (a + 0.5) * TEX
-    let deep = -1 // -1：這一欄還沒準備；1：整欄都是很深的岩石；0：lo～hi 之間要算
-    let bLo = 0
-    let bHi = -1
+    let ready = false // 這一欄準備好了沒
     for (let b = -1; b <= CHUNK_H + 1; b++) {
       const q = (b + 1) * FW + (a + 1)
       if (far(F[q - 1], F[q + 1])) {
         this.mid(F, M, L, q, 1)
         continue
       }
-      if (deep < 0) {
-        deep = this.shape.column(x) ? 1 : 0
-        if (deep === 0) {
-          this.span(job)
-          bLo = this.bLo
-          bHi = this.bHi
-        }
-      }
-      this.point(job, q, x, b, b < bLo || b > bHi)
+      if (!ready) this.aim(job, x)
+      ready = true
+      this.point(job, q, x, b, b < this.bLo || b > this.bHi)
     }
   }
 
@@ -725,12 +724,13 @@ export class Terrain {
         const q = (b + 1) * FW + (a + 1)
         const gx = (F[q + 1] - F[q - 1]) * inv
         const gy = (F[q + FW] - F[q - FW]) * inv
-        const g = Math.hypot(gx, gy)
+        // 每一點都要算：Math.hypot 比自己開根號慢十倍左右
+        const g = Math.sqrt(gx * gx + gy * gy)
         // 距離 = 密度 / 斜率。斜率用兩邊單側斜率比較陡的那個：兩塊岩石正中間（密度的稜線）左右的斜率方向相反，
         // 中央差分會互相抵消、算出很小的斜率，距離就會被算得太遠（往前一步就穿進岩石）
         const sx = Math.max(Math.abs(F[q + 1] - F[q]), Math.abs(F[q] - F[q - 1]))
         const sy = Math.max(Math.abs(F[q + FW] - F[q]), Math.abs(F[q] - F[q - FW]))
-        const gm = Math.hypot(sx, sy) / TEX
+        const gm = Math.sqrt(sx * sx + sy * sy) / TEX
         const o = b * STRIDE + a
         sdf[o] = clamp(-F[q] / Math.max(gm, 0.35), -DMAX, DMAX)
         // 岩壁的起伏讓斜率變大的地方「密度 / 斜率」會估得太近（水裡一道看不見的牆）：
@@ -843,11 +843,18 @@ export class CanyonShape implements Shape {
   private c = 0
   private h = 0
   private p = 0
+  // 岩壁的起伏（大的、小的）、地形特徵的表面
+  private readonly zWall: Fbm
+  private readonly zPit: Fbm
+  private readonly zFeat: Fbm
 
   readonly seed: number
 
   constructor(seed: number) {
     this.seed = seed
+    this.zWall = new Fbm(4, seed + 21)
+    this.zPit = new Fbm(2, seed + 33)
+    this.zFeat = new Fbm(2, seed + 55)
   }
 
   /** 峽谷的中線高度 */
@@ -936,7 +943,7 @@ export class CanyonShape implements Shape {
     // 岩壁的起伏（最多 ±4.5）：離岩壁很遠的地方不用算（一定是海水或一定是岩石）。
     // 要慢慢淡掉，不能一刀切：切的地方距離會突然跳一下，像一道看不見的牆（自動駕駛、聲納都會撞到）
     const aw = Math.abs(wall)
-    if (aw < ROUGH) F += smoothstep(ROUGH, ROUGH - 7, aw) * (3.4 * fbm2(x / 15, y / 15, 4, this.seed + 21) + 1.1 * fbm2(x / 4.5, y / 4.5, 2, this.seed + 33))
+    if (aw < ROUGH) F += smoothstep(ROUGH, ROUGH - 7, aw) * (3.4 * this.zWall.at(x / 15, y / 15) + 1.1 * this.zPit.at(x / 4.5, y / 4.5))
     for (const f of feats) {
       let g: number
       if (f.kind === 'spike') {
@@ -961,7 +968,7 @@ export class CanyonShape implements Shape {
         g = Math.min(g, Math.max(f.rx, f.ry) - Math.sqrt(dx * dx + dy * dy))
       }
       // 表面坑坑洞洞（離表面遠的地方淡掉）
-      if (g > -8) g += clamp((g + 8) / 3, 0, 1) * 1.1 * fbm2(x / 3.5, y / 3.5, 2, this.seed + 55)
+      if (g > -8) g += clamp((g + 8) / 3, 0, 1) * 1.1 * this.zFeat.at(x / 3.5, y / 3.5)
       if (g > F) F = g
     }
     // 挖出通道（平滑的 min：接的地方是圓的，不會像刀切的）

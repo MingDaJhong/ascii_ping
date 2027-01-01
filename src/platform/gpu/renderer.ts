@@ -110,6 +110,11 @@ class Prog {
     if (l) this.gl.uniform1iv(l, v)
     return this
   }
+  iv4(name: string, v: Int32Array): this {
+    const l = this.u.get(name)
+    if (l) this.gl.uniform4iv(l, v)
+    return this
+  }
   f(name: string, v: number): this {
     const l = this.u.get(name)
     if (l) this.gl.uniform1f(l, v)
@@ -119,6 +124,10 @@ class Prog {
     const l = this.u.get(name)
     if (l) this.gl.uniform2f(l, a, b)
     return this
+  }
+  /** 大的數字拆成整數、小數兩個傳（shader 的 float 才夠準） */
+  cut(name: string, v: number): this {
+    return this.f2(name, Math.floor(v), v - Math.floor(v))
   }
   f3(name: string, a: number, b: number, c: number): this {
     const l = this.u.get(name)
@@ -165,6 +174,45 @@ export interface GpuFrame {
   bg: WebGLTexture | null
 }
 
+/** 這一格每一步都要用的數字（render() 一開始填好） */
+class Shot {
+  t = 0
+  /** 畫面幾格、幾個取樣點、幾公尺 */
+  W = 0
+  H = 0
+  SW = 0
+  SH = 0
+  viewW = 0
+  viewH = 0
+  /** 畫面左邊那一欄、最下面那一排的地形塊再往外一塊是第幾塊；畫面左邊離它多遠 */
+  kBase = 0
+  jBase = 0
+  xoff = 0
+  /** 回波記憶那張貼圖幾格寬、高，左下角是第幾個地形格 */
+  EW = 0
+  EH = 0
+  e0x = 0
+  e0y = 0
+  /** 幾個 ping、幾條魚、幾隻千眼；異文、井主在不在畫面上 */
+  np = 0
+  nFish = 0
+  nEyes = 0
+  alien: Look | null = null
+  lord = false
+  /** 解夢：外面的世界全黑了 */
+  dark = false
+  /** 海雪、冰晶多密（跟著字的密度） */
+  snowK = 1
+}
+
+/** 第 k 組四個數字 */
+function put4(a: Float32Array, k: number, x: number, y = 0, z = 0, w = 0): void {
+  a[4 * k] = x
+  a[4 * k + 1] = y
+  a[4 * k + 2] = z
+  a[4 * k + 3] = w
+}
+
 export class GpuRenderer {
   private gl: WebGL2RenderingContext
   private gen = -1
@@ -193,8 +241,8 @@ export class GpuRenderer {
   private slotChunk: (Chunk | null)[] = new Array<Chunk | null>(NSLOT * NSLOT_J).fill(null)
   /** 那一格的地形塊已經傳了幾列（VSTRIDE = 傳完了） */
   private slotRows = new Int32Array(NSLOT * NSLOT_J)
-  /** 傳給 shader 的（glsl.ts 的 u_slot） */
-  private slotOf = new Int32Array(NSLOT * NSLOT_J)
+  /** 傳給 shader 的（glsl.ts 的 u_slot：四個一組，長度要是 4 的倍數） */
+  private slotOf = new Int32Array(4 * Math.ceil((NSLOT * NSLOT_J) / 4))
   /** 第 jBase 排（畫面最下面那一排）的地形塊最下面有多高 */
   private yBase = 0
   /** 一段剛好這麼大：給 WebGL 的陣列比要傳的大的話，有的瀏覽器會整個陣列都送去 GPU 那邊 */
@@ -226,6 +274,7 @@ export class GpuRenderer {
   private fixG = new Int32Array(5)
   private pal = new Float32Array(MAX_PAL * 3)
   private readonly view: View = { x0: 0, y0: 0, mps: 1 }
+  private readonly shot = new Shot()
   // 關卡的環境（uniform 陣列，x 都換成離畫面左邊幾公尺）
   private readonly env = new EnvFrame()
   private readonly eu = {
@@ -332,6 +381,8 @@ export class GpuRenderer {
 
   /** 平行編的時候已經編好幾個（進度條用） */
   private doneN = 0
+  /** 等 shader 的時候先算的表（ready2 要上傳的；一張要幾十毫秒） */
+  private readonly tables = [relief, iceTable]
 
   /**
    * 再編一點：能平行編的話看全部好了沒，不能的話編下一個（一個一個編，每一格最多卡一個 shader 的時間）。
@@ -344,7 +395,11 @@ export class GpuRenderer {
       let n = 0
       for (const p of this.pend) if (gl.getProgramParameter(p.prog, this.par.COMPLETION_STATUS_KHR)) n++
       this.doneN = n
-      if (n < this.pend.length) return false
+      if (n < this.pend.length) {
+        // 等的時候主執行緒沒事：等一下要上傳的圖樣表先算好（算過的會記著），一次一張
+        this.tables.shift()?.()
+        return false
+      }
       for (const p of this.pend) if (!this.finishProg(p)) return this.fail()
     } else {
       const next = this.todo.find(([key]) => !this.built[key])
@@ -700,84 +755,112 @@ export class GpuRenderer {
    */
   render(w: World, W: number, H: number, densK: number, st: HiStyle, pal: Uint8Array, look: HiLook, glow: boolean): boolean {
     if (!this.ready) return false
-    const gl = this.gl
-    const P = this.p
-    const v = viewOf(w, W, H, this.view)
-    const { x0, y0, mps } = v
+    const { gl, shot: S } = this
+    const { x0, y0, mps } = viewOf(w, W, H, this.view)
     this.mps = mps
-    const SW = W * SX
-    const SH = H * SY
+    S.W = W
+    S.H = H
+    S.SW = W * SX
+    S.SH = H * SY
     // 取樣點那張圖、潛水艇的表比 GPU 最大的貼圖還大（?cols= 開很多欄）：這一格用 CPU 版
     this.sprite.prepare(w.pose(), mps)
     const tab = this.sprite.table()
     const mt = this.maxTex
-    if (SW > mt || SH > mt || tab.nu > mt || 2 * tab.nv > mt) return false
-    const viewW = SW * mps
-    const viewH = SH * mps
-    const t = w.t
-    const E = this.packEnv(w, W, H)
+    if (S.SW > mt || S.SH > mt || tab.nu > mt || 2 * tab.nv > mt) return false
+    S.t = w.t
+    S.viewW = S.SW * mps
+    S.viewH = S.SH * mps
+    S.snowK = 0.8 + 0.3 * densK
+    S.kBase = Math.floor(x0 / CHUNK_M) - 1
+    S.jBase = Math.floor((y0 - S.viewH - 2 - Y0) / CHUNK_HM)
+    S.xoff = x0 - S.kBase * CHUNK_M
+    this.yBase = Y0 + S.jBase * CHUNK_HM
+    this.packEnv(w, W, H)
     this.timeBegin()
 
-    // ── 傳資料 ──
-    const kBase = Math.floor(x0 / CHUNK_M) - 1
-    const xoff = x0 - kBase * CHUNK_M
-    const jBase = Math.floor((y0 - viewH - 2 - Y0) / CHUNK_HM)
-    this.yBase = Y0 + jBase * CHUNK_HM
-    this.syncTerrain(w, x0, x0 + viewW, y0 - viewH, y0, kBase, jBase)
-    const np = this.syncPings(w)
+    this.syncTerrain(w, x0, x0 + S.viewW, y0 - S.viewH, y0, S.kBase, S.jBase)
+    S.np = this.syncPings(w)
     this.syncStyle(st)
     this.syncSub()
-    // 探照燈的光線（CPU 走，跟 CPU 版一樣長）
-    const light = w.lamp
-    const aim = this.aim
-    if (light) {
-      aimBeam(w, aim)
-      for (let k = 0; k < BEAM_RAYS; k++) this.beamBuf[k] = aim.hit[k] < 1e9 ? aim.hit[k] : 1e9
-      this.upload('beam', 0, 0, BEAM_RAYS, 1, this.beamBuf)
-    }
-    // 魚的回波（亮度先算好）、魚、氣泡
-    const d = this.dataBuf
+    this.sendLight(w)
+    this.sendThings(w)
+    this.makeOuts()
+    gl.disable(gl.BLEND)
+    gl.disable(gl.DEPTH_TEST)
+    // 解夢：外面的世界全黑了以後只剩船、氣泡、抓船的觸手，牠的眼睛在後面（passCell）
+    S.dark = dreamOf(w, S.SW, S.SH, this.dream).dark
+    this.passEcho()
+    this.passLight(w.lamp)
+    this.passField(w)
+    this.passSprite(w)
+    this.passCodes(w)
+    this.passCell(w, st, pal, look)
+    if (glow) this.passBlur()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    this.timeEnd()
+
+    const o = this.out
+    o.W = W
+    o.H = H
+    o.cells = this.T('cells').t
+    o.rgb = this.T('rgb').t
+    o.glow = glow ? this.T('glow').t : null
+    o.bg = st.preset.kind === 'duo' ? this.T('bg').t : null
+    return true
+  }
+
+  // ── 傳資料 ──────────────────────────────────────────────────────
+  /** 探照燈的光線（CPU 走，跟 CPU 版一樣長） */
+  private sendLight(w: World): void {
+    if (!w.lamp) return
+    const { aim } = this
+    aimBeam(w, aim)
+    for (let k = 0; k < BEAM_RAYS; k++) this.beamBuf[k] = aim.hit[k] < 1e9 ? aim.hit[k] : 1e9
+    this.upload('beam', 0, 0, BEAM_RAYS, 1, this.beamBuf)
+  }
+
+  /** 魚的回波（亮度先算好）、魚、氣泡、千眼、異文、井主 */
+  private sendThings(w: World): void {
+    const { shot: S, dataBuf: d } = this
+    const { x0, y0, mps } = this.view
+    const { t } = S
     const bl = w.blips
-    for (let b = 0; b < bl.n; b++) {
-      d[4 * (AT_BLIP + b)] = bl.x[b] - x0
-      d[4 * (AT_BLIP + b) + 1] = bl.y[b]
-      d[4 * (AT_BLIP + b) + 2] = bl.a[b] * blipDecay(t - bl.t[b]) * 1.6
-    }
-    const nFish = Math.min(FISH_MAX, w.fishN)
-    for (let n = 0; n < nFish; n++) {
+    for (let b = 0; b < bl.n; b++) put4(d, AT_BLIP + b, bl.x[b] - x0, bl.y[b], bl.a[b] * blipDecay(t - bl.t[b]) * 1.6)
+    S.nFish = Math.min(FISH_MAX, w.fishN)
+    for (let n = 0; n < S.nFish; n++) {
       const fi = w.fish[n]
-      d[4 * (AT_FISH + n)] = fi.x - x0
-      d[4 * (AT_FISH + n) + 1] = fi.y
-      d[4 * (AT_FISH + n) + 2] = fi.dir
+      put4(d, AT_FISH + n, fi.x - x0, fi.y, fi.dir)
     }
     const bu = w.bubbles
-    for (let n = 0; n < bu.n; n++) {
-      d[4 * (AT_BUBBLE + n)] = bu.x[n] - x0
-      d[4 * (AT_BUBBLE + n) + 1] = bu.y[n]
-      d[4 * (AT_BUBBLE + n) + 2] = bu.r[n]
-      d[4 * (AT_BUBBLE + n) + 3] = Math.min(1, (bu.life[n] - bu.age[n]) / 0.6)
-    }
-    const nEyes = eyesIn(w, x0, x0 + viewW, y0 - viewH, y0, this.eyes)
-    for (let n = 0; n < nEyes; n++) packEyes(this.eyes[n], eyesLum(w, this.eyes[n]), x0, d, AT_EYES + n * EYES_TEX, layerOf(this.eyes, n))
-    const alien = yiwenIn(w, x0, x0 + viewW, y0 - viewH, y0)
+    for (let n = 0; n < bu.n; n++) put4(d, AT_BUBBLE + n, bu.x[n] - x0, bu.y[n], bu.r[n], Math.min(1, (bu.life[n] - bu.age[n]) / 0.6))
+    const x1 = x0 + S.viewW
+    const yb = y0 - S.viewH
+    S.nEyes = eyesIn(w, x0, x1, yb, y0, this.eyes)
+    for (let n = 0; n < S.nEyes; n++) packEyes(this.eyes[n], eyesLum(w, this.eyes[n]), x0, d, AT_EYES + n * EYES_TEX, layerOf(this.eyes, n))
+    S.alien = yiwenIn(w, x0, x1, yb, y0)
+    const { alien } = S
     if (alien) {
       packYiwen(alien, yiwenLum(w), t, mps, x0, d, AT_ALIEN)
       this.syncRune(alien.rune)
       for (let k = 0; k < PARTS; k++) this.syncRune(alien.relics[k].rune)
     }
-    const lord = lordIn(w, this.lordPose, x0, x0 + viewW, y0 - viewH, y0)
+    S.lord = lordIn(w, this.lordPose, x0, x1, yb, y0)
     this.upload('data', 0, 0, DATA_W, DATA_H0, d)
-    if (lord) {
+    if (S.lord) {
       packLord(this.lordPose, x0, this.lordBuf, 0)
       this.upload('data', 0, DATA_H0, DATA_W, DATA_H1, this.lordBuf)
     }
+  }
 
-    // ── 輸出的貼圖（大小跟著畫面） ──
-    const EW = Math.ceil(viewW / TEX) + 4
-    const EH = Math.ceil(viewH / TEX) + 4
-    const e0x = Math.floor(xoff / TEX) - 1
-    const e0y = Math.floor((y0 - viewH - this.yBase) / TEX) - 1
-    this.makeTex('echo', EW, EH, gl.RG32F, gl.RG, gl.FLOAT)
+  /** 輸出的貼圖（大小跟著畫面），還有這一關的冰牆（換關的時候才上傳） */
+  private makeOuts(): void {
+    const { gl, shot: S, env: E } = this
+    const { W, H, SW, SH } = S
+    S.EW = Math.ceil(S.viewW / TEX) + 4
+    S.EH = Math.ceil(S.viewH / TEX) + 4
+    S.e0x = Math.floor(S.xoff / TEX) - 1
+    S.e0y = Math.floor((this.view.y0 - S.viewH - this.yBase) / TEX) - 1
+    this.makeTex('echo', S.EW, S.EH, gl.RG32F, gl.RG, gl.FLOAT)
     this.makeTex('light', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
     this.makeTex('env', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
     this.makeTex('smk', W, H, gl.RGBA32F, gl.RGBA, gl.FLOAT)
@@ -797,31 +880,37 @@ export class GpuRenderer {
     this.makeTex('glowA', W, H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)
     this.makeTex('glowB', W, H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)
     this.makeTex('glow', W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, true)
-    gl.disable(gl.BLEND)
-    gl.disable(gl.DEPTH_TEST)
+  }
 
-    // 1. 回波記憶
-    const pe = P.echo.use()
+  // ── 一步一步畫 ──────────────────────────────────────────────────
+  /** 1. 回波記憶 */
+  private passEcho(): void {
+    const { gl, shot: S } = this
+    const pe = this.p.echo.use()
     this.target('echo', TG.echo)
-    this.setTerrain(pe, xoff)
-    this.setPings(pe, np)
-    pe.i2('u_e0', e0x, e0y)
+    this.setTerrain(pe)
+    this.setPings(pe)
+    pe.i2('u_e0', S.e0x, S.e0y)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
 
-    // 2. 探照燈
-    const pl = P.light.use()
+  /** 2. 探照燈；黑煙、前景的冰牆 */
+  private passLight(on: boolean): void {
+    const { gl, aim, env: E } = this
+    const { x0, y0, mps } = this.view
+    const pl = this.p.light.use()
     this.target('light', TG.light)
-    pl.i('u_on', light ? 1 : 0)
+    pl.i('u_on', on ? 1 : 0)
     pl.f2('u_lamp', aim.lx - x0, aim.ly)
     pl.f2('u_dir', aim.dx, aim.dy)
     pl.f('u_span', aim.span)
     this.bind(pl, 'u_beamHit', 'beam')
-    pl.f('u_mps', mps).f('u_y0', y0).f('u_t', t)
+    pl.f('u_mps', mps).f('u_y0', y0).f('u_t', this.shot.t)
     this.setEnv(pl)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     if (E.smoky || E.walled) {
       // 黑煙、前景的冰牆（畫面附近沒有就跳過）
-      const pz = P.zone.use()
+      const pz = this.p.zone.use()
       this.target('zone', TG.zone)
       pz.f('u_mps', mps).f('u_y0', y0)
       this.bind(pz, 'u_wallM', 'wallM')
@@ -830,44 +919,39 @@ export class GpuRenderer {
       this.setEnv(pz)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
+  }
 
-    // 解夢：外面的世界全黑了以後只剩船、氣泡、抓船的觸手，牠的眼睛在後面（第 6 步）
-    const D = dreamOf(w, SW, SH, this.dream)
-    const { dark } = D
-
-    // 3. 每個取樣點
-    const pf = P.field.use()
-    pf.i('u_dark', dark ? 1 : 0)
+  /** 3. 每個取樣點 */
+  private passField(w: World): void {
+    const { gl, aim, env: E, shot: S } = this
+    const { x0, y0, mps } = this.view
+    const { t } = S
+    const tab = this.sprite.table()
+    const pf = this.p.field.use()
+    pf.i('u_dark', S.dark ? 1 : 0)
     this.target('field', TG.field)
-    this.setTerrain(pf, xoff)
-    this.setPings(pf, np)
+    this.setTerrain(pf)
+    this.setPings(pf)
     this.bind(pf, 'u_light', 'light')
     this.bind(pf, 'u_echo', 'echo')
-    pf.i2('u_e0', e0x, e0y).i2('u_eN', EW, EH)
-    pf.i2('u_gBase', kBase * CHUNK, jBase * CHUNK_H)
+    pf.i2('u_e0', S.e0x, S.e0y).i2('u_eN', S.EW, S.EH)
+    pf.i2('u_gBase', S.kBase * CHUNK, S.jBase * CHUNK_H)
     pf.f('u_mps', mps).f('u_y0', y0)
     pf.f2('u_lampP', aim.lx - x0, aim.ly)
-    const n11 = x0 * 1.1
-    const n35 = x0 * 0.035
-    pf.f2('u_nb11', Math.floor(n11), n11 - Math.floor(n11))
-    pf.f2('u_nb35', Math.floor(n35), n35 - Math.floor(n35))
-    const nc = x0 * CHG_VEIN
-    pf.f2('u_nbChg', Math.floor(nc), nc - Math.floor(nc))
-    pf.i('u_chg', chargeNear(w, x0, viewW) ? 1 : 0).i('u_chgK', Math.floor(t * CHG_HZ))
+    pf.cut('u_nb11', x0 * 1.1).cut('u_nb35', x0 * 0.035).cut('u_nbChg', x0 * CHG_VEIN)
+    pf.i('u_chg', chargeNear(w, x0, S.viewW) ? 1 : 0).i('u_chgK', Math.floor(t * CHG_HZ))
     // 電漿的雜訊座標（render.ts 的 base：x × PL_K + t × PL_DRIFT、x × PL_K、y × PL_K - t × PL_DRIFT）
     const p1 = x0 * PL_K + t * PL_DRIFT
     const p2 = x0 * PL_K
-    const py = -t * PL_DRIFT
     pf.f4('u_nbPl', Math.floor(p1), p1 - Math.floor(p1), Math.floor(p2), p2 - Math.floor(p2))
-    pf.f2('u_plY', Math.floor(py), py - Math.floor(py))
+    pf.cut('u_plY', -t * PL_DRIFT)
     pf.f('u_wf', Math.max(0.2, 1.1 * mps))
     const kid = w.level?.lord?.gem
     if (kid) pf.f4('u_cry', kid.cx - x0, kid.cy, cryR(t - kid.cryT), cryAmp(kid, t))
     else pf.f4('u_cry', 0, 0, 0, 0)
     pf.v4('u_cu', curseOf(w, x0, this.cu))
     // 發光的路標
-    const nl = x0 * LUME_K
-    pf.i('u_nLume', E.nLume).i('u_nest', E.nest ? 1 : 0).v4('u_lume', this.eu.lume).f('u_lumeK', lumeK(E.dark)).f2('u_nbLume', Math.floor(nl), nl - Math.floor(nl))
+    pf.i('u_nLume', E.nLume).i('u_nest', E.nest ? 1 : 0).v4('u_lume', this.eu.lume).f('u_lumeK', lumeK(E.dark)).cut('u_nbLume', x0 * LUME_K)
     const pose = w.pose()
     pf.f2('u_sub', pose.x - x0, pose.y)
     pf.f2('u_subCS', Math.cos(pose.pitch), Math.sin(pose.pitch))
@@ -884,9 +968,13 @@ export class GpuRenderer {
     pf.i('u_icy', E.icy ? 1 : 0).f('u_iceU', (((x0 / ICE_Q) % RELIEF_N) + RELIEF_N) % RELIEF_N)
     this.setEnv(pf)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
 
-    // 4. 疊上去的小東西（越亮的留著）
-    const ps = P.sprite.use()
+  /** 4. 疊上去的小東西（越亮的留著） */
+  private passSprite(w: World): void {
+    const { gl, env: E, shot: S } = this
+    const { dark } = S
+    const ps = this.p.sprite.use()
     this.target('over', TG.over, true)
     gl.clearColor(-1, 0, 0, 0)
     gl.clearDepth(1)
@@ -894,41 +982,39 @@ export class GpuRenderer {
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LESS)
     gl.depthMask(true)
-    this.setSprites(ps, np, SW, SH, mps, y0, t)
+    this.setSprites(ps)
     this.setEnv(ps)
-    const snowK = 0.8 + 0.3 * densK
     if (!dark) {
-      this.snow(ps, w, 0, snowK, x0, y0, viewW, viewH)
-      this.snow(ps, w, 1, snowK, x0, y0, viewW, viewH)
+      this.snow(ps, w, 0)
+      this.snow(ps, w, 1)
       ps.i('u_quads', 1).i('u_kind', 1).i('u_dataAt', AT_BLIP)
-      if (bl.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bl.n)
+      if (w.blips.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * w.blips.n)
       ps.i('u_quads', 0).i('u_kind', 2).i('u_dataAt', AT_FISH)
-      if (nFish > 0) gl.drawArrays(gl.POINTS, 0, nFish)
+      if (S.nFish > 0) gl.drawArrays(gl.POINTS, 0, S.nFish)
     }
     if (E.nVolc > 0 && !dark) {
       ps.i('u_quads', 0).i('u_kind', 4)
       gl.drawArrays(gl.POINTS, 0, E.nVolc * EMBERS)
       // 火山彈後面拖的氣泡、火山彈（一顆一個方塊，裡面切出石頭的形狀）
-      const np = puffsFor(mps)
+      const np = puffsFor(this.view.mps)
       ps.i('u_kind', 7).i('u_maxPer', np)
       gl.drawArrays(gl.POINTS, 0, E.nVolc * BOMBS * np)
       ps.i('u_quads', 1).i('u_kind', 5).v4('u_site', SITES)
       gl.drawArrays(gl.TRIANGLES, 0, 6 * E.nVolc * BOMBS)
     }
     ps.i('u_quads', 1).i('u_kind', 3).i('u_dataAt', AT_BUBBLE)
-    if (bu.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * bu.n)
+    if (w.bubbles.n > 0) gl.drawArrays(gl.TRIANGLES, 0, 6 * w.bubbles.n)
     if (!dark) {
-      if (E.frosty) this.frost(ps, E, snowK, x0, y0, viewW, viewH)
-      this.snow(ps, w, 2, snowK, x0, y0, viewW, viewH)
+      if (E.frosty) this.frost(ps)
+      this.snow(ps, w, 2)
     }
-    if (nEyes > 0 && !dark) {
+    if (S.nEyes > 0 && !dark) {
       ps.i('u_quads', 1).i('u_kind', 8).i('u_dataAt', AT_EYES)
-      gl.drawArrays(gl.TRIANGLES, 0, 6 * nEyes)
-      ps.i('u_kind', 9)
-      gl.drawArrays(gl.TRIANGLES, 0, 6 * nEyes * NEYE)
+      gl.drawArrays(gl.TRIANGLES, 0, 6 * S.nEyes)
+      this.quads(ps, 9, S.nEyes * NEYE)
     }
-    if (alien && !dark) this.alien(ps, alien)
-    if (lord) {
+    if (S.alien && !dark) this.alien(ps, S.alien)
+    if (S.lord) {
       ps.i('u_quads', 1).i('u_dataAt', AT_LORD)
       this.quads(ps, 20, HC * (HR - 1))
       this.quads(ps, 18, FC * (FR - 1))
@@ -936,25 +1022,33 @@ export class GpuRenderer {
       this.quads(ps, 19, NLOOK)
     }
     gl.disable(gl.DEPTH_TEST)
+  }
 
-    // 5. 指定的字（魚、小氣泡）：每格留下最優先的
-    const pc = P.codes.use()
+  /** 5. 指定的字（魚、小氣泡）：每格留下最優先的 */
+  private passCodes(w: World): void {
+    const { gl, shot: S } = this
+    const pc = this.p.codes.use()
     this.target('codes', TG.codes)
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.enable(gl.BLEND)
     gl.blendEquation(gl.MAX)
-    this.setSprites(pc, np, SW, SH, mps, y0, t)
-    pc.i2('u_cN', W, H)
+    this.setSprites(pc)
+    pc.i2('u_cN', S.W, S.H)
     pc.i('u_kind', 2).i('u_dataAt', AT_FISH)
-    if (nFish > 0 && !dark) gl.drawArrays(gl.POINTS, 0, nFish)
+    if (S.nFish > 0 && !S.dark) gl.drawArrays(gl.POINTS, 0, S.nFish)
     pc.i('u_kind', 3).i('u_dataAt', AT_BUBBLE)
-    if (bu.n > 0) gl.drawArrays(gl.POINTS, 0, bu.n)
+    if (w.bubbles.n > 0) gl.drawArrays(gl.POINTS, 0, w.bubbles.n)
     gl.blendEquation(gl.FUNC_ADD)
     gl.disable(gl.BLEND)
+  }
 
-    // 6. 每格挑字、上色
-    const pk = P.cell.use()
+  /** 6. 每格挑字、上色 */
+  private passCell(w: World, st: HiStyle, pal: Uint8Array, look: HiLook): void {
+    const { gl, env: E, shot: S, dream: D, dr } = this
+    const { y0, mps } = this.view
+    const { t, dark } = S
+    const pk = this.p.cell.use()
     this.target('cell', TG.cell)
     this.bind(pk, 'u_field', 'field')
     this.bind(pk, 'u_over', 'over')
@@ -963,8 +1057,7 @@ export class GpuRenderer {
     this.bind(pk, 'u_shape', 'shape')
     this.bind(pk, 'u_ink', 'ink')
     this.bind(pk, 'u_pat', 'pat')
-    const duo = st.preset.kind === 'duo'
-    pk.i('u_nShape', st.shapeG.length).i('u_pattern', st.preset.kind === 'pattern' ? 1 : 0).i('u_duo', duo ? 1 : 0).i('u_firstInk', st.firstInk)
+    pk.i('u_nShape', st.shapeG.length).i('u_pattern', st.preset.kind === 'pattern' ? 1 : 0).i('u_duo', st.preset.kind === 'duo' ? 1 : 0).i('u_firstInk', st.firstInk)
     pk.iv('u_fixG', this.fixG)
     pk.i('u_look', look === 'color' ? 0 : look === 'gray' ? 1 : 2)
     for (let k = 0; k < this.pal.length; k++) this.pal[k] = k < pal.length ? pal[k] : 0
@@ -976,170 +1069,93 @@ export class GpuRenderer {
     pk.f4('u_wallT', E.wallT[0], E.wallT[1], E.wallT[2], E.wallT[3]).f3('u_wallX', E.wallX[0], E.wallX[1], E.wallX[2])
     this.bind(pk, 'u_light', 'light')
     this.bind(pk, 'u_relief', 'relief')
-    pk.f('u_mps', mps).f('u_y0', y0).f('u_emi', w.emi).f('u_emiT', t).i2('u_emiN', SW, SH).i('u_emiK', Math.floor(t * EMI_HZ))
-    pk.i('u_dots', nEyes > 0 && !dark ? DOTS0 : 0).i('u_runes', alien && !dark ? 1 : 0)
-    const { dr } = this
-    dr[0] = D.cx
-    dr[1] = D.cy
-    dr[2] = D.u
-    dr[3] = D.on ? 1 : 0
-    dr[4] = D.lid
-    dr[5] = D.kx
-    dr[6] = D.dim
-    dr[7] = D.pupil
-    dr[8] = D.flow
-    dr[9] = D.rage
-    dr[10] = D.char
-    dr[11] = dark ? 1 : 0
-    dr[12] = D.zoom
+    pk.f('u_mps', mps).f('u_y0', y0).f('u_emi', w.emi).f('u_emiT', t).i2('u_emiN', S.SW, S.SH).i('u_emiK', Math.floor(t * EMI_HZ))
+    pk.i('u_dots', S.nEyes > 0 && !dark ? DOTS0 : 0).i('u_runes', S.alien && !dark ? 1 : 0)
+    put4(dr, 0, D.cx, D.cy, D.u, D.on ? 1 : 0)
+    put4(dr, 1, D.lid, D.kx, D.dim, D.pupil)
+    put4(dr, 2, D.flow, D.rage, D.char, dark ? 1 : 0)
+    put4(dr, 3, D.zoom, D.size)
     pk.v4('u_dr', dr)
     this.setEnv(pk)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
 
-    // 7. 光暈：橫的、直的模糊，最後一次乘上強度、存成 8 位元
-    if (glow) {
-      const pb = P.blur.use()
-      pb.i2('u_size', W, H)
-      const steps = GLOW.passes * 2
-      let src = 'glowA'
-      for (let s = 0; s < steps; s++) {
-        const last = s === steps - 1
-        const dst = last ? 'glow' : src === 'glowA' ? 'glowB' : 'glowA'
-        this.target(dst, TG[dst])
-        this.bind(pb, 'u_src', src)
-        const horiz = s % 2 === 0
-        pb.i2('u_dir', horiz ? 1 : 0, horiz ? 0 : 1)
-        pb.i('u_r', horiz ? GLOW.rx : GLOW.ry)
-        pb.f('u_gain', last ? GLOW.gain : 1)
-        gl.drawArrays(gl.TRIANGLES, 0, 3)
-        src = dst
-      }
+  /** 7. 光暈：橫的、直的模糊，最後一次乘上強度、存成 8 位元 */
+  private passBlur(): void {
+    const { gl, shot: S } = this
+    const pb = this.p.blur.use()
+    pb.i2('u_size', S.W, S.H)
+    const steps = GLOW.passes * 2
+    let src = 'glowA'
+    for (let s = 0; s < steps; s++) {
+      const last = s === steps - 1
+      const dst = last ? 'glow' : src === 'glowA' ? 'glowB' : 'glowA'
+      this.target(dst, TG[dst])
+      this.bind(pb, 'u_src', src)
+      const horiz = s % 2 === 0
+      pb.i2('u_dir', horiz ? 1 : 0, horiz ? 0 : 1)
+      pb.i('u_r', horiz ? GLOW.rx : GLOW.ry)
+      pb.f('u_gain', last ? GLOW.gain : 1)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      src = dst
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    this.timeEnd()
-
-    const o = this.out
-    o.W = W
-    o.H = H
-    o.cells = this.T('cells').t
-    o.rgb = this.T('rgb').t
-    o.glow = glow ? this.T('glow').t : null
-    o.bg = duo ? this.T('bg').t : null
-    return true
   }
 
   /** 這一格的關卡環境（CPU 版用一樣的 envOf），排成 uniform 陣列 */
-  private packEnv(w: World, W: number, H: number): EnvFrame {
+  private packEnv(w: World, W: number, H: number): void {
     const E = envOf(w, this.view, W, H, this.env)
-    const x0 = this.view.x0
-    const u = this.eu
+    const { eu: u } = this
+    const { x0 } = this.view
     for (let k = 0; k < E.nVent; k++) {
       const v = E.vents[k]
-      u.vent[4 * k] = v.x - x0
-      u.vent[4 * k + 1] = v.y
-      u.vent[4 * k + 2] = v.a
-      u.vent[4 * k + 3] = v.pre
-      u.vent2[4 * k] = v.smoke
-      u.vent2[4 * k + 1] = v.seed
-      u.vent2[4 * k + 2] = v.h
-      u.vent2[4 * k + 3] = v.dir * v.w
+      put4(u.vent, k, v.x - x0, v.y, v.a, v.pre)
+      put4(u.vent2, k, v.smoke, v.seed, v.h, v.dir * v.w)
     }
     for (let k = 0; k < E.nVolc; k++) {
       const c = E.volcs[k]
-      u.volc[4 * k] = c.x - x0
-      u.volc[4 * k + 1] = c.y
-      u.volc[4 * k + 2] = c.erupt
-      u.volc[4 * k + 3] = c.warn
-      u.volc2[4 * k] = c.glow
-      u.volc2[4 * k + 1] = c.te
-      u.volc2[4 * k + 2] = c.cycle
-      u.volc2[4 * k + 3] = c.seed
-      u.volc3[4 * k] = c.ashD
-      u.volc3[4 * k + 1] = c.ashR
-      u.volc3[4 * k + 2] = c.rise
-      u.volc3[4 * k + 3] = c.H
-      u.volc4[4 * k] = c.s
-      u.volc4[4 * k + 1] = c.I
-      u.volc4[4 * k + 2] = c.D
-      u.volc4[4 * k + 3] = c.type
-      u.volc5[4 * k] = c.shR
-      u.volc5[4 * k + 1] = c.sh
-      u.volc5[4 * k + 2] = c.t2
-      u.volc5[4 * k + 3] = c.room
-      u.volc6[4 * k] = c.flowA
-      u.volc6[4 * k + 1] = c.flowL
-      u.volc6[4 * k + 2] = c.flowR
-      u.volc6[4 * k + 3] = c.fume
-      u.volc7[4 * k] = c.floor
-      u.volc7[4 * k + 1] = c.h
-      u.volc7[4 * k + 2] = c.halfL
-      u.volc7[4 * k + 3] = c.halfR
-      u.smkN[4 * k] = c.x - x0
-      u.smkN[4 * k + 1] = c.y
-      u.smkN[4 * k + 2] = c.s6
-      u.smkN[4 * k + 3] = c.seed
-      for (let n = 0; n < 4; n++) {
-        u.smkP[4 * k + n] = E.smkP[4 * k + n]
-        u.smkL[4 * k + n] = E.smkL[4 * k + n]
+      put4(u.volc, k, c.x - x0, c.y, c.erupt, c.warn)
+      put4(u.volc2, k, c.glow, c.te, c.cycle, c.seed)
+      put4(u.volc3, k, c.ashD, c.ashR, c.rise, c.H)
+      put4(u.volc4, k, c.s, c.I, c.D, c.type)
+      put4(u.volc5, k, c.shR, c.sh, c.t2, c.room)
+      put4(u.volc6, k, c.flowA, c.flowL, c.flowR, c.fume)
+      put4(u.volc7, k, c.floor, c.h, c.halfL, c.halfR)
+      put4(u.smkN, k, c.x - x0, c.y, c.s6, c.seed)
+      for (let n = 4 * k; n < 4 * k + 4; n++) {
+        u.smkP[n] = E.smkP[n]
+        u.smkL[n] = E.smkL[n]
       }
     }
     for (let k = 0; k < E.nZone; k++) {
       const z = E.zones[k]
-      u.zone[4 * k] = z.x0 - x0
-      u.zone[4 * k + 1] = z.x1 - x0
-      u.zone[4 * k + 2] = z.fog
-      u.zone[4 * k + 3] = z.ice
-      u.zone2[4 * k] = z.top
-      u.zone2[4 * k + 1] = z.y0
-      u.zone2[4 * k + 2] = z.y1
-      u.zone2[4 * k + 3] = z.cold
-      u.zone3[4 * k] = z.sx - x0
-      u.zone3[4 * k + 1] = z.sw
-      u.zone3[4 * k + 2] = z.sa
-      u.zone3[4 * k + 3] = z.smoke
-      u.zoneF[4 * k] = z.frz
-      u.zoneF[4 * k + 1] = z.dim
-      u.zoneF[4 * k + 2] = z.chim
+      put4(u.zone, k, z.x0 - x0, z.x1 - x0, z.fog, z.ice)
+      put4(u.zone2, k, z.top, z.y0, z.y1, z.cold)
+      put4(u.zone3, k, z.sx - x0, z.sw, z.sa, z.smoke)
+      put4(u.zoneF, k, z.frz, z.dim, z.chim)
     }
     for (let k = 0; k < E.nFloe; k++) {
       const f = E.floes[k]
-      u.floe[4 * k] = f.x - x0
-      u.floe[4 * k + 1] = f.y
-      u.floe[4 * k + 2] = f.hx
-      u.floe[4 * k + 3] = f.hy
-      u.floe2[4 * k] = f.seed
-      u.floe2[4 * k + 1] = f.fa
+      put4(u.floe, k, f.x - x0, f.y, f.hx, f.hy)
+      put4(u.floe2, k, f.seed, f.fa)
     }
     for (let k = 0; k < E.nVeil; k++) {
       const v = E.veils[k]
-      u.veil[4 * k] = v.x - x0
-      u.veil[4 * k + 1] = v.y
-      u.veil[4 * k + 2] = v.rx
-      u.veil[4 * k + 3] = v.ry
-      u.veil2[4 * k] = v.d
+      put4(u.veil, k, v.x - x0, v.y, v.rx, v.ry)
+      put4(u.veil2, k, v.d)
     }
     for (let k = 0; k < E.nCrate; k++) {
       const n = E.crates[k]
-      u.crate[4 * k] = n.x - x0
-      u.crate[4 * k + 1] = n.y
-      u.crate[4 * k + 2] = n.seed
+      put4(u.crate, k, n.x - x0, n.y, n.seed)
     }
     for (let k = 0; k < E.nCliff; k++) {
       const c = E.cliffs[k]
-      u.cliff[4 * k] = c.x0 - x0
-      u.cliff[4 * k + 1] = c.x1 - x0
-      u.cliff[4 * k + 2] = c.yb
-      u.cliff[4 * k + 3] = c.yt
-      u.cliff2[4 * k] = c.ph
+      put4(u.cliff, k, c.x0 - x0, c.x1 - x0, c.yb, c.yt)
+      put4(u.cliff2, k, c.ph)
     }
     for (let k = 0; k < E.nLume; k++) {
       const L = E.lumes[k]
-      u.lume[4 * k] = L.x - x0
-      u.lume[4 * k + 1] = L.y
-      u.lume[4 * k + 2] = L.r
-      u.lume[4 * k + 3] = L.kin!
+      put4(u.lume, k, L.x - x0, L.y, L.r, L.kin!)
     }
-    return E
   }
 
   /** 關卡環境的 uniform（light、field、sprite、cell 都要；自由探索的時候 u_envOn = false，其他的不用管） */
@@ -1170,40 +1186,36 @@ export class GpuRenderer {
     p.f4('u_beacon', E.bx - x0, E.by, E.bFloor, E.beacon ? 1 : 0)
     p.f3('u_goal', E.gx - x0, E.gy, E.bAge)
     p.f4('u_home', E.hx - x0, E.hy, E.home ? E.hd : 0, E.hg)
-    // 霧、光束的雜訊座標：大的數字先在 CPU 拆成整數、小數（float 才夠準）
-    const nf = (x0 - E.drift) * FOG_F
-    const ns = x0 * SHAFT_F
-    const nt = (x0 - E.drift) * STREAK_F
-    const nk = x0 * CLUMP_F
-    p.f2('u_nbF', Math.floor(nf), nf - Math.floor(nf))
-    p.f2('u_nbS', Math.floor(ns), ns - Math.floor(ns))
-    p.f2('u_nbT', Math.floor(nt), nt - Math.floor(nt))
-    p.f2('u_nbK', Math.floor(nk), nk - Math.floor(nk))
+    // 霧、光束的雜訊座標
+    p.cut('u_nbF', (x0 - E.drift) * FOG_F).cut('u_nbS', x0 * SHAFT_F).cut('u_nbT', (x0 - E.drift) * STREAK_F).cut('u_nbK', x0 * CLUMP_F)
   }
 
-  private setTerrain(p: Prog, xoff: number): void {
+  private setTerrain(p: Prog): void {
     this.bind(p, 'u_terr', 'terr')
-    p.iv('u_slot', this.slotOf)
-    p.f('u_xoff', xoff).f('u_yBase', this.yBase)
+    p.iv4('u_slot', this.slotOf)
+    p.f('u_xoff', this.shot.xoff).f('u_yBase', this.yBase)
   }
 
-  private setPings(p: Prog, np: number): void {
+  private setPings(p: Prog): void {
     this.bind(p, 'u_hits', 'hits')
     p.v4('u_ping', this.pingU)
-    p.i('u_np', np)
+    p.i('u_np', this.shot.np)
   }
 
-  private setSprites(p: Prog, np: number, SW: number, SH: number, mps: number, y0: number, t: number): void {
-    this.setPings(p, np)
+  private setSprites(p: Prog): void {
+    const { shot: S, view: v } = this
+    this.setPings(p)
     this.bind(p, 'u_field', 'field')
     this.bind(p, 'u_light', 'light')
     this.bind(p, 'u_data', 'data')
-    p.i2('u_sN', SW, SH)
-    p.f('u_mps', mps).f('u_y0', y0).f('u_t', t)
+    p.i2('u_sN', S.SW, S.SH)
+    p.f('u_mps', v.mps).f('u_y0', v.y0).f('u_t', S.t)
   }
 
   /** 一層海雪（ocean.ts 的 eachSnow）：每一塊、每一顆的位置在 shader 裡用雜湊算 */
-  private snow(p: Prog, w: World, layer: number, densK: number, x0: number, y0: number, viewW: number, viewH: number): void {
+  private snow(p: Prog, w: World, layer: number): void {
+    const { x0, y0 } = this.view
+    const { viewW, viewH, snowK } = this.shot
     const L = SNOW_LAYERS[layer]
     const sx = w.cam.x * (1 - L.par)
     const sy = w.cam.y * (1 - L.par)
@@ -1211,7 +1223,7 @@ export class GpuRenderer {
     const tx1 = Math.floor((x0 + viewW - sx) / TILE)
     const ty0 = Math.floor((y0 - viewH - sy) / TILE)
     const ty1 = Math.floor((y0 - sy) / TILE)
-    const per = L.dens * TILE * TILE * densK
+    const per = L.dens * TILE * TILE * snowK
     const maxPer = Math.floor(per) + 1
     const ntx = tx1 - tx0 + 1
     const n = ntx * (ty1 - ty0 + 1) * maxPer
@@ -1223,16 +1235,19 @@ export class GpuRenderer {
   }
 
   /** 冰晶（level/ice.ts 的 eachFrost）：一塊一塊擺，哪些看得到、在哪裡、閃多亮在 shader 裡算 */
-  private frost(p: Prog, E: EnvFrame, densK: number, x0: number, y0: number, viewW: number, viewH: number): void {
+  private frost(p: Prog): void {
+    const { x0, y0 } = this.view
+    const { viewW, viewH, snowK } = this.shot
+    const { drift } = this.env
     const T = FROST_TILE
     const tx0 = Math.floor(x0 / T)
     const ty0 = Math.floor((y0 - viewH) / T)
     const ntx = Math.floor((x0 + viewW) / T) - tx0 + 1
     const nty = Math.floor(y0 / T) - ty0 + 1
-    const per = Math.floor(FROST_N * densK)
+    const per = Math.floor(FROST_N * snowK)
     p.i('u_quads', 0).i('u_kind', 6)
     p.i2('u_tile0', tx0, ty0).i('u_ntx', ntx).i('u_maxPer', per).f('u_per', per)
-    p.f2('u_snowOff', tx0 * T - x0, ty0 * T).f('u_bright', ((E.drift % T) + T) % T)
+    p.f2('u_snowOff', tx0 * T - x0, ty0 * T).f('u_bright', ((drift % T) + T) % T)
     this.gl.drawArrays(this.gl.POINTS, 0, ntx * nty * per)
   }
 

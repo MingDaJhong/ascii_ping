@@ -7,7 +7,7 @@
  * - 魚群：每 70 公尺可能有一群，在附近來回游。只有探照燈照到才看得見（< >），聲納的波掃過去時留下回波
  * - 回波（blip）：波前掃過魚的那一刻記下位置，之後在原地慢慢變暗（魚已經游走了，聲納上還留著牠剛剛在的地方）
  */
-import { hash1, hash2 } from './noise'
+import { hash1, hash2, mod } from './noise'
 import type { Terrain } from './terrain'
 
 // ── 海雪 ─────────────────────────────────────────────────────────
@@ -67,8 +67,6 @@ export function eachSnow(
     }
   }
 }
-
-const mod = (a: number, b: number): number => ((a % b) + b) % b
 
 // ── 氣泡 ─────────────────────────────────────────────────────────
 export class Bubbles {

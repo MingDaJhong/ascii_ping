@@ -12,7 +12,7 @@
  * g：門開了多少（0～1），船進去了再加 GATE_IN（燈號、會不會蓋住船看這個）
  */
 import { MAT } from '../grid'
-import { hash2, VNoise } from '../noise'
+import { clamp01, fract, hash2, VNoise } from '../noise'
 import { blink } from '../sub'
 import type { Spot } from './env'
 
@@ -51,13 +51,11 @@ const put = (o: Spot, v: number, mat: number): Spot => {
   o.mat = mat
   return o
 }
-const fr = (x: number): number => x - Math.floor(x)
-const sat = (x: number): number => Math.max(0, Math.min(1, x))
 
 /** 接縫在這個高度往左右彎多少（梯形的鋸齒：兩片門板互相咬住） */
-const seam = (v: number): number => H.TOOTH * Math.max(-1, Math.min(1, 2.6 * (4 * Math.abs(fr(v / H.PITCH) - 0.5) - 1)))
+const seam = (v: number): number => H.TOOTH * Math.max(-1, Math.min(1, 2.6 * (4 * Math.abs(fract(v / H.PITCH) - 0.5) - 1)))
 /** 門洞在這個高度的一半寬 */
-const holeW = (v: number): number => H.OW1 + (H.OW - H.OW1) * sat((v - H.KINK) / 2) - Math.max(0, v - H.OH + H.OCUT)
+const holeW = (v: number): number => H.OW1 + (H.OW - H.OW1) * clamp01((v - H.KINK) / 2) - Math.max(0, v - H.OH + H.OCUT)
 
 /** 這裡是不是關過來的門板（船進去以後蓋住船） */
 export function gateLeaf(u: number, v: number, g: number): boolean {
@@ -107,126 +105,150 @@ function age(u: number, v: number, o: Spot): Spot {
     nRun.row(v * 0.14, 172)
   }
   const pit = nPit.along(u * 1.1)
-  const w = 0.5 * nBig.along(u * 0.2) + 0.3 * nRun.along(u * 1.9) + 0.2 * pit + 0.1 * sat(1 - v / 7)
+  const w = 0.5 * nBig.along(u * 0.2) + 0.3 * nRun.along(u * 1.9) + 0.2 * pit + 0.1 * clamp01(1 - v / 7)
   for (let k = 0; k < PATCHES.length; k++) {
     const p = PATCHES[k]
     const d = Math.max(Math.abs(u - p[0]) - p[2], Math.abs(v - p[1]) - p[3])
     if (d > 0.2) continue
     // 一坨一坨的焊道；裡面那塊比較晚補，鏽得少一點
-    if (d > -0.12) return put(o, fr((u + v) / 0.55) < 0.6 ? 0.5 : 0.16, MAT.HULL)
+    if (d > -0.12) return put(o, fract((u + v) / 0.55) < 0.6 ? 0.5 : 0.16, MAT.HULL)
     return w > 0.58 ? put(o, 0.2, MAT.HULL_RUST) : put(o, 0.33, MAT.HULL)
   }
   if (o.mat === MAT.LOOT) return w > 0.56 || pit > 0.74 ? put(o, 0.12 + 0.14 * pit, MAT.HULL_RUST) : put(o, 0.72 * o.v, MAT.LOOT)
-  const r = sat((w - 0.515) / 0.16)
+  const r = clamp01((w - 0.515) / 0.16)
   // 爛得最深的地方是黑的
   return put(o, (o.v * (0.82 - 0.3 * r) + 0.05 * r) * (w > 0.7 ? 0.55 : 1), r > 0.3 ? MAT.HULL_RUST : o.mat)
 }
 
+/** 門開了多少；燈號：關著是紅的、正在動是一閃一閃的琥珀色、開好了（或船進來、鎖好了）是綠的 */
+const signal = { g: 0, moving: false, mat: 0, v: 0 }
+
 /** 剛做好的樣子（從前面的東西往後面找，找到就停） */
 function bare(u: number, v: number, t: number, mps: number, gate: number, o: Spot): Spot {
   put(o, 0, 0)
-  if (Math.abs(u) > H.RX || v < H.Y0 || v > H.Y1) return o
-  const e = 0.55 * mps
   const a = Math.abs(u)
+  if (a > H.RX || v < H.Y0 || v > H.Y1) return o
+  const e = 0.55 * mps
   const g = gate % GATE_IN
   const moving = g > 0 && g < 1
-  // 燈號：關著是紅的、正在動是一閃一閃的琥珀色、開好了（或船進來、鎖好了）是綠的
-  const sig = moving ? MAT.EMBER : g > 0 || gate >= GATE_IN ? MAT.NAV_G : MAT.NAV_R
-  const sigV = moving ? 0.25 + 0.75 * blink(t, 0.7, 0.35, 0) : 0.8
-
+  signal.g = g
+  signal.moving = moving
+  signal.mat = moving ? MAT.EMBER : g > 0 || gate >= GATE_IN ? MAT.NAV_G : MAT.NAV_R
+  signal.v = moving ? 0.25 + 0.75 * blink(t, 0.7, 0.35, 0) : 0.8
   const hw = holeW(v)
-  if (v >= 0 && v < H.OH && a < hw) {
-    // ── 門洞裡面 ──
-    const d = Math.min(hw - a, H.OH - v)
-    if (d < 0.35) return put(o, 0.07, MAT.HULL)
-    // 門檻上積的泥
-    if (v < MUD && v < mud(u)) return put(o, 0.24, MAT.DEBRIS)
-    // 門栓：開門的時候最先退開
-    const bl = H.BOLT_L * (1 - Math.min(1, 7 * g))
-    if (bl > 0.05 && a < bl) {
-      const k = Math.floor((v - H.BOLT_V) / H.BOLT_D + 0.5)
-      const dv = Math.abs(v - H.BOLT_V - H.BOLT_D * k)
-      if (k >= 0 && k < 3 && dv < H.BOLT_R + 0.2) {
-        if (dv > H.BOLT_R || a > bl - 0.2) return put(o, 0.06, MAT.HULL)
-        return put(o, a > bl - 0.75 ? 0.85 : 0.35 + 0.4 * (1 - dv / H.BOLT_R), MAT.HULL)
-      }
-    }
-    const s = u - seam(v)
-    const ds = Math.abs(s) - H.SLIDE * g
-    if (ds > 0) {
-      // 門楣上垂下來的鏽：只掛在門板前面，門開著的時候不要擋在裡面的船塢前面
-      if (H.OH - v < DRIP && H.OH - v < drip(u)) return put(o, 0.3, MAT.HULL_RUST)
-      // 門板：亮的邊、黃黑警示條、一格一格的裝甲板（橫肋、直的溝、鉚釘）
-      if (ds < Math.max(0.2, 1.5 * e)) return put(o, g > 0 ? 0.85 : 0.05, MAT.HULL)
-      if (ds < H.HAZ) return fr((v + ds) / 1.6) < 0.5 ? put(o, 0.52, MAT.LOOT) : put(o, 0.06, MAT.HULL)
-      if (ds < H.HAZ + 0.28) return put(o, 0.62, MAT.HULL)
-      const q = fr(v / H.RIB) * H.RIB
-      if (q < 0.4) return put(o, 0.6, MAT.HULL)
-      if (q < 0.75) return put(o, 0.07, MAT.HULL)
-      const c = ds - H.HAZ
-      const p = Math.abs(fr(c / 2.6) - 0.5) * 2.6
-      if (p < Math.max(0.09, 0.8 * e)) return put(o, 0.1, MAT.HULL)
-      // 鉚釘：掉了一些
-      if (q > 3.5 && q < 3.9 && Math.abs(fr(c / 0.65) - 0.5) < 0.22 && hash2(Math.floor(c / 0.65), Math.floor(v / H.RIB) + (s > 0 ? 9 : 0), 179) > 0.35) return put(o, 0.55, MAT.HULL)
-      return put(o, 0.26 + 0.05 * q, MAT.HULL)
-    }
-    // 船塢裡面：一點透視的通道，往裡面越來越亮；一圈一圈的骨架、天花板的燈管（壞了幾支）、地上兩條軌道。
-    // 昏昏暗暗的，可是不生鏽（使用者要的：鏽只在外面的門上）
-    const L = Math.min(1, 3 * g)
-    const pv = (v - H.VP) / (v > H.VP ? H.OH - H.VP : H.VP)
-    const pu = a / H.OW
-    const r = Math.max(pu, Math.abs(pv))
-    if (r < 0.2) return put(o, L * (Math.abs(fr(v / 0.8) - 0.5) < 0.12 ? 0.28 : 0.56), MAT.PORT)
-    const z = 1 / r
-    if (pv > pu && pu < 0.16 * r) {
-      const b = fr(1.5 * z) < 0.7 ? bulb(Math.floor(1.5 * z), 5, t) : 0
-      return b > 0 ? put(o, L * 0.7 * b, MAT.LAMP) : put(o, L * 0.12, MAT.HULL)
-    }
-    if (fr(1.5 * z + 0.2) < 0.26) return put(o, L * (0.24 + 0.2 * (1 - r)), MAT.HULL)
-    if (-pv > pu && Math.abs(pu / r - 0.5) < 0.07) return put(o, L * 0.32, MAT.HULL)
-    return put(o, L * (0.09 + 0.21 * (1 - r)), Math.abs(pv) > pu ? MAT.HULL : MAT.PORT)
+  if (v >= 0 && v < H.OH && a < hw) return doorway(u, v, t, e, hw, o)
+  if (v >= 0) {
+    // 門框：邊邊爛掉，缺一角一角的
+    const out = v < 2.2 ? H.FOOT : Math.max(H.W, H.FOOT - 1.2 * (v - 2.2))
+    let D = Math.min(out - Math.max(0, v - H.TOP + H.CUT) * 0.9 - a, H.TOP - v)
+    if (D > 0 && D < 2) D -= 2.4 * Math.max(0, nBite.at(u * 0.8, v * 0.8, 178) - 0.62)
+    if (D > 0) return frame(u, v, t, e, hw, D, o)
   }
+  return around(u, v, t, e, o)
+}
 
-  // ── 門框 ──
-  const out = v < 2.2 ? H.FOOT : Math.max(H.W, H.FOOT - 1.2 * (v - 2.2))
-  // 邊邊爛掉，缺一角一角的
-  let D = Math.min(out - Math.max(0, v - H.TOP + H.CUT) * 0.9 - a, H.TOP - v)
-  if (D > 0 && D < 2) D -= 2.4 * Math.max(0, nBite.at(u * 0.8, v * 0.8, 178) - 0.62)
-  if (v >= 0 && D > 0) {
-    // 往門洞一層一層退進去：亮的邊、溝、再一條邊、一圈燈號
-    const di = Math.max(a - hw, v - H.OH)
-    if (di < 0.32) return put(o, 0.72, MAT.HULL)
-    if (di < 0.95) return put(o, 0.09, MAT.HULL)
-    if (di < 1.2) return put(o, 0.5, MAT.HULL)
-    if (di < 1.75 && v > 1.2) {
-      const p = (v > H.OH ? u : v) / 1.5
-      const k = di > 1.32 && di < 1.68 && fr(p) < 0.62 ? bulb(Math.floor(p), v > H.OH ? 2 : u > 0 ? 1 : 0, t) : 0
-      return k > 0 ? put(o, sigV * k, sig) : put(o, 0.12, MAT.HULL)
+/** 門洞裡面：門栓、兩片門板，門開著的話看得到船塢。hw：門洞在這個高度的一半寬 */
+function doorway(u: number, v: number, t: number, e: number, hw: number, o: Spot): Spot {
+  const a = Math.abs(u)
+  const { g } = signal
+  if (Math.min(hw - a, H.OH - v) < 0.35) return put(o, 0.07, MAT.HULL)
+  // 門檻上積的泥
+  if (v < MUD && v < mud(u)) return put(o, 0.24, MAT.DEBRIS)
+  // 門栓：開門的時候最先退開
+  const bl = H.BOLT_L * (1 - Math.min(1, 7 * g))
+  if (bl > 0.05 && a < bl) {
+    const k = Math.floor((v - H.BOLT_V) / H.BOLT_D + 0.5)
+    const dv = Math.abs(v - H.BOLT_V - H.BOLT_D * k)
+    if (k >= 0 && k < 3 && dv < H.BOLT_R + 0.2) {
+      if (dv > H.BOLT_R || a > bl - 0.2) return put(o, 0.06, MAT.HULL)
+      return put(o, a > bl - 0.75 ? 0.85 : 0.35 + 0.4 * (1 - dv / H.BOLT_R), MAT.HULL)
     }
-    if (D < Math.max(0.26, 2 * e)) return put(o, 0.7, MAT.HULL)
-    // 兩根柱子上的東西：左邊百葉、右邊兩顆圓燈（上面那顆壞了），下面都有一片檢修的蓋子
-    const c = a - 12.7
-    if (u < 0 && Math.abs(c) < 1.2 && v > 9.4 && v < 13.4) return put(o, fr(v / 0.66) < 0.5 ? 0.55 : 0.05, MAT.HULL)
-    if (u > 0 && v > 9 && v < 13.6) {
-      const dv = v < 11.3 ? v - 10.1 : v - 12.5
-      const q = Math.sqrt(c * c + dv * dv)
-      if (q < 0.9) return q >= 0.6 ? put(o, 0.6, MAT.HULL) : v < 11.3 ? put(o, sigV, sig) : put(o, 0.08, MAT.HULL)
-    }
-    if (Math.abs(c) < 1.3 && v > 3.2 && v < 7) {
-      if (Math.abs(c) > 1.3 - Math.max(0.12, e) || v < 3.35 || v > 6.85) return put(o, 0.52, MAT.HULL)
-      if (Math.abs(c + 0.7) < 0.14 && v > 4.4 && v < 5.8) return put(o, 0.75, MAT.HULL)
-      return put(o, 0.2, MAT.HULL)
-    }
-    // 裝甲板的接縫：下面一條亮邊；板子下面流下來的鏽
-    if (v < H.OH && Math.abs(a - 11) < Math.max(0.1, 0.8 * e)) return put(o, 0.08, MAT.HULL)
-    const j = v - (v > 14.6 ? (v > 18.6 ? 18.6 : 14.6) : v > 8.2 ? 8.2 : 2.6)
-    if (j >= 0 && j < 0.24) return put(o, 0.08, MAT.HULL)
-    if (j < 0 && j > -0.24) return put(o, 0.5, MAT.HULL)
-    const rust = Math.sin(5.3 * u) + Math.sin(2.1 * u + 1)
-    if (rust > 1.2 && fr((v + 1.1) / 5.2) > 0.75 - 0.25 * (rust - 1.2)) return put(o, 0.26, MAT.HULL_RUST)
-    return put(o, 0.3 + 0.006 * v + (D < 1 ? 0.12 : 0), MAT.HULL)
   }
+  const s = u - seam(v)
+  const ds = Math.abs(s) - H.SLIDE * g
+  return ds > 0 ? leaf(u, v, e, ds, s > 0 ? 9 : 0, o) : dock(a, v, t, o)
+}
 
+/** 門板。ds：離接縫多遠；side：哪一片（鉚釘掉的地方不一樣） */
+function leaf(u: number, v: number, e: number, ds: number, side: number, o: Spot): Spot {
+  // 門楣上垂下來的鏽：只掛在門板前面，門開著的時候不要擋在裡面的船塢前面
+  if (H.OH - v < DRIP && H.OH - v < drip(u)) return put(o, 0.3, MAT.HULL_RUST)
+  // 門板：亮的邊、黃黑警示條、一格一格的裝甲板（橫肋、直的溝、鉚釘）
+  if (ds < Math.max(0.2, 1.5 * e)) return put(o, signal.g > 0 ? 0.85 : 0.05, MAT.HULL)
+  if (ds < H.HAZ) return fract((v + ds) / 1.6) < 0.5 ? put(o, 0.52, MAT.LOOT) : put(o, 0.06, MAT.HULL)
+  if (ds < H.HAZ + 0.28) return put(o, 0.62, MAT.HULL)
+  const q = fract(v / H.RIB) * H.RIB
+  if (q < 0.4) return put(o, 0.6, MAT.HULL)
+  if (q < 0.75) return put(o, 0.07, MAT.HULL)
+  const c = ds - H.HAZ
+  const p = Math.abs(fract(c / 2.6) - 0.5) * 2.6
+  if (p < Math.max(0.09, 0.8 * e)) return put(o, 0.1, MAT.HULL)
+  // 鉚釘：掉了一些
+  if (q > 3.5 && q < 3.9 && Math.abs(fract(c / 0.65) - 0.5) < 0.22 && hash2(Math.floor(c / 0.65), Math.floor(v / H.RIB) + side, 179) > 0.35) return put(o, 0.55, MAT.HULL)
+  return put(o, 0.26 + 0.05 * q, MAT.HULL)
+}
+
+/**
+ * 船塢裡面：一點透視的通道，往裡面越來越亮；一圈一圈的骨架、天花板的燈管（壞了幾支）、地上兩條軌道。
+ * 昏昏暗暗的，可是不生鏽（使用者要的：鏽只在外面的門上）。a：離正中間多遠
+ */
+function dock(a: number, v: number, t: number, o: Spot): Spot {
+  const L = Math.min(1, 3 * signal.g)
+  const pv = (v - H.VP) / (v > H.VP ? H.OH - H.VP : H.VP)
+  const pu = a / H.OW
+  const r = Math.max(pu, Math.abs(pv))
+  if (r < 0.2) return put(o, L * (Math.abs(fract(v / 0.8) - 0.5) < 0.12 ? 0.28 : 0.56), MAT.PORT)
+  const z = 1 / r
+  if (pv > pu && pu < 0.16 * r) {
+    const b = fract(1.5 * z) < 0.7 ? bulb(Math.floor(1.5 * z), 5, t) : 0
+    return b > 0 ? put(o, L * 0.7 * b, MAT.LAMP) : put(o, L * 0.12, MAT.HULL)
+  }
+  if (fract(1.5 * z + 0.2) < 0.26) return put(o, L * (0.24 + 0.2 * (1 - r)), MAT.HULL)
+  if (-pv > pu && Math.abs(pu / r - 0.5) < 0.07) return put(o, L * 0.32, MAT.HULL)
+  return put(o, L * (0.09 + 0.21 * (1 - r)), Math.abs(pv) > pu ? MAT.HULL : MAT.PORT)
+}
+
+/** 門框。D：離外面的邊多遠 */
+function frame(u: number, v: number, t: number, e: number, hw: number, D: number, o: Spot): Spot {
+  const a = Math.abs(u)
+  // 往門洞一層一層退進去：亮的邊、溝、再一條邊、一圈燈號
+  const di = Math.max(a - hw, v - H.OH)
+  if (di < 0.32) return put(o, 0.72, MAT.HULL)
+  if (di < 0.95) return put(o, 0.09, MAT.HULL)
+  if (di < 1.2) return put(o, 0.5, MAT.HULL)
+  if (di < 1.75 && v > 1.2) {
+    const p = (v > H.OH ? u : v) / 1.5
+    const k = di > 1.32 && di < 1.68 && fract(p) < 0.62 ? bulb(Math.floor(p), v > H.OH ? 2 : u > 0 ? 1 : 0, t) : 0
+    return k > 0 ? put(o, signal.v * k, signal.mat) : put(o, 0.12, MAT.HULL)
+  }
+  if (D < Math.max(0.26, 2 * e)) return put(o, 0.7, MAT.HULL)
+  // 兩根柱子上的東西：左邊百葉、右邊兩顆圓燈（上面那顆壞了），下面都有一片檢修的蓋子
+  const c = a - 12.7
+  if (u < 0 && Math.abs(c) < 1.2 && v > 9.4 && v < 13.4) return put(o, fract(v / 0.66) < 0.5 ? 0.55 : 0.05, MAT.HULL)
+  if (u > 0 && v > 9 && v < 13.6) {
+    const dv = v < 11.3 ? v - 10.1 : v - 12.5
+    const q = Math.sqrt(c * c + dv * dv)
+    if (q < 0.9) return q >= 0.6 ? put(o, 0.6, MAT.HULL) : v < 11.3 ? put(o, signal.v, signal.mat) : put(o, 0.08, MAT.HULL)
+  }
+  if (Math.abs(c) < 1.3 && v > 3.2 && v < 7) {
+    if (Math.abs(c) > 1.3 - Math.max(0.12, e) || v < 3.35 || v > 6.85) return put(o, 0.52, MAT.HULL)
+    if (Math.abs(c + 0.7) < 0.14 && v > 4.4 && v < 5.8) return put(o, 0.75, MAT.HULL)
+    return put(o, 0.2, MAT.HULL)
+  }
+  // 裝甲板的接縫：下面一條亮邊；板子下面流下來的鏽
+  if (v < H.OH && Math.abs(a - 11) < Math.max(0.1, 0.8 * e)) return put(o, 0.08, MAT.HULL)
+  const j = v - (v > 14.6 ? (v > 18.6 ? 18.6 : 14.6) : v > 8.2 ? 8.2 : 2.6)
+  if (j >= 0 && j < 0.24) return put(o, 0.08, MAT.HULL)
+  if (j < 0 && j > -0.24) return put(o, 0.5, MAT.HULL)
+  const rust = Math.sin(5.3 * u) + Math.sin(2.1 * u + 1)
+  if (rust > 1.2 && fract((v + 1.1) / 5.2) > 0.75 - 0.25 * (rust - 1.2)) return put(o, 0.26, MAT.HULL_RUST)
+  return put(o, 0.3 + 0.006 * v + (D < 1 ? 0.12 : 0), MAT.HULL)
+}
+
+/** 門框外面：門檻、地基、油壓桿、接進岩石的管子、警示燈，還有燈映在水裡的光 */
+function around(u: number, v: number, t: number, e: number, o: Spot): Spot {
+  const a = Math.abs(u)
+  const { g, moving } = signal
   // 門檻：一條踏板、一排往門口亮過去的引導燈
   if (v < 0 && v > -1.3 && a < H.FOOT + 0.6) {
     if (v > -0.3) return put(o, 0.66, MAT.HULL)
@@ -242,7 +264,7 @@ function bare(u: number, v: number, t: number, mps: number, gate: number, o: Spo
     if (-1.3 - v < DRIP && a < H.FOOT && -1.3 - v < drip(u)) return put(o, 0.26, MAT.HULL_RUST)
     const p = Math.abs(a - 9)
     if (p > 3.4 && p < 5.2) return put(o, p < 3.65 || p > 4.95 ? 0.42 : 0.24, MAT.HULL)
-    if (p <= 3.4 && Math.abs(fr((v + p) / 6) - 0.5) * 6 < 0.3) return put(o, 0.24, MAT.HULL_RUST)
+    if (p <= 3.4 && Math.abs(fract((v + p) / 6) - 0.5) * 6 < 0.3) return put(o, 0.24, MAT.HULL_RUST)
     return o
   }
 
@@ -260,11 +282,11 @@ function bare(u: number, v: number, t: number, mps: number, gate: number, o: Spo
   if (a > H.W - 0.2) {
     const p = v > 10 ? (v - 15.6) / 0.6 : (v - 5) / 0.95
     if (Math.abs(p) < 1.35) {
-      if (fr(a / 2.8) < 0.16) return put(o, 0.6, MAT.HULL)
+      if (fract(a / 2.8) < 0.16) return put(o, 0.6, MAT.HULL)
       if (Math.abs(p) < 1) return put(o, tube(p), v > 10 ? MAT.HULL_RUST : MAT.HULL)
     }
     if (v > 2 && v < 18.6 && a < H.W + 1.1) {
-      if (Math.abs(fr(v / 5) - 0.5) < 0.12) return put(o, 0.5, MAT.HULL)
+      if (Math.abs(fract(v / 5) - 0.5) < 0.12) return put(o, 0.5, MAT.HULL)
       if (Math.abs(a - H.W - 0.55) < Math.max(0.2, e)) return put(o, 0.32, MAT.HULL)
     }
   }

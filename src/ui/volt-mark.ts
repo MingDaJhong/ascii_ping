@@ -14,75 +14,45 @@
  * 電壓放光了就藏起來。跟海流、掉深的圖標一樣是疊在畫面上的 DOM（儀表，不屬於世界，畫質、密度不影響）；值變了才碰 DOM
  */
 import { FAULT } from '../core/fault'
-import { toWorld } from '../core/sub'
 import { VOLT_NOPING, type World } from '../core/world'
-import { type Box, toScreen } from './marks'
+import { type Box, Pin, runs, SIDE } from './marks'
+import { State } from './rune'
 import { h, setText } from './stage'
 
 /** 量表幾格 */
 const BAR_N = 10
-/** 標在船的原點往左幾公尺（船尾、船頭最遠大約 17 公尺，再空一點） */
-const SIDE = 19
 /** 剛碰到的那一下閃白多久（秒） */
 const HIT_T = 0.35
 /** 電壓低到多少藏起來 */
 const HIDE = 0.01
 
 /** 量表：充上去的（粗線）、還差的（細線，暗的）兩段 */
-const FILL: string[] = []
-const REST: string[] = []
-for (let k = 0; k <= BAR_N; k++) {
-  FILL.push('━'.repeat(k))
-  REST.push('─'.repeat(BAR_N - k))
-}
-
-const tmp = { x: 0, y: 0 }
-const scr = { x: 0, y: 0 }
+const FILL = runs('━', BAR_N)
+const REST = runs('─', BAR_N)
 
 export class VoltMark {
-  readonly el: HTMLElement
-  private fill: HTMLElement
-  private rest: HTMLElement
-  // 上一次寫進 DOM 的
-  private cls = 'volt off'
-  private px = NaN
-  private py = NaN
-
-  constructor() {
-    this.fill = h('i', {})
-    this.rest = h('i', {})
-    this.el = h('div', { class: this.cls, 'aria-hidden': 'true' }, h('b', {}, h('i', {}, 'ϟ'), this.fill, this.rest))
-  }
+  private readonly fill = h('i')
+  private readonly rest = h('i')
+  readonly el = h('div', { class: 'volt off', 'aria-hidden': 'true' }, h('b', {}, h('i', {}, 'ϟ'), this.fill, this.rest))
+  private readonly st = new State(this.el, 'volt', 'off')
+  private readonly pin = new Pin(this.el)
+  /** 現在有沒有顯示（船殼的圖標排在它的下面） */
+  shown = false
 
   update(w: World, box: Box): void {
     const lv = w.level
     const over = w.faults.has(FAULT.SHOCK)
     const v = w.volt
-    if (!lv || lv.done || box.w <= 0 || (v < HIDE && !over)) {
-      this.setCls('volt off')
+    this.shown = !!lv && !lv.done && box.w > 0 && (v >= HIDE || over)
+    if (!this.shown) {
+      this.st.set('off')
       return
     }
     const hit = w.t - w.zapT < HIT_T
-    this.setCls(`volt ${over ? 'over' : v >= 0.8 ? 'l3' : v >= VOLT_NOPING ? 'l2' : 'l1'}${hit ? ' hit' : ''}`)
+    this.st.set(`${over ? 'over' : v >= 0.8 ? 'l3' : v >= VOLT_NOPING ? 'l2' : 'l1'}${hit ? ' hit' : ''}`)
     const q = over ? BAR_N : Math.round(Math.min(1, v) * BAR_N)
     setText(this.fill, FILL[q])
-    setText(this.rest, REST[q])
-    toWorld(w.pose(), 0, 0, tmp)
-    toScreen(w, box, tmp.x - SIDE, tmp.y, scr)
-    if (scr.x === this.px && scr.y === this.py) return
-    this.px = scr.x
-    this.py = scr.y
-    this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
-  }
-
-  /** 現在有沒有顯示（船殼的圖標排在它的下面） */
-  get shown(): boolean {
-    return this.cls !== 'volt off'
-  }
-
-  private setCls(c: string): void {
-    if (c === this.cls) return
-    this.cls = c
-    this.el.className = c
+    setText(this.rest, REST[BAR_N - q])
+    this.pin.beside(w, box, -SIDE, 0)
   }
 }

@@ -156,7 +156,7 @@ describe('冰牆：疊到畫面上', () => {
   const W = 60
   const H = 24
   const flat = new Float32Array(W * H)
-  const vig = new Float32Array(W).fill(1)
+  const vig = new Float32Array(W * H).fill(1)
   const p = planLevel(1)
   /** 整個畫面都是同一種東西 ob（材質 m、亮度 v），離洞緣都是 d 公尺：疊上冰以後 */
   const over = (ob: number, m: number, v: number, d = 8): Field => {

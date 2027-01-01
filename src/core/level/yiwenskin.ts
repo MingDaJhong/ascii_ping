@@ -16,7 +16,7 @@
 import { type Field, OBJ, SKIN, SX, SY } from '../field'
 import { MAT } from '../grid'
 import { GLYPH_INDEX, GLYPHS } from '../hifi'
-import { hash2, smoothstep, VNoise, vnoise2 } from '../noise'
+import { clamp01, hash2, smoothstep, VNoise, vnoise2 } from '../noise'
 import type { World } from '../world'
 
 // ── 字 ─────────────────────────────────────────────────────────────
@@ -299,7 +299,6 @@ export class Look {
   }
 }
 
-const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v)
 
 /** 畫面裡看得到的異文（身體、念力、遺物、激光有一個在畫面裡就算）；沒有是 null。y1 是上面 */
 export function yiwenIn(w: World, x0: number, x1: number, y0: number, y1: number): Look | null {

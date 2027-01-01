@@ -85,6 +85,7 @@ import { getWebGL } from '../platform/webgl'
 import { ChartView, type ChartInfo } from './chart-view'
 import { KeyPrompt } from './keys'
 import { WheelDial } from './wheel-dial'
+import { DREAM_OVER, DreamDial } from './dream-dial'
 import { GesturePrompt } from './gesture-prompt'
 import { browserOf, HomeGuide } from './home-guide'
 import { COACH_KEYS, COACH_TOUCH, CURSE_LINE, DODGE_LINE, DREAM_LINE, eyesLine, FREE_LINE, GEM_LINE, LACK_LINE, packLine, PASS_LINE, POUR_KEYS, POUR_TOUCH, RAM_LINE, SEEK_KEYS, SEEK_TOUCH, STAY, TAIL_WAIT, tailLine, TOW_LINE, WINE_LINE } from './coach-text'
@@ -105,7 +106,7 @@ import { h, setText, Stage } from './stage'
 import { TalkScene } from './talk-scene'
 import { TouchControls } from './touch-ui'
 import { WorldSound } from './world-sound'
-import { DREAM_OVER, DreamDial, LordMark, MadView } from './lord-mark'
+import { LordMark, MadView } from './lord-mark'
 import { RelicRow, YiwenMark } from './yiwen-mark'
 
 /** 材質的名字（除錯用） */
@@ -118,8 +119,6 @@ const DENSITIES = [1, 1.5, 2, 2.5]
 const INTRO_HOME = '開到海底據點\n加到主畫面就能全螢幕：步驟在選單 ≡ 裡'
 type Quality = 'orig' | HiKey
 const QUALITIES: Quality[] = ['orig', ...PRESETS.map((p) => p.key)]
-/** 選單的畫質按鈕上寫的名字 */
-const qualityName = (q: Quality): string => (q === 'orig' ? '原本' : presetByKey(q)!.name)
 /** 畫面上的深度 = 這個減掉世界座標的 y（地形在 y = 0 附近上下起伏）。層數多的關卡往上蓋（plan.ts），最上面那一層也在水面下這麼深 */
 const DEPTH0 = 420
 const depth0 = (w: World): number => DEPTH0 + LAYER_H * Math.max(0, (w.level?.def.layers ?? 0) - 4)
@@ -224,6 +223,9 @@ function randomSeed(): number {
   return 1 + Math.floor(Math.random() * 99999)
 }
 
+/** 左上船況的一行 */
+const row = (label: string, v: HTMLElement): HTMLElement => h('div', { class: 'gauge' }, h('span', { class: 'k' }, label), v)
+
 export class SonarScene {
   readonly root: HTMLElement
   private maxCols = 220
@@ -309,12 +311,12 @@ export class SonarScene {
   // 左上的船況：深度；關卡多船殼；自由探索的自動駕駛
   private depth = h('span', { class: 'v' })
   private helm = h('span', { class: 'v' }, '自動')
-  private helmRow!: HTMLElement
+  private helmRow = row('駕駛', this.helm)
   /** 船殼溫度（關卡：火山會讓船過熱停機）；自由探索的時候整行藏起來 */
   private hull = h('span', { class: 'v' })
   private belly = h('span', { class: 'v' })
-  private hullRow!: HTMLElement
-  private bellyRow!: HTMLElement
+  private hullRow = row('船殼', this.hull)
+  private bellyRow = row('船底', this.belly)
   /** 馬達（推進器現在出多少力，倒車在左、往前在右；不是航速：有海流的時候船速跟馬達不一樣，海流看船下面的圖標） */
   private motor = h('span', { class: 'v' })
   private hint = h('div', { class: 'hint' })
@@ -329,17 +331,16 @@ export class SonarScene {
   private ticksOn = -1
   /** 進度條現在畫到幾 %（沒變就不動 DOM） */
   private goalPct = -1
-  private goalEl: HTMLElement
-  /** 右上的小地圖（小聲納螢幕）：點了打開海圖 */
-  private mapBtn: HTMLElement
-  /** 右下角一個小小的「放大」記號：看得出點得開，不用寫字 */
-  private mapCap = h('span', { class: 'cap', 'aria-hidden': 'true' }, '⤢')
+  private goalEl = h('div', { class: 'beacon' },
+    h('div', { class: 'gl' }, this.goalArrow, h('span', { class: 'gk' }, '據點'), this.goalLeft), this.goalBar)
+  /** 右上的小地圖（小聲納螢幕）：點了打開海圖；右下角一個小小的「放大」記號：看得出點得開，不用寫字 */
+  private mapBtn = h('div', { class: 'minimap', role: 'button', 'aria-label': '打開海圖', title: '海圖（Tab）' }, this.scope.el,
+    h('span', { class: 'cap', 'aria-hidden': 'true' }, '⤢'))
   /** 海圖：整關聲納掃過的岩壁、走過的路（core/chart.ts），全螢幕的畫在 chart-view.ts */
   private chart = new Chart()
-  private chartView: ChartView
+  private chartView = new ChartView(this.chart, () => this.toggleChart(false))
   // 選單（左上的 ≡、鍵盤 Esc；打開的時候暫停）
   private menuBtn = h('button', { class: 'menu-btn', 'aria-label': '選單' }, '≡')
-  private menuEl: HTMLElement
   private menuSub = h('div', { class: 'msub' })
   private menuKeys = h('div', { class: 'mkeys' })
   private resumeBtn = h('button', { class: 'mbtn main' }, '繼續')
@@ -379,27 +380,65 @@ export class SonarScene {
   private advEl = h('div', { class: 'mbtns more empty' }, this.qualBtn, this.densBtn, this.lookBtn, this.glowBtn,
     this.crtBtn, this.fullBtn, this.reloadBtn)
   private advOpen = false
-  /** 要不要教加到主畫面（canAddHome()；開場說明每一格都要看，先算好） */
+  /** 要不要教加到主畫面（開場說明每一格都要看，先算好） */
   private addHome = false
-  private mbox!: HTMLElement
   private pick = new LevelPick((m) => this.choose(m), () => this.showPick(false))
   /** 說明（鍵盤 H、?help）：地形、修船，整個蓋住畫面，打開的時候暫停 */
   private manual = new Manual(() => this.toggleManual(false))
   /** 過關的成績 */
-  private card = new ResultCard({ next: () => this.goNext(), again: () => this.restart(), pick: () => this.openPick() })
+  private card = new ResultCard({
+    next: () => this.goNext(),
+    again: () => this.restart(),
+    // 直接打開選關那一頁
+    pick: () => {
+      this.toggleMenu(true)
+      this.showPick(true)
+    },
+  })
   private lootMark = new LootMark()
   private switches = new SwitchMark(() => this.toggleAuto(), () => this.toggleLight())
   /** 打撈（關卡：發現過、撿過才出現）：撿了幾箱、船上有幾片鋼板 */
   private loot = h('span', { class: 'v' })
-  private lootRow!: HTMLElement
+  private lootRow = row('打撈', this.loot)
   private guide = new HomeGuide(() => this.showGuide(false), browserOf(navigator.userAgent, navigator.maxTouchPoints > 1))
+  /** 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續 */
+  private mbox = h('div', { class: 'mbox' },
+    h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
+    h('div', { class: 'mbtns' }, this.resumeBtn, this.helpBtn, this.pickBtn, this.restartBtn, this.newBtn, this.soundBtn, this.homeBtn, this.advBtn),
+    this.advEl, this.menuKeys, this.guide.el, this.pick.el)
+  private menuEl = h('div', { class: 'menu-ov empty', role: 'dialog', 'aria-label': '選單' }, this.mbox)
   /**
    * 以前還有一行警告（船殼受損、過熱、結冰…）和下面的搶修面板（壞了什麼、多嚴重），拿掉了：
    * 狀態看左上的船況、船上的 /!\，字只在真的要修（QTE）的時候出現，寫在船正上方的提示裡（keys.ts、gesture-prompt.ts）
    */
   private keys = new KeyPrompt()
   /** 觸控：搖桿、右手的按鈕、觸控板的手勢（touch-ui.ts）；手勢提示畫在船的正上方（gesture-prompt.ts） */
-  private touch: TouchControls
+  private touch = new TouchControls({
+    world: () => this.world,
+    live: () => this.live(),
+    stick: (x, y) => {
+      this.stickX = x
+      this.stickY = y
+      this.steer()
+    },
+    // 觸控的 PING 只發聲納：要抓時機的故障在觸控板上用手勢修（載入中不發：聲納會一下子把沒算的地形全算完）
+    ping: () => {
+      if (this.loading) return
+      if (this.talk.on) this.talk.press()
+      // 水密門的手輪：右手拇指本來就放在這顆鈕上，按它也算點一下
+      else if (this.world.faults.wheel) this.world.press('space')
+      else this.world.pingNow()
+    },
+    light: () => {
+      if (!this.talk.on) this.toggleLight()
+    },
+    auto: () => {
+      if (!this.talk.on) this.toggleAuto()
+    },
+    idle: () => this.toggleMenu(false),
+    onSub: (x, y) => this.onSub(x, y),
+    pour: (on) => this.world.level?.lord?.pour(on),
+  })
   private gest = new GesturePrompt()
   /** 搖桿推多少（-1～1，y 往上是正的）：跟按著的方向鍵加起來 */
   private stickX = 0
@@ -464,8 +503,8 @@ export class SonarScene {
   private madView = new MadView()
   private san = h('span', { class: 'v' })
   private booze = h('span', { class: 'v' })
-  private sanRow!: HTMLElement
-  private boozeRow!: HTMLElement
+  private sanRow = row('瘋狂', this.san)
+  private boozeRow = row('酒', this.booze)
   /** 網址寫了 ?lord=：這一關放井主（牠還沒放進關卡，core/level/well.ts 的 LORD_ON） */
   private lordIn = false
   /** 教過了（DODGE_LINE、RAM_LINE）；這一局什麼時候開始教的 */
@@ -484,15 +523,31 @@ export class SonarScene {
   private dreaming = false
   private banner = h('div', { class: 'banner' })
   private perf = h('div', { class: 'perf' })
-  private offFs: () => void
-  private offDisplay: () => void
-  private offInput: () => void
+  /** 收掉畫面的時候要取消的監聽 */
+  private off: (() => void)[] = []
 
   constructor() {
     const q = new URLSearchParams(location.search)
     this.debug = q.has('debug')
     // 除錯時可以從 console 叫它（例如 __sonar.compare()）
     if (this.debug) (globalThis as unknown as { __sonar?: SonarScene }).__sonar = this
+    this.readParams(q)
+    this.world = this.newWorld()
+    this.setScene(q)
+    this.newEars()
+    this.markTicks()
+    this.root = this.layout(q)
+    this.bindButtons()
+    this.bindEvents()
+    // 上次開著聲音：瀏覽器要等第一次按鍵、手指放開才真的出聲（audio.ts 的 unlock）
+    if (this.remember && prefs.sound === true) this.sound.enable()
+    this.syncButtons()
+    this.startLoading(true)
+    if (q.has('help')) this.toggleManual(true)
+  }
+
+  /** 一開始的設定：上次記住的、網址寫的 */
+  private readParams(q: URLSearchParams): void {
     if (q.has('cols')) this.maxCols = Math.max(40, Number(q.get('cols')) || 220)
     this.remember = !TEST_PARAMS.some((k) => q.has(k))
     this.saving = this.remember || q.has('save')
@@ -512,8 +567,11 @@ export class SonarScene {
     }
     // 手機、平板：2.5× 的格子太多（iPhone 12 Pro 也跑不順），先用 1.5×（還是可以自己調）
     if (isHandheld()) this.density = DENSITIES.indexOf(1.5)
-    // 沒有 WebGL：Canvas 2D 一格一格畫，2.5× 的格子數（6 倍多）會很卡，先用 1×（還是可以自己調）
-    if (!getWebGL()) this.density = 0
+    // 沒有 WebGL：精緻模式畫不出來；Canvas 2D 一格一格畫，2.5× 的格子數（6 倍多）會很卡，先用 1×（還是可以自己調）
+    if (!getWebGL()) {
+      this.quality = 'orig'
+      this.density = 0
+    }
     // 自己選過的蓋過上面的預設
     const pd = DENSITIES.indexOf(prefs.density ?? -1)
     if (this.remember && pd >= 0) this.density = pd
@@ -540,7 +598,19 @@ export class SonarScene {
     this.solo = q.has('talk')
     this.lite = q.has('lite') ? q.get('lite') !== '0' : isHandheld()
     this.lordIn = q.has('lord')
-    this.world = this.newWorld()
+    if (this.remember) {
+      this.met = prefs.met === true
+      this.tailed = prefs.tailed === true
+      this.helped = prefs.helped === true
+      this.lorded = prefs.lorded === true
+      this.dreamed = prefs.dreamed === true
+      this.gemmed = prefs.gemmed === true
+      this.cursed = prefs.cursed === true
+    }
+  }
+
+  /** 除錯、截圖：網址寫了的話，船先放到那裡、變成那個樣子、跑到第幾秒 */
+  private setScene(q: URLSearchParams): void {
     const lvl = this.world.level
     // 這一關沒有千眼、異文、井主的話 eyesAt、yiwenAt、lordAt 是 NaN：當成沒寫
     const at = !lvl ? NaN : q.has('eyes') ? lvl.eyesAt((Number(q.get('eyes')) || 1) - 1) :
@@ -583,66 +653,22 @@ export class SonarScene {
     }
     this.heard = this.world.pingCount
     this.fromT = this.world.t
-    this.met = this.remember && prefs.met === true
-    this.tailed = this.remember && prefs.tailed === true
-    this.helped = this.remember && prefs.helped === true
-    this.lorded = this.remember && prefs.lorded === true
-    this.dreamed = this.remember && prefs.dreamed === true
-    this.gemmed = this.remember && prefs.gemmed === true
-    this.cursed = this.remember && prefs.cursed === true
-    this.newEars()
+  }
 
+  /** 整個畫面：畫好的格子上面疊儀表、圖標、觸控、選單 */
+  private layout(q: URLSearchParams): HTMLElement {
     // 上面一排：左上選單鈕 + 船況、中間據點、右上小地圖。疊在觸控層上面（按鈕要按得到），按鈕以外的地方手指穿過去（搖桿、手勢照常）
-    const row = (label: string, v: HTMLElement): HTMLElement => h('div', { class: 'gauge' }, h('span', { class: 'k' }, label), v)
     const motorRow = row('馬達', this.motor)
     motorRow.classList.add('motor')
-    this.goalEl = h('div', { class: 'beacon' },
-      h('div', { class: 'gl' }, this.goalArrow, h('span', { class: 'gk' }, '據點'), this.goalLeft), this.goalBar)
-    this.markTicks()
-    this.mapBtn = h('div', { class: 'minimap', role: 'button', 'aria-label': '打開海圖', title: '海圖（Tab）' }, this.scope.el, this.mapCap)
     const top = h('div', { class: 'topbar' },
       h('div', { class: 'tl' }, this.menuBtn,
-        h('div', { class: 'vitals' }, row('深度', this.depth), motorRow, (this.helmRow = row('駕駛', this.helm)),
-          (this.hullRow = row('船殼', this.hull)), (this.bellyRow = row('船底', this.belly)), (this.lootRow = row('打撈', this.loot)),
-          (this.sanRow = row('瘋狂', this.san)), (this.boozeRow = row('酒', this.booze)), this.relics.el), this.switches.el),
+        h('div', { class: 'vitals' }, row('深度', this.depth), motorRow, this.helmRow, this.hullRow, this.bellyRow, this.lootRow,
+          this.sanRow, this.boozeRow, this.relics.el), this.switches.el),
       this.goalEl, this.mapBtn)
     // 搶修的提示放不下船上面的時候往下移，不要疊在據點那一行上（手機橫拿很矮，電擊的卡片很高）
-    this.keys.avoid = this.gest.avoid = this.talk.avoid = this.goalEl
+    this.keys.pin.avoid = this.gest.pin.avoid = this.talk.pin.avoid = this.goalEl
     const hud = h('div', { class: 'hud' },
       this.flow.el, this.sink.el, this.volt.el, this.heat.el, this.ear.el, this.lordMark.el, this.dial.el, this.wheel.el, this.hullMark.el, this.lootMark.el, this.yiwenMark.el, this.marks.el, this.gest.ring, this.keys.el, this.gest.el, this.talk.el, this.banner, this.hint, this.perf)
-    // 選單：畫面中間一個小框（以前收在下面一整排，又擋畫面又難找）；點框外面也是繼續
-    this.mbox = h('div', { class: 'mbox' },
-      h('div', { class: 'mtitle' }, '暫停'), this.menuSub,
-      h('div', { class: 'mbtns' }, this.resumeBtn, this.helpBtn, this.pickBtn, this.restartBtn, this.newBtn, this.soundBtn, this.homeBtn, this.advBtn),
-      this.advEl, this.menuKeys, this.guide.el, this.pick.el)
-    this.menuEl = h('div', { class: 'menu-ov empty', role: 'dialog', 'aria-label': '選單' }, this.mbox)
-    this.chartView = new ChartView(this.chart, () => this.toggleChart(false))
-    this.touch = new TouchControls({
-      world: () => this.world,
-      live: () => this.live(),
-      stick: (x, y) => {
-        this.stickX = x
-        this.stickY = y
-        this.steer()
-      },
-      // 觸控的 PING 只發聲納：要抓時機的故障在觸控板上用手勢修（載入中不發：聲納會一下子把沒算的地形全算完）
-      ping: () => {
-        if (this.loading) return
-        if (this.talk.on) this.talk.press()
-        // 水密門的手輪：右手拇指本來就放在這顆鈕上，按它也算點一下
-        else if (this.world.faults.wheel) this.world.press('space')
-        else this.world.pingNow()
-      },
-      light: () => {
-        if (!this.talk.on) this.toggleLight()
-      },
-      auto: () => {
-        if (!this.talk.on) this.toggleAuto()
-      },
-      idle: () => this.toggleMenu(false),
-      onSub: (x, y) => this.onSub(x, y),
-      pour: (on) => this.world.level?.lord?.pour(on),
-    })
     // 直的手機：轉成橫的（鎖不了方向的瀏覽器，見 platform/immersive.ts）
     const rotate = h('div', { class: 'rotate', 'aria-live': 'polite' },
       h('pre', { 'aria-hidden': 'true' }, '┌────┐\n│░░░░│\n│░░░░│\n│░░░░│\n│░░░░│\n│ ── │\n└────┘'),
@@ -655,9 +681,12 @@ export class SonarScene {
     if (q.has('sounds')) {
       void import('./sound-test').then((m) => this.root.append(m.soundTest(this.sound, () => this.toggleSound())))
     }
-    this.root = h('div', { class: 'scene' },
+    return h('div', { class: 'scene' },
       h('div', { class: 'view' }, this.stage.el, this.madView.el, hud, this.touch.el, top, this.card.el, this.loadEl, this.menuEl, this.chartView.el, this.manual.el), rotate)
+  }
 
+  /** 選單、小地圖的按鈕 */
+  private bindButtons(): void {
     // 選單、小地圖用 click（手指放開才算）：按下去就打開的話，放開的那一下會點到剛蓋上來的框外面，馬上又關掉
     bindTap(this.menuBtn, () => this.toggleMenu(true))
     bindTap(this.mapBtn, () => this.toggleChart(true))
@@ -695,15 +724,16 @@ export class SonarScene {
     // 從主畫面打開的（Android 照 manifest 已經全螢幕）也不用這顆
     if (!canFullscreen() || isStandalone()) this.fullBtn.remove()
     bindTap(this.homeBtn, () => this.showGuide(true))
-    this.addHome = this.canAddHome()
+    // 手機、平板才教（桌機加了也沒用），而且還不是從主畫面打開的。?home 在桌機上也看得到（調文案用）
+    this.addHome = (isHandheld() || new URLSearchParams(location.search).has('home')) && !isStandalone()
     if (!this.addHome) this.homeBtn.remove()
-    this.offFs = onFullscreen(() => this.syncButtons())
-    this.offDisplay = onDisplay(() => this.syncButtons()) // 按鈕、鍵盤 C G V 都會改到按鈕上的字
     this.menuEl.addEventListener('click', (e) => {
       if (e.target === this.menuEl) this.toggleMenu(false)
     })
-    // 精緻模式只能用 WebGL 畫
-    if (!getWebGL()) this.quality = 'orig'
+  }
+
+  /** 按鈕以外的：換分頁、點畫面、全螢幕、換設定、換成鍵盤或觸控 */
+  private bindEvents(): void {
     document.addEventListener('visibilitychange', this.onHide)
     this.root.addEventListener('pointerdown', () => this.skip())
     // 解夢的時候按哪裡都算（選單鈕除外）：別的按鈕都收起來了，不用再找
@@ -714,16 +744,15 @@ export class SonarScene {
       e.stopPropagation()
       L.tap(this.world)
     }, true)
-    this.offInput = onInputMode((m) => {
-      this.syncButtons()
-      // 換成鍵盤：搖桿、觸控板的手指全部放開
-      if (m === 'keyboard') this.touch.releaseAll()
-    })
-    // 上次開著聲音：瀏覽器要等第一次按鍵、手指放開才真的出聲（audio.ts 的 unlock）
-    if (this.remember && prefs.sound === true) this.sound.enable()
-    this.syncButtons()
-    this.startLoading(true)
-    if (q.has('help')) this.toggleManual(true)
+    this.off.push(
+      onFullscreen(() => this.syncButtons()),
+      onDisplay(() => this.syncButtons()), // 按鈕、鍵盤 C G V 都會改到按鈕上的字
+      onInputMode((m) => {
+        this.syncButtons()
+        // 換成鍵盤：搖桿、觸控板的手指全部放開
+        if (m === 'keyboard') this.touch.releaseAll()
+      }),
+    )
   }
 
   /** 現在的地形種子（自由探索是 null：用 seed） */
@@ -842,7 +871,11 @@ export class SonarScene {
       } else if (L.stage === 1) {
         // GPU 的 shader：能平行編的話丟出去以後每一格看好了沒（等的時候不佔時間），不能的話一格編一個
         L.frac = this.quality !== 'orig' && this.gpuOn && gl ? prepareGpu() : 1
-        if (L.frac < 1) break
+        if (L.frac < 1) {
+          // 等的時候地形先開始算
+          this.world.warm(Math.max(1, LOAD_BUDGET - (performance.now() - t0)))
+          break
+        }
         L.stage++
         L.frac = 0
       } else if (L.stage === 2) {
@@ -952,12 +985,6 @@ export class SonarScene {
     } else this.nextLevel()
   }
 
-  /** 直接打開選關那一頁（過關的卡片） */
-  private openPick(): void {
-    this.toggleMenu(true)
-    this.showPick(true)
-  }
-
   /**
    * 關卡換一個地形：隨機抽一個種子（以前是種子 + 1，每一局的順序都一樣：連著幾個剛好都往左就一直往左）。
    * 畫面上看得到種子，?level=種子 可以再玩一次同一個
@@ -1010,7 +1037,7 @@ export class SonarScene {
     const lv = this.levelSeed !== null
     const kb = inputMode() === 'keyboard'
     setText(this.soundBtn, this.sound.on ? '聲音：開' : '聲音：關')
-    setText(this.qualBtn, `畫質：${qualityName(this.quality)}`)
+    setText(this.qualBtn, `畫質：${this.quality === 'orig' ? '原本' : presetByKey(this.quality)!.name}`)
     setText(this.densBtn, `密度 ${DENSITIES[this.density]}×`)
     setText(this.lookBtn, `顏色：${LOOK_NAME[display.look]}`)
     setText(this.glowBtn, display.glow ? '光暈：開' : '光暈：關')
@@ -1502,11 +1529,6 @@ export class SonarScene {
     this.manual.open(inputMode() === 'touch')
   }
 
-  /** 要不要教加到主畫面：手機、平板（桌機加了也沒用），而且還不是從主畫面打開的。?home 在桌機上也看得到（調文案用） */
-  private canAddHome(): boolean {
-    return (isHandheld() || new URLSearchParams(location.search).has('home')) && !isStandalone()
-  }
-
   /** 全螢幕的海圖：打開的時候暫停（整個蓋住遊戲畫面）；載入中不開（地形還沒好）；沒電、電壓太高叫不出來（World.mapDown） */
   private toggleChart(open = !this.chartView.isOpen): void {
     if (open === this.chartView.isOpen) return
@@ -1602,6 +1624,12 @@ export class SonarScene {
       this.hud(cols, rows)
       return
     }
+    this.draw(cols, rows, t0, t1)
+  }
+
+  /** 畫一格（cols × rows 格）。t0、t1：這一格從什麼時候開始、什麼時候開始畫（量時間用） */
+  private draw(cols: number, rows: number, t0: number, t1: number): void {
+    const w = this.world
     const densK = DENSITIES[this.density]
     // 精緻模式：能用 GPU 就整個在 GPU 上算（這裡只送指令、傳一點資料），畫面直接拿 GPU 上的貼圖畫
     const hq = this.quality
@@ -1621,6 +1649,7 @@ export class SonarScene {
       }
     }
     w.setEcho(true)
+    this.renderer.lean = true
     const f = this.renderer.render(w, cols, rows, densK)
     this.mps = this.renderer.mps
     this.path = 'CPU'
@@ -1715,6 +1744,7 @@ export class SonarScene {
     const g = new Uint16Array(cols * rows)
     gpu.readGlyphs(g)
     w.setEcho(true)
+    this.renderer.lean = false
     const f = this.renderer.render(w, cols, rows, densK)
     w.terrain.farm = farm
     const hf = new HiFrame(cols, rows)
@@ -1956,9 +1986,7 @@ export class SonarScene {
     this.chartView.destroy()
     this.sound.disable()
     document.removeEventListener('visibilitychange', this.onHide)
-    this.offFs()
-    this.offDisplay()
-    this.offInput()
+    for (const f of this.off) f()
     this.touch.destroy()
   }
 }

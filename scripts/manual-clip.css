@@ -1,13 +1,14 @@
 /* 修船的影片（manual-media.mjs）：只留船、修法的提示、壞掉的圖標；修法的字寫在說明頁，這裡不用 */
 .topbar, .touch, .result, .banner, .hint, .perf, .lootm, .flow, .khow { display: none !important; }
-.stage canvas { filter: brightness(1.5); }
-/* 儀表照遊戲裡跟船的比例縮小：這裡的畫面只有 432 像素寬，照一般的大小會比船大一倍、切到上緣 */
-.qte { font-size: 7.6px; }
-.qte > .in { bottom: -5px; }
+/* 說明頁上很小，打亮一點；儀表跟船是同一盞燈，要一起亮 */
+.stage canvas, .qte .apn { filter: brightness(1.5); }
+/* 儀表照遊戲裡跟船的比例縮小：這裡的畫面只有 432 像素寬的 --z 倍，照一般的大小會比船大一倍、切到上緣 */
+.qte { font-size: calc(7.6px * var(--z)); }
+.qte > .in { bottom: calc(-7px * var(--z)); }
 
 /* 下面一排按鍵（電腦）、手指、搖桿（手機）：看得到什麼時候按、手怎麼動 */
 /* --x、--y、--b：影片只留中間一塊（manual-media.mjs 的 NEAR），左右、上面、下面各裁掉多少 */
-.mv { --x: 46px; --y: 14px; --b: 38px; position: fixed; inset: 0; z-index: 50; pointer-events: none; font: 13px/1 Menlo, monospace; }
+.mv { --x: 46px; --y: 11px; --b: 41px; zoom: var(--z); position: fixed; inset: 0; z-index: 50; pointer-events: none; font: 13px/1 Menlo, monospace; }
 .mv-keys { position: absolute; left: 0; right: 0; bottom: calc(var(--b) + 7px); display: flex; justify-content: center; align-items: flex-end; gap: 14px; }
 .mv-arrows { display: grid; grid-template-columns: repeat(3, 28px); gap: 3px; }
 .mv-arrows .up { grid-column: 2; }

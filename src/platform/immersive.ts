@@ -54,7 +54,7 @@ export function isFullscreen(): boolean {
 }
 
 /** 進全螢幕，進去以後試著鎖成橫的（要在使用者操作裡叫）；失敗就算了（例如使用者剛按返回離開） */
-export function enterFullscreen(): void {
+function enterFullscreen(): void {
   const el = document.documentElement as FsElement
   try {
     const p = el.requestFullscreen ? el.requestFullscreen({ navigationUI: 'hide' }) : el.webkitRequestFullscreen?.()
@@ -64,7 +64,7 @@ export function enterFullscreen(): void {
   }
 }
 
-export function exitFullscreen(): void {
+function exitFullscreen(): void {
   try {
     const p = doc.exitFullscreen ? doc.exitFullscreen() : doc.webkitExitFullscreen?.()
     Promise.resolve(p).catch(() => {})

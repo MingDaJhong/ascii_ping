@@ -9,7 +9,7 @@
 import { RELIC, RELICS } from '../core/level/den'
 import { REL, YW, type Yiwen } from '../core/level/yiwen'
 import type { World } from '../core/world'
-import type { Box } from './marks'
+import { type Box, Pin } from './marks'
 import { RuneEl, State } from './rune'
 import { h, setText } from './stage'
 
@@ -72,19 +72,11 @@ const SEEN = 6
 const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
 
 export class YiwenMark {
-  readonly el: HTMLElement
   private readonly arrow = h('b')
   private readonly rune = new RuneEl()
-  private readonly st: State
-  private px = NaN
-  private py = NaN
-
-  constructor() {
-    this.el = h('div', { class: 'ywm off', 'aria-hidden': 'true' }, h('span', {}, this.arrow, this.rune.el))
-    this.st = new State(this.el, 'ywm')
-    // 一開始就藏著：State 要知道，不然第一次要顯示的時候以為沒變、不會動手
-    this.st.set('off')
-  }
+  readonly el = h('div', { class: 'ywm off', 'aria-hidden': 'true' }, h('span', {}, this.arrow, this.rune.el))
+  private readonly st = new State(this.el, 'ywm', 'off')
+  private readonly pin = new Pin(this.el)
 
   update(w: World, box: Box): void {
     const Y = w.level?.yiwen
@@ -112,11 +104,6 @@ export class YiwenMark {
     const kx = Math.abs(ux) > 1e-6 ? (box.w / 2 - PAD) / Math.abs(ux) : Infinity
     const ky = Math.abs(uy) > 1e-6 ? (box.h / 2 - (uy < 0 ? PAD_TOP : PAD)) / Math.abs(uy) : Infinity
     const k = Math.min(kx, ky)
-    const px = Math.round(cx + ux * k)
-    const py = Math.round(cy + uy * k)
-    if (px === this.px && py === this.py) return
-    this.px = px
-    this.py = py
-    this.el.style.transform = `translate(${px}px, ${py}px)`
+    this.pin.to(Math.round(cx + ux * k), Math.round(cy + uy * k))
   }
 }

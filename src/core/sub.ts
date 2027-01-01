@@ -94,7 +94,7 @@ export interface SubPose {
 }
 
 /** 船身半徑的平方（u 超出船頭是負的；船尾 U_STERN 是平的，接螺旋槳的轂） */
-export function hullR2(u: number): number {
+function hullR2(u: number): number {
   const R2 = HULL_R * HULL_R
   if (u > BOW0) {
     const e = (u - BOW0) / (U_BOW - BOW0)
@@ -109,7 +109,7 @@ export function hullR2(u: number): number {
 }
 
 /** 船身半徑的平方對 u 的斜率 */
-export function hullDR2(u: number): number {
+function hullDR2(u: number): number {
   if (u > BOW0) {
     const e = (u - BOW0) / (U_BOW - BOW0)
     return (-HULL_R * HULL_R * BOW_P * Math.pow(e, BOW_P - 1)) / (U_BOW - BOW0)
@@ -471,7 +471,7 @@ export const ZAP_HZ = 14
  *   撕開的邊，焊好了變成一條比船殼亮的焊道（一節一節的紋路）
  * 回傳這個取樣點是不是潛水艇（GLSL 的 subOverlay 照抄）
  */
-export function overlay(hit: boolean, u: number, v: number, p: SubPose, mps: number): boolean {
+function overlay(hit: boolean, u: number, v: number, p: SubPose, mps: number): boolean {
   if (p.snag > 0 && u > SNAG_U0 && u < SNAG_U1 && v > -SNAG_V && v < SNAG_V) {
     // 越往船尾越密：亂絲是雜訊的等高線（細的線），纏得越嚴重線越粗、越多條
     const f = (SNAG_U1 - u) / (SNAG_U1 - SNAG_U0)
@@ -702,7 +702,7 @@ export function blink(t: number, period: number, on: number, phase = 0): number 
 }
 
 /** 第 pu 個舷窗的燈：大致穩定，慢慢有一點起伏；u = -0.6 那個接觸不良，偶爾會閃 */
-export function portGlow(pu: number, t: number): number {
+function portGlow(pu: number, t: number): number {
   const k = pu * 1.37
   const base = 0.9 + 0.07 * Math.sin(t * 0.9 + k) + 0.04 * Math.sin(t * 2.3 + k * 2.1)
   if (pu === -0.6) {
@@ -1185,17 +1185,11 @@ let YZ = 0
 let FC = 1
 let FS = 0
 
-/** 命中點的亮度：法向量轉到畫面座標，照固定的光算（漫射、邊緣一圈輪廓光、頂上的金屬高光） */
-function light(): number {
-  const n = 1 / Math.sqrt(NU * NU + NV * NV + NW * NW)
-  const nu = NU * n
-  const nw = NW * n
-  const sx = nu * YK - nw * YZ
-  const sy = NV * n
-  // 船身翹起來的時候畫面座標跟著船轉了：法向量轉回世界的方向再打光（光一直從上面來）
-  const nx = sx * FC - sy * FS
-  const ny = sx * FS + sy * FC
-  const nz = Math.min(1, Math.max(0, nu * YZ + nw * YK))
+/**
+ * 朝 (nx, ny, nz) 的面多亮（長度 1，x 往右、y 往上、z 朝鏡頭）：漫射、邊緣一圈輪廓光、頂上的金屬高光。
+ * 搶修的儀表也用這一盞燈（ui/ascii-panel.ts 的 shine）：疊在船上面才像同一個世界的東西
+ */
+export function lamp(nx: number, ny: number, nz: number): number {
   const diff = Math.max(0, (nx * LX + ny * LY + nz * LZ) / LN)
   const r1 = 1 - nz
   // 高光：c^32（連乘五次平方，比 Math.pow 快很多）
@@ -1208,13 +1202,21 @@ function light(): number {
   return 0.13 + 0.48 * diff + 0.3 * r1 * r1 + 0.42 * c
 }
 
-/** 平的面正對鏡頭的亮度（light() 在 n = (0, 0, 1) 的值）：板子的打光照這個比例 */
-export const FLAT = (() => {
-  const d = LZ / LN
-  let c = HZ0 / HN
-  c = c ** 32
-  return 0.13 + 0.48 * d + 0.42 * c
-})()
+/** 命中點的亮度：法向量轉到畫面座標，照固定的光算（lamp） */
+function light(): number {
+  const n = 1 / Math.sqrt(NU * NU + NV * NV + NW * NW)
+  const nu = NU * n
+  const nw = NW * n
+  const sx = nu * YK - nw * YZ
+  const sy = NV * n
+  // 船身翹起來的時候畫面座標跟著船轉了：法向量轉回世界的方向再打光（光一直從上面來）
+  const nx = sx * FC - sy * FS
+  const ny = sx * FS + sy * FC
+  return lamp(nx, ny, Math.min(1, Math.max(0, nu * YZ + nw * YK)))
+}
+
+/** 平的面正對鏡頭的亮度（lamp(0, 0, 1)）：板子的打光照這個比例 */
+export const FLAT = lamp(0, 0, 1)
 
 /**
  * 畫面座標 (X, V)（去掉俯仰角以後，相對潛水艇的原點）是潛水艇的哪裡：打到了回傳 true，亮度、材質在 HIT。

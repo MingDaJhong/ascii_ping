@@ -22,16 +22,14 @@
  * 跟船溫（heat-mark.ts）放同一邊：船溫出現的時候排在它下面。一樣是疊在畫面上的 DOM（儀表，不屬於世界）；值變了才碰 DOM
  */
 import { BITES, EYE, KNOCK_K, KNOCK_R, KNOCK_V, LOUD_V, NOISE_R, seenV } from '../core/level/eyes'
-import { toWorld } from '../core/sub'
 import { RANGE } from '../core/sonar'
 import type { World } from '../core/world'
-import { type Box, toScreen } from './marks'
+import { type Box, Pin, runs, SIDE } from './marks'
+import { State } from './rune'
 import { h, setText } from './stage'
 
 /** 量表幾格（牠聽得到的那條線另外佔一格） */
 const BAR_N = 10
-/** 標在船的原點往右幾公尺（跟船溫的圖標同一個地方） */
-const SIDE = 19
 /** 睡著的時候多近才出現、多遠藏起來（公尺，照聲音傳過去等於多遠算：Eyes.far；中間不變，在邊上開來開去不會一直閃） */
 const SHOW = 120
 const HIDE = 150
@@ -43,7 +41,7 @@ const FALL_T = 0.45
 
 /** 眼睛長什麼樣子、class：照 EYE 的順序（睡著、被吵到、醒過來、追、找、回家、小眼睛跟著、遊蕩；散掉了以後沒有） */
 const ICON = ['◡', '◎', '◉', '◉', '◎', '◎']
-const CLS = ['ear calm', 'ear wary', 'ear hot', 'ear hot', 'ear wary', 'ear wary', 'ear hot', 'ear wary']
+const CLS = ['calm', 'wary', 'hot', 'hot', 'wary', 'wary', 'hot', 'wary']
 /** 小眼睛的身體長回來幾成 */
 const GROW = ['○', '◔', '◑', '◕', '●']
 /** 咬了幾口（0～BITES） */
@@ -54,15 +52,8 @@ for (let k = 1; k <= BITES; k++) BITTEN.push(` ${'✕'.repeat(k)}${'·'.repeat(B
 const LAMP = ' ▬◗'
 
 /** 量表的粗線、細線（先排好，每一格不組字串） */
-const FULL: string[] = []
-const THIN: string[] = []
-for (let k = 0; k <= BAR_N; k++) {
-  FULL.push('━'.repeat(k))
-  THIN.push('─'.repeat(k))
-}
-
-const tmp = { x: 0, y: 0 }
-const scr = { x: 0, y: 0 }
+const FULL = runs('━', BAR_N)
+const THIN = runs('─', BAR_N)
 
 /** 那一下過了 dt 秒以後剩幾成：先停一下（眼睛才看得到），再掉下來 */
 function fade(dt: number): number {
@@ -70,8 +61,6 @@ function fade(dt: number): number {
 }
 
 export class EarMark {
-  readonly el: HTMLElement
-  private readonly body: HTMLElement
   private readonly icon = h('i', { class: 'eye' })
   // 量表：線的左邊（多吵、還差多少）、線、線的右邊（超過多少、剩下的）
   private readonly a = h('i', {})
@@ -80,24 +69,20 @@ export class EarMark {
   private readonly d = h('i', { class: 'r' })
   private readonly lamp = h('i', { class: 'lit' })
   private readonly bites = h('i', { class: 'bites' })
+  private readonly body = h('b', {}, this.icon, this.a, this.b, h('i', { class: 'm' }, '┃'), this.c, this.d, this.lamp, this.bites)
+  readonly el = h('div', { class: 'ear off', 'aria-hidden': 'true' }, this.body)
+  private readonly st = new State(this.el, 'ear', 'off')
+  private readonly pin = new Pin(this.el)
   // 上一次寫進 DOM 的
-  private cls = 'ear off'
   private loud = false
   private low = false
   private shown = false
-  private px = NaN
-  private py = NaN
   /** 上一次撞到岩壁多吵、什麼時候 */
   private hit = 0
   private hitT = -Infinity
   /** 看過的最後一次聲納是什麼時候發的、掃不掃得到牠 */
   private pingT = -Infinity
   private caught = false
-
-  constructor() {
-    this.body = h('b', {}, this.icon, this.a, this.b, h('i', { class: 'm' }, '┃'), this.c, this.d, this.lamp, this.bites)
-    this.el = h('div', { class: this.cls, 'aria-hidden': 'true' }, this.body)
-  }
 
   /** 換了世界（重來）：以前撞到的不算 */
   reset(): void {
@@ -118,11 +103,11 @@ export class EarMark {
     const rush = e !== null && e.wrath && (e.state === EYE.WAKE || e.state === EYE.HUNT)
     this.shown = e !== null && (e.state < EYE.BURST || e.tailing) && (rush || (e.state === EYE.SLEEP ? e.far < (this.shown ? HIDE : SHOW) : e.near < FAR))
     if (!e || !this.shown) {
-      this.setCls('ear off')
+      this.st.set('off')
       return
     }
     const burst = e.state === EYE.BURST
-    this.setCls(CLS[burst ? EYE.TAIL : e.state])
+    this.st.set(CLS[burst ? EYE.TAIL : e.state])
     setText(this.icon, e.tailing ? GROW[burst ? 0 : Math.min(GROW.length - 1, Math.floor(e.form * GROW.length))] : ICON[e.state])
     setText(this.lamp, e.lit ? LAMP : '')
     setText(this.bites, BITTEN[Math.min(BITES, e.bites)])
@@ -153,17 +138,6 @@ export class EarMark {
       this.low = below
       this.body.classList.toggle('low', below)
     }
-    toWorld(w.pose(), 0, 0, tmp)
-    toScreen(w, box, tmp.x + SIDE, tmp.y, scr)
-    if (scr.x === this.px && scr.y === this.py) return
-    this.px = scr.x
-    this.py = scr.y
-    this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
-  }
-
-  private setCls(c: string): void {
-    if (c === this.cls) return
-    this.cls = c
-    this.el.className = c
+    this.pin.beside(w, box, SIDE, 0)
   }
 }

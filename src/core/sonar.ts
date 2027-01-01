@@ -73,7 +73,7 @@ export class Ping {
 }
 
 /** 很快的 atan2（誤差 1e-5 弧度以內，夠分 2048 個方向） */
-export function atan2Fast(y: number, x: number): number {
+function atan2Fast(y: number, x: number): number {
   const ax = Math.abs(x)
   const ay = Math.abs(y)
   const mx = Math.max(ax, ay)

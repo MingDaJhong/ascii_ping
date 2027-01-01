@@ -14,15 +14,13 @@
  *                縮完就沒事了；熱氣 ≋ 一直慢慢閃（提醒油門別催到底）
  * 冷下來（而且餘熱過了）就藏起來。跟電壓、海流的圖標一樣是疊在畫面上的 DOM（儀表，不屬於世界，畫質、密度不影響）；值變了才碰 DOM
  */
-import { toWorld } from '../core/sub'
 import { AFTER_T, type World } from '../core/world'
-import { type Box, toScreen } from './marks'
+import { type Box, Pin, runs, SIDE } from './marks'
+import { State } from './rune'
 import { h, setText } from './stage'
 
 /** 量表幾格 */
 const BAR_N = 10
-/** 標在船的原點往右幾公尺（跟電壓的圖標左右對稱） */
-const SIDE = 19
 /** 熱到多少出現、冷到多少藏起來（中間不變：在熱泉邊上溫度上上下下，不會一直閃） */
 const SHOW = 0.15
 const HIDE = 0.1
@@ -33,39 +31,23 @@ for (let k = 0; k <= CD_N; k++) CD.push(`scaleX(${(k / CD_N).toFixed(3)})`)
 /** class：溫度到哪一段 × 是不是在引擎餘熱裡（先排好，每一格不組字串） */
 const LV = ['l1', 'l2', 'l3', 'over']
 const CLS: string[] = []
-for (const a of ['', ' after']) for (const l of LV) CLS.push(`heat ${l}${a}`)
+for (const a of ['', ' after']) for (const l of LV) CLS.push(l + a)
 
 /** 量表：現在的溫度（粗線）、離停機還差的（細線，暗的）兩段 */
-const FILL: string[] = []
-const REST: string[] = []
-for (let k = 0; k <= BAR_N; k++) {
-  FILL.push('━'.repeat(k))
-  REST.push('─'.repeat(BAR_N - k))
-}
-
-const tmp = { x: 0, y: 0 }
-const scr = { x: 0, y: 0 }
+const FILL = runs('━', BAR_N)
+const REST = runs('─', BAR_N)
 
 export class HeatMark {
-  readonly el: HTMLElement
-  private fill: HTMLElement
-  private rest: HTMLElement
-  /** 引擎餘熱的倒數線 */
-  private cd: HTMLElement
-  // 上一次寫進 DOM 的
-  private cls = 'heat off'
+  private readonly fill = h('i')
+  private readonly rest = h('i')
+  /** 引擎餘熱的倒數線、上一次畫到第幾段 */
+  private readonly cd = h('u')
   private cdQ = -1
+  readonly el = h('div', { class: 'heat off', 'aria-hidden': 'true' }, h('b', {}, h('i', {}, '≋'), this.fill, this.rest, this.cd))
+  private readonly st = new State(this.el, 'heat', 'off')
+  private readonly pin = new Pin(this.el)
   /** 現在有沒有顯示（千眼的圖標排在它的下面） */
   shown = false
-  private px = NaN
-  private py = NaN
-
-  constructor() {
-    this.fill = h('i', {})
-    this.rest = h('i', {})
-    this.cd = h('u', {})
-    this.el = h('div', { class: this.cls, 'aria-hidden': 'true' }, h('b', {}, h('i', {}, '≋'), this.fill, this.rest, this.cd))
-  }
 
   update(w: World, box: Box): void {
     const lv = w.level
@@ -74,10 +56,10 @@ export class HeatMark {
     this.shown = w.off || after || v >= SHOW || (this.shown && v >= HIDE)
     if (!lv || lv.done || box.w <= 0 || !this.shown) {
       this.shown = false
-      this.setCls('heat off')
+      this.st.set('off')
       return
     }
-    this.setCls(CLS[(after ? LV.length : 0) + (w.off ? 3 : v >= 0.8 ? 2 : v >= 0.5 ? 1 : 0)])
+    this.st.set(CLS[(after ? LV.length : 0) + (w.off ? 3 : v >= 0.8 ? 2 : v >= 0.5 ? 1 : 0)])
     if (after) {
       const c = Math.ceil((w.afterHeat / AFTER_T) * CD_N)
       if (c !== this.cdQ) {
@@ -87,18 +69,7 @@ export class HeatMark {
     }
     const q = Math.round(Math.min(1, v) * BAR_N)
     setText(this.fill, FILL[q])
-    setText(this.rest, REST[q])
-    toWorld(w.pose(), 0, 0, tmp)
-    toScreen(w, box, tmp.x + SIDE, tmp.y, scr)
-    if (scr.x === this.px && scr.y === this.py) return
-    this.px = scr.x
-    this.py = scr.y
-    this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
-  }
-
-  private setCls(c: string): void {
-    if (c === this.cls) return
-    this.cls = c
-    this.el.className = c
+    setText(this.rest, REST[BAR_N - q])
+    this.pin.beside(w, box, SIDE, 0)
   }
 }

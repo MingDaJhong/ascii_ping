@@ -12,7 +12,7 @@ import { GATE_IN, HOME } from './home'
 import { Salvage } from './loot'
 import type { Blips } from '../ocean'
 import type { Ping } from '../sonar'
-import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, planLevel, routeLength, type LevelDef, type LevelPlan } from './plan'
+import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, routeLength, type LevelDef, type LevelPlan } from './plan'
 import { type Result, resultOf } from './score'
 import { LORD, Lord } from './lord'
 import { Yiwen } from './yiwen'
@@ -100,10 +100,6 @@ export class Level {
     }
     this.yiwen = plan.den ? new Yiwen(plan.den, this) : null
     this.lord = plan.well ? new Lord(plan.well, this) : null
-  }
-
-  static generate(seed: number, def: LevelDef = LEVEL_1): Level {
-    return new Level(planLevel(seed, def))
   }
 
   get done(): boolean {
@@ -201,12 +197,6 @@ export class Level {
   }
   private readonly fa = { x: 0, y: 0 }
   private readonly fb = { x: 0, y: 0 }
-
-  /** 潛水艇（原點 x, y）到終點那一圈的中心多遠 */
-  goalDist(x: number, y: number): number {
-    const g = this.plan.goal
-    return Math.hypot(x - g.x, y + BODY_MID - (g.y + BODY_MID))
-  }
 
   /** 聲納的波前從 r0 掃到 r1：打撈箱、異文的遺物、千眼留下回波（千眼、井主也聽到了） */
   pinged(p: Ping, r0: number, r1: number, blips: Blips): void {
@@ -331,7 +321,8 @@ export class Level {
       this.eyes[k].step(w, dt)
     }
     this.lord?.step(w, dt)
-    if (this.goalDist(w.sub.x, w.sub.y) < GOAL_R) {
+    const { goal } = this.plan
+    if (Math.hypot(w.sub.x - goal.x, w.sub.y - goal.y) < GOAL_R) {
       this.doneAt = w.t
       this.result = resultOf(w)
     }
@@ -481,6 +472,69 @@ export class RouteBot {
     return 0
   }
 
+  /** 井主的井裡不發聲納、異文的大廳附近關燈；被井主拖進夢裡的話，指針掃到燒得最旺的那一段就按 */
+  private keepQuiet(w: World): void {
+    const { lord, plan: { den } } = this.level
+    const mute = lord !== null && !lord.over && this.s > lord.well.s0 - MUTE && this.s < lord.well.s1 + MUTE
+    if (mute !== this.mute) {
+      if (mute) this.auto = w.autoPing
+      w.autoPing = mute ? false : this.auto
+      this.mute = mute
+    }
+    // 被拖進夢裡：指針掃到燒得最旺的那一段才按
+    if (lord?.dreaming && lord.past > 0.02 && lord.past < lord.wide - 0.01) lord.tap(w)
+    const hush = mute || (den !== null && this.s > den.s0 - HUSH[0] && this.s < den.s1 + HUSH[1])
+    if (hush || this.hush) w.sub.light = !hush
+    this.hush = hush
+  }
+
+  /** 下一個要停準的轉角是第幾個點（方向變超過 15°；route[j] 是 segs[j - 1] 跟 segs[j] 接的地方）。沒有的話是終點 */
+  private nextCorner(): number {
+    const L = this.level
+    const { route: r, segs } = L.plan
+    let k = 1
+    while (k < r.length - 1 && L.at(k) <= this.s + 0.01) k++
+    for (let j = k; j < r.length - 1; j++) {
+      const sa = segs[j - 1]
+      const sb = segs[j]
+      const a = r[j - 1]
+      const b = r[j]
+      const c = r[j + 1]
+      const a1 = Math.atan2(b.y - a.y, b.x - a.x)
+      const a2 = Math.atan2(c.y - b.y, c.x - b.x)
+      let da = Math.abs(a2 - a1)
+      if (da > Math.PI) da = 2 * Math.PI - da
+      // 超大洞窟裡的轉彎不用停準（四周都很空）；折回來的急轉彎還是要，不然抄近路離開路線又被拉回來，一直在原地繞
+      if (sa?.kind === 'vast' && sb?.kind === 'vast' && da < 1.2) continue
+      const tight = !sa || !sb || sa.kind === 'shaft' || sb.kind === 'shaft' || sa.kind === 'squeeze' || sb.kind === 'squeeze' ||
+        Math.min(sa.padY, sb.padY) < 2.6 || Math.min(sa.padX, sb.padX) < 2.5
+      if ((da > 0.26 && tight) || da > 0.7) return j
+    }
+    return r.length - 1
+  }
+
+  /** 卡住了：往回退一點再試；離路線很遠（off 公尺）的話是直直往路線開被擋住了，往附近最空的方向開出去 2 秒再回來 */
+  private unstick(w: World, off: number): void {
+    const { t, sub: { x, y } } = w
+    if (off > 4) {
+      let best = -Infinity
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2
+        const d = w.terrain.sdf(x + 8 * Math.cos(a), y + BODY_MID + 8 * Math.sin(a))
+        if (d > best) {
+          best = d
+          this.escX = Math.cos(a)
+          this.escY = Math.sin(a)
+        }
+      }
+      this.escUntil = t + 2
+      this.bestT = this.escUntil
+    } else {
+      this.backUntil = t + 1.5
+      this.bestT = this.backUntil
+    }
+  }
+
   /** 修故障（見上面）：方向鍵被拿去修的話回傳 true（這一步不開） */
   private repair(w: World, dt: number): boolean {
     const F = w.faults
@@ -523,20 +577,7 @@ export class RouteBot {
 
   drive(w: World, dt = 0): void {
     const L = this.level
-    const r = L.plan.route
-    const { den } = L.plan
-    const { lord } = L
-    const mute = lord !== null && !lord.over && this.s > lord.well.s0 - MUTE && this.s < lord.well.s1 + MUTE
-    if (mute !== this.mute) {
-      if (mute) this.auto = w.autoPing
-      w.autoPing = mute ? false : this.auto
-      this.mute = mute
-    }
-    // 被拖進夢裡：指針掃到燒得最旺的那一段才按
-    if (lord?.dreaming && lord.past > 0.02 && lord.past < lord.wide - 0.01) lord.tap(w)
-    const hush = mute || (den !== null && this.s > den.s0 - HUSH[0] && this.s < den.s1 + HUSH[1])
-    if (hush || this.hush) w.sub.light = !hush
-    this.hush = hush
+    this.keepQuiet(w)
     if (this.repair(w, dt)) {
       this.waiting = true
       this.bestT = w.t
@@ -544,39 +585,16 @@ export class RouteBot {
     }
     const { x, y, vx, vy } = w.sub
     // 被異文甩回大廳裡、被井主往回拖：從那裡重新找路（不然以為自己還在前面，一直倒車）
-    if (L.yiwen?.thrown || lord?.state === LORD.GRAB) {
+    if (L.yiwen?.thrown || L.lord?.state === LORD.GRAB) {
       this.s = this.bestS = L.progress(x, y)
       this.bestT = w.t
       return
     }
     const here = L.progress(x, y, this.s)
     this.s = Math.max(this.s, here)
-    // 下一個轉角（方向變超過 15°；route[j] 是 segs[j - 1] 跟 segs[j] 接的地方）
-    let k = 1
-    while (k < r.length - 1 && L.at(k) <= this.s + 0.01) k++
-    let corner = r.length - 1
-    const segs = L.plan.segs
-    for (let j = k; j < r.length - 1; j++) {
-      const sa = segs[j - 1]
-      const sb = segs[j]
-      const a = r[j - 1]
-      const b = r[j]
-      const c = r[j + 1]
-      const a1 = Math.atan2(b.y - a.y, b.x - a.x)
-      const a2 = Math.atan2(c.y - b.y, c.x - b.x)
-      let da = Math.abs(a2 - a1)
-      if (da > Math.PI) da = 2 * Math.PI - da
-      // 超大洞窟裡的轉彎不用停準（四周都很空）；折回來的急轉彎還是要，不然抄近路離開路線又被拉回來，一直在原地繞
-      if (sa?.kind === 'vast' && sb?.kind === 'vast' && da < 1.2) continue
-      const tight = !sa || !sb || sa.kind === 'shaft' || sb.kind === 'shaft' || sa.kind === 'squeeze' || sb.kind === 'squeeze' ||
-        Math.min(sa.padY, sb.padY) < 2.6 || Math.min(sa.padX, sb.padX) < 2.5
-      if ((da > 0.26 && tight) || da > 0.7) {
-        corner = j
-        break
-      }
-    }
-    const cp = r[corner]
-    if (Math.hypot(cp.x - x, cp.y - y) < 1.6 && corner < r.length - 1) this.s = Math.max(this.s, L.at(corner) + 0.05)
+    const corner = this.nextCorner()
+    const cp = L.plan.route[corner]
+    if (Math.hypot(cp.x - x, cp.y - y) < 1.6 && corner < L.plan.route.length - 1) this.s = Math.max(this.s, L.at(corner) + 0.05)
     // 被噴到了：衝出去。前面有危險：停下來等（這裡等一下也會被噴到的話往回退）
     const t = w.t
     const rush = this.hot(x, y, t)
@@ -602,26 +620,7 @@ export class RouteBot {
       this.bestT = t
       this.bestOff = off
     }
-    if (t - this.bestT > 2.5 && t > this.backUntil && t > this.escUntil) {
-      if (off > 4) {
-        // 離路線很遠又卡住：直直往路線開被擋住了，往附近最空的方向開出去 2 秒再回來
-        let best = -Infinity
-        for (let k = 0; k < 16; k++) {
-          const a = (k / 16) * Math.PI * 2
-          const d = w.terrain.sdf(x + 8 * Math.cos(a), y + BODY_MID + 8 * Math.sin(a))
-          if (d > best) {
-            best = d
-            this.escX = Math.cos(a)
-            this.escY = Math.sin(a)
-          }
-        }
-        this.escUntil = t + 2
-        this.bestT = this.escUntil
-      } else {
-        this.backUntil = t + 1.5
-        this.bestT = this.backUntil
-      }
-    }
+    if (t - this.bestT > 2.5 && t > this.backUntil && t > this.escUntil) this.unstick(w, off)
     if (t < this.escUntil && !w.off && !w.blackout) {
       this.bestOff = Infinity
       w.input.x = this.escX || 1e-4

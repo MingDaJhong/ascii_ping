@@ -5,6 +5,7 @@
  *   一來就抓，抓完不走；破綻沒被撞的話下一輪多抓一下（使用者：光靠閃躲就過得去，沒有理由撞牠）
  *   不會卡死：san 滿了進解夢，解開、沒解開都放你走，這一關不再出手；照路線走一定過得去
  *   撞牠要付代價（不然大家都用撞的）：睜著眼的時候撞就是自己送上門
+ *   解夢：時間越少、越接近解開都越激烈；沒解開是四條觸手一起砸下來，不是一條一條打；沒走 GPU 的時候轉盤優先，背後的火省著算
  *   帶著千眼的小孩遇到牠：直接互助、送船，不用解夢（媽媽趕來的在 gem.test.ts；沒解開、夢沒有醒的在 curse.test.ts）
  *   存起來接得回來
  *   轉身、往上往下衝的時候斗篷不會壞掉，觸手不會從布中間穿出來（使用者回報過）
@@ -16,10 +17,10 @@ import { GEM } from '../../src/core/level/gem'
 import { APART } from '../../src/core/level/lair'
 import { RouteBot } from '../../src/core/level/level'
 import { LOOT, Salvage } from '../../src/core/level/loot'
-import { ACT, BEATEN, LORD, type Lord } from '../../src/core/level/lord'
+import { ACT, BEATEN, DREAM_T, LORD, type Lord, SMASH } from '../../src/core/level/lord'
 import { CAM, FC, FR, HOOD0, NVERT } from '../../src/core/level/lordcloth'
 import { LORD_TEX, LordPose, NBACK, NSEG, packLord } from '../../src/core/level/lordskin'
-import { planLevel, TRAIN_SEED, TRAINING } from '../../src/core/level/plan'
+import { BODY_MID, planLevel, TRAIN_SEED, TRAINING } from '../../src/core/level/plan'
 import { Renderer } from '../../src/core/render'
 import type { World } from '../../src/core/world'
 import { GEMS, meet, WELLS, withLord } from './lord-util'
@@ -289,5 +290,82 @@ describe('井主的樣子', () => {
     expect(P.fade.subarray(NBACK, NSEG).every((v) => v === 0 || v === 1)).toBe(true)
     L.show = L.san = L.grip = 0
     expect(count()).toBe(0)
+  })
+})
+
+describe('解夢', () => {
+  /** 眼皮剛張開的那一刻 */
+  const dream = (seed: number): { w: World; L: Lord } => {
+    const m = meet(seed, 4)
+    expect(until(m.w, 12, () => m.L.dreaming && m.L.veil >= 1)).toBe(true)
+    return m
+  }
+
+  it('越來越激烈（火多大、觸手多躁動都照 blaze）：什麼都不按，時間越少越激烈；一直按對，時間還很多也一樣激烈', () => {
+    const idle = dream(6)
+    run(idle.w, 2)
+    const calm = idle.L.blaze
+    expect(calm).toBeLessThan(0.2)
+    run(idle.w, 0.8 * DREAM_T)
+    expect([idle.L.dreaming, idle.L.prog]).toEqual([true, 0])
+    expect(idle.L.blaze).toBeGreaterThan(0.6)
+    const { w, L } = dream(6)
+    const t0 = w.t
+    expect(until(w, DREAM_T, () => L.prog > 0.7, () => L.past > 0.004 && L.past < L.wide - 0.01 && L.tap(w))).toBe(true)
+    expect(w.t - t0).toBeLessThan(0.7 * DREAM_T)
+    expect(L.blaze).toBeGreaterThan(0.6)
+  })
+
+  it('沒解開、拍碎：四條觸手先一起舉得遠遠的，再同一下砸在船上；打到的那一刻船才碎，整個畫面重重一震', () => {
+    const { w, L } = meet(2, 8)
+    const P = new LordPose()
+    const per = (NSEG - NBACK) / 4
+    /** 每一條觸手離船殼最近幾公尺（負的 = 壓在船上） */
+    const gaps = (): number[] => {
+      P.update(L, w)
+      const p = w.pose()
+      return [0, 1, 2, 3].map((n) => {
+        let m = Infinity
+        for (let k = NBACK + n * per; k < NBACK + (n + 1) * per; k++) m = Math.min(m, Math.hypot(Math.max(0, Math.abs(P.bx[k] - p.x) - 13), P.by[k] - p.y - BODY_MID) - 4 - P.br[k])
+        return m
+      })
+    }
+    expect(until(w, 8, () => L.state === LORD.CRUSH)).toBe(true)
+    run(w, SMASH - 0.2)
+    expect(w.wrecked).toBe(false)
+    expect(Math.min(...gaps())).toBeGreaterThan(3)
+    let jolt = 0
+    run(w, 0.27, () => void (jolt = Math.max(jolt, w.jolt)))
+    expect(w.wrecked).toBe(true)
+    expect(Math.max(...gaps())).toBeLessThan(0)
+    expect(jolt).toBeGreaterThan(2)
+  })
+
+  it('CPU 版玩的時候火省著算（一格只換一截）：剛張開的那一格是完整的，時間停住幾格以後也一樣；不說的話（量時間、跟 GPU 比）都是完整的', () => {
+    const { w } = dream(6)
+    const [full, lean] = [new Renderer(), new Renderer()]
+    expect(full.lean).toBe(false)
+    lean.lean = true
+    /** 跟完整的比：幾成的取樣點不一樣、平均差多少亮度 */
+    const off = (W: number, H: number, dens: number): [number, number] => {
+      const [a, b] = [full.render(w, W, H, dens), lean.render(w, W, H, dens)]
+      let [n, sum] = [0, 0]
+      for (let k = 0; k < a.sv.length; k++) {
+        if (a.sv[k] !== b.sv[k] || a.sm[k] !== b.sm[k]) n++
+        sum += Math.abs(a.sv[k] - b.sv[k])
+      }
+      return [n / a.sv.length, sum / a.sv.length]
+    }
+    expect(off(160, 45, 1)).toEqual([0, 0])
+    run(w, 0.5, () => void lean.render(w, 160, 45, 1))
+    const [some, far] = off(160, 45, 1)
+    // 有一截是上一格的，可是差得很少
+    expect(some).toBeGreaterThan(0.05)
+    expect(far).toBeLessThan(0.03)
+    for (let k = 0; k < 4; k++) lean.render(w, 160, 45, 1)
+    expect(off(160, 45, 1)).toEqual([0, 0])
+    // 格子很細的時候隔一個算一個：停住也不會一模一樣，可是看不出來
+    for (let k = 0; k < 10; k++) lean.render(w, 400, 112, 2)
+    expect(off(400, 112, 2)[1]).toBeLessThan(0.01)
   })
 })

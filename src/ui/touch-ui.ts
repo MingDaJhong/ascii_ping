@@ -12,6 +12,7 @@
  * 按鈕都是字（跟儀表一樣的灰綠、青綠），半透明，不蓋住船：船在畫面中間，按鈕縮在兩個下角（避開瀏海、圓角、Home 條：safe-area）。
  */
 import { FAULT } from '../core/fault'
+import { clamp } from '../core/noise'
 import { PING_CHARGE, type World } from '../core/world'
 import { bindButton, eventTime } from '../platform/input'
 import { h } from './stage'
@@ -40,7 +41,6 @@ const DZ = 0.2
 const FX_N = 28
 const FX_GAP = 14
 
-const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v))
 /** 手指移出去也繼續收到（瀏覽器不認得這個手指的話會丟錯：例如測試送的假事件，照樣算） */
 const capture = (el: HTMLElement, id: number): void => {
   try {
@@ -92,6 +92,7 @@ export class TouchControls {
   private vh = 1
   /** 上一次的回饋（修對、修錯；震動只震一次） */
   private fbSeen = -Infinity
+  private smashSeen = -Infinity
   /** 在搖桿的範圍裡、但是從潛水艇上開始的手指（要修的時候算手勢，不是搖桿） */
   private padIds = new Set<number>()
 
@@ -149,6 +150,12 @@ export class TouchControls {
     if (F.fbT !== this.fbSeen) {
       this.fbSeen = F.fbT
       if (w.t - F.fbT < 0.1) navigator.vibrate?.(F.fbOk ? 8 : [25, 40, 25])
+    }
+    // 被井主的觸手砸碎的那一下，手機跟著重重震一下
+    const smash = w.level?.lord?.crushT ?? -Infinity
+    if (smash !== this.smashSeen) {
+      this.smashSeen = smash
+      if (w.t - smash < 0.1) navigator.vibrate?.([160, 40, 90, 50, 45])
     }
   }
 

@@ -6,6 +6,7 @@
  * YAW=60 潛水艇一直轉在某個偏航角（度；轉身的時候整艘每個取樣點現算，比平常查表重）、
  * FAULT=tangle,ice=0.6 讓它故障（關卡）、SEV=2 嚴重程度（預設 3）、
  * LORD=2 放到井主的井裡，牠在旁邊（4 是解夢；2、6、7、8、13、22、27、32 關才有合適的井）、
+ * LEAN=1 解夢背後的火跟玩的時候一樣省著算（不寫是整張算完）、
  * LITE=1 簡化的地形（手機用）
  */
 import { Classic } from '../src/core/classic'
@@ -36,6 +37,7 @@ if (lord > 0 && world.level?.lord) {
   world.level.lord.debug(world, lord)
 }
 const r = new Renderer()
+r.lean = process.env.LEAN === '1'
 r.render(world, W, H, dens)
 const T = Number(process.env.T ?? 20)
 while (world.t < T) world.step(1 / 60)

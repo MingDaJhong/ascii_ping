@@ -1636,15 +1636,13 @@ html[data-input="touch"] .menu-btn {
 }
 
 /*
- * 解夢的轉盤（ui/lord-mark.ts 的 DreamDial）：一圈火苗圍著船。1em = 圈的半徑的十分之一，整個跟著畫面縮放；
- * 一層一層都是同樣大的正方形（.dl），中間在畫面正中間。火苗底下墊一圈燒焦的暗邊：火燒到圈裡面的時候也看得清楚。
- * 整個轉盤不要有會晃的動畫（使用者要的：畫面可以搖，轉盤不能晃）：只有火尖會跳，底邊、位置都不動
+ * 解夢的轉盤（ui/dream-dial.ts）：圍著船，整張是用字元畫的 canvas（顏色在 ui/ascii-panel.ts 的 LORD_LOOK），這裡只管說明的字、進場和收掉。
+ * 1em = 圈的半徑的十分之一。平常不要有會晃的動畫（使用者要的：畫面可以搖，轉盤不能晃）
  */
 .dial {
   position: absolute;
   width: 0;
   height: 0;
-  color: #f4f1ea;
   pointer-events: none;
   animation: dial-in 0.4s ease-out;
 }
@@ -1657,188 +1655,29 @@ html[data-input="touch"] .menu-btn {
   from { opacity: 0; transform: scale(1.35); }
 }
 
-.dial .dl,
-.dial .dl svg {
+.dial .apn {
   position: absolute;
-  left: 0;
-  top: 0;
-  width: 24em;
-  height: 24em;
-  overflow: visible;
+  animation: none;
 }
 
-.dial .dl {
-  left: -12em;
-  top: -12em;
-}
-
-.dial .dchar {
-  border-radius: 50%;
-  background: radial-gradient(closest-side, transparent 66%, rgba(30, 6, 0, 0.64) 77%, rgba(30, 6, 0, 0.64) 87%, transparent 100%);
-}
-
-/* 火的顏色，從外面到裡面：外焰、內焰、焰心、全白（剛剛好的那一叢才有）；fe 是外面一圈暗邊，在背後的火前面才分得出來 */
-.dial .fo {
-  fill: #ff4f14;
-}
-
-.dial .fm {
-  fill: #ffac30;
-}
-
-.dial .fc {
-  fill: #ffeeb2;
-}
-
-.dial .fw {
-  fill: #fff;
-}
-
-.dial .fe {
-  fill: #1a0500;
-  stroke: #1a0500;
-  stroke-width: 0.26;
-  stroke-linejoin: round;
-}
-
-/* 還沒燒起來的火苗、串著它們的引信 */
-.dial .df {
-  fill: none;
-  stroke: #6e240a;
-  stroke-width: 0.07;
-}
-
-.dial .dd {
-  fill: #b8441a;
-  opacity: 0.85;
-}
-
-.dial .dm {
-  fill: #e0561a;
-}
-
-.dial .dcore {
-  fill: #ffb04a;
-}
-
-/* 要按的那一段：幾種樣子輪流出現 */
-.dial .dzone {
-  visibility: hidden;
-  filter: drop-shadow(0 0 0.4em rgba(255, 120, 24, 0.9));
-}
-
-.dial .dzone.on {
-  visibility: visible;
-}
-
-.dial .dtr,
-.dial .dh {
-  will-change: transform;
-}
-
-.dial .dh {
-  filter: drop-shadow(0 0 0.35em #ff1c08) drop-shadow(0 0 1em rgba(255, 30, 0, 0.8));
-}
-
-/* 指針是一把聖劍，一塊一塊平塗：金框、暗的紅玻璃、亮的紅玻璃、中間拿來對準的亮線 */
-.dial .hg {
-  fill: #f0c873;
-}
-
-.dial .hd {
-  fill: #8d0c12;
-}
-
-.dial .hr {
-  fill: #ff3a20;
-}
-
-.dial .hl {
-  fill: #fff3d6;
-}
-
-/* 剛按中的那一段往外散開 */
-.dial .dpop {
-  opacity: 0;
-}
-
-.dial .dpop.on {
-  animation: dial-pop 0.4s ease-out;
-}
-
-@keyframes dial-pop {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: scale(1.18); }
-}
-
-/* 船底下：按哪個鍵、進度（按對一次點起一朵） */
+/* 觸控：船底下、蠟燭的下面寫「點一下」（鍵盤的鍵帽畫在 canvas 上） */
 .dial .du {
   position: absolute;
   left: 0;
-  top: 5.1em;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.35em;
+  top: 6.4em;
   transform: translateX(-50%);
 }
 
 .dial kbd {
+  display: block;
   padding: 0.12em 0.7em 0.18em;
-  border: 1px solid #ff8a34;
-  border-radius: 0.3em;
-  background: linear-gradient(rgba(20, 4, 0, 0.9), rgba(74, 20, 2, 0.9));
-  box-shadow: 0 0 0.7em rgba(255, 86, 16, 0.55), inset 0 -0.25em 0.5em rgba(255, 104, 24, 0.4);
-  color: #ffe9bd;
+  border: 1px solid #fac864;
+  background: rgba(28, 15, 44, 0.92);
+  color: #fff1d2;
   font: inherit;
   font-size: max(0.68em, 12px);
   line-height: 1.2;
   white-space: nowrap;
-}
-
-/* 底下墊一塊暗的：瞳孔縮小以後，燒紅的邊會經過這裡 */
-.dial .drow {
-  margin: 0 -1.2em;
-  padding: 0 1.2em;
-  background: radial-gradient(closest-side, rgba(18, 4, 0, 0.9) 55%, transparent);
-}
-
-.dial .drow svg {
-  display: block;
-  width: 9.6em;
-  height: 1.42em;
-  overflow: visible;
-}
-
-.dial .dw {
-  fill: #7a2a0c;
-}
-
-.dial .dlit {
-  visibility: hidden;
-}
-
-.dial .dlit.on {
-  visibility: visible;
-}
-
-/* 剛點著的閃白、剛被吹熄的紅紅的多留一下：看得出加了多少、扣了多少 */
-.dial .dblink {
-  opacity: 0;
-}
-
-.dial .dblink.up {
-  fill: #fff;
-  animation: dial-lit 0.35s ease-out;
-}
-
-.dial .dblink.down {
-  fill: #ff2c14;
-  animation: dial-lit 0.7s ease-in;
-}
-
-@keyframes dial-lit {
-  from { opacity: 1; }
 }
 
 /* 第一次的說明：圈裡面、船的上面（圈的下面放不下：手機橫拿的時候會掉到畫面外面）；分三行才塞得進去 */
@@ -1847,58 +1686,24 @@ html[data-input="touch"] .menu-btn {
 }
 
 .dial .dt {
+  display: block;
   width: max-content;
   padding: 0.1em 0.8em 0.2em;
-  border-radius: 0.5em;
-  background: rgba(5, 2, 0, 0.66);
+  background: rgba(14, 5, 20, 0.78);
   white-space: pre-line;
   font-size: max(0.6em, 12px);
   line-height: 1.4;
   text-align: center;
-  color: #e6dcc6;
+  color: #fff1d2;
 }
 
 .dial .dt:empty {
   display: none;
 }
 
-.dial.good .dd {
-  fill: #ffd27a;
-  opacity: 1;
-}
-
-.dial.great .dd {
-  fill: #fff6de;
-}
-
-.dial.bad .dd {
-  fill: #ff2a14;
-  opacity: 1;
-}
-
-.dial.bad .df {
-  stroke: #ff2a14;
-}
-
 /* 滿了：整圈亮起來，跟著大眼睛一起往外衝，船從中間出去 */
 .dial.full {
   animation: dial-out 0.62s cubic-bezier(0.7, 0, 0.95, 0.4) forwards;
-}
-
-.dial.full .dd {
-  fill: #fff;
-  opacity: 1;
-}
-
-.dial.full .df {
-  stroke: #ffd27a;
-}
-
-.dial.full .dzone,
-.dial.full .dtr,
-.dial.full .dh,
-.dial.full kbd {
-  visibility: hidden;
 }
 
 @keyframes dial-out {
@@ -1907,22 +1712,9 @@ html[data-input="touch"] .menu-btn {
   to { opacity: 0; transform: scale(2.6); }
 }
 
-/* 沒解開：整圈變紅，往船身收起來（觸手跟著合起來） */
+/* 沒解開：整圈變紅，往船身收起來 */
 .dial.lost {
   animation: dial-lost 0.25s ease-in forwards;
-}
-
-.dial.lost .dd {
-  fill: #ff2c14;
-  opacity: 1;
-}
-
-.dial.lost .dzone,
-.dial.lost .dtr,
-.dial.lost .dh,
-.dial.lost .du,
-.dial.lost .dlit {
-  visibility: hidden;
 }
 
 @keyframes dial-lost {
@@ -1972,9 +1764,18 @@ html[data-input="touch"] .menu-btn {
   text-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
 }
 
+/* 一塊儀表：字的 canvas，上面蓋一張放大的光暈（一格一個像素），比字的那張大一圈 */
 .apn {
-  display: block;
+  position: relative;
   animation: panel-in 0.25s ease-out;
+}
+
+.apn canvas {
+  display: block;
+}
+
+.apn .halo {
+  position: absolute;
 }
 
 /* 軌道上的指針：自己一張，整張搬（ui/gauges.ts 的 Rail） */

@@ -21,8 +21,7 @@ import { type Grab, LINES, Solo, type Talk, TALK } from '../core/talk'
 import type { World } from '../core/world'
 import type { Sound } from '../platform/audio'
 import { bindTap, inputMode } from '../platform/input'
-import { anchorAbove, belowOf } from './keys'
-import type { Box } from './marks'
+import { type Box, Pin } from './marks'
 import { RuneEl, State } from './rune'
 import { h, setText } from './stage'
 import { FLASH, NoiseView, WaveView } from './tune-view'
@@ -76,8 +75,6 @@ interface Col {
   noisy: boolean
 }
 
-const scr = { x: 0, y: 0 }
-
 export class TalkScene {
   readonly el: HTMLElement
   /** 練習場的面板（?talk 才放進畫面） */
@@ -103,16 +100,11 @@ export class TalkScene {
   private readonly stats = h('span', { class: 'tstat' })
   private readonly soundBtn = h('button', { type: 'button' })
   private readonly sound: Sound
-  /** 不能蓋到的東西（據點那一行，sonar-scene.ts 設定）、它的下緣（跟 hPx 一起量） */
-  avoid: HTMLElement | null = null
-  private topPx = -Infinity
+  readonly pin: Pin
   // 上一格的樣子：換句、換階段才重排
   private serial = -1
   private form = -1
-  private hPx = 0
   private boxH = 0
-  private px = NaN
-  private py = NaN
   // 上一格響過的
   private hums = 0
   private grabs = 0
@@ -148,6 +140,7 @@ export class TalkScene {
     this.waveRow = h('div', { class: 'twrow empty' }, l, r, this.wave.el, up, down)
     this.inner = h('div', { class: 'in' }, this.how, this.waveRow, row)
     this.el = h('div', { class: 'keys talk empty', 'aria-hidden': 'true' }, this.inner)
+    this.pin = new Pin(this.el)
 
     const next = h('button', { type: 'button' }, '下一句 ▸')
     this.panel = h('div', { class: 'tpanel' }, next, this.soundBtn, this.stats)
@@ -386,21 +379,15 @@ export class TalkScene {
     this.shape(P * 2 + (waving ? 1 : 0), waving)
   }
 
-  /** 放在船的正上方；上面放不下就往下移（跟 keys.ts 一樣）。高度換階段、畫面大小變了才重量 */
+  /** 放在船的正上方；高度換階段、畫面大小變了才重量 */
   private place(w: World, box: Box): void {
     if (this.boxH !== box.h) {
       this.boxH = box.h
-      this.hPx = this.inner.offsetHeight
-      this.topPx = belowOf(this.avoid, this.el)
+      this.pin.measure(this.inner)
       this.wave.fit()
       for (const c of this.cols) if (c.noisy) c.noise.fit()
     }
-    anchorAbove(w, box, scr)
-    scr.y = Math.max(scr.y, Math.max(box.y, this.topPx) + this.hPx + 4)
-    if (scr.x === this.px && scr.y === this.py) return
-    this.px = scr.x
-    this.py = scr.y
-    this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
+    this.pin.above(w, box)
   }
 
   /** 觸控的燈按鈕：被牠抓著的時候手指按著才亮（平常是點一下開、再點一下關） */

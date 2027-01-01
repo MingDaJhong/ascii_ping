@@ -127,6 +127,7 @@ const SOUNDS: readonly [string, readonly [string, (s: Sound) => void][]][] = [
   ]],
   ['井主', [
     ['觸手撲過來', (s) => s.lash()],
+    ['四條觸手砸碎船', (s) => s.smash()],
     ['項鍊斷掉', (s) => s.beads()],
     ['拿走缺的眼睛', (s) => s.pluck()],
     ['小孩叫（撞到岩壁）', (s) => s.whine()],

@@ -1,41 +1,55 @@
 /**
  * 解夢的時候船後面的東西：一顆燒著的大眼睛（跟井主頭上那顆火眼睛是同一種）。
  * 船在正中間，從頭到尾都在眼睛前面（結束的時候才接得到被拍碎、被放走）；井主的觸手也在前面。
- * 圍著船的轉盤是網頁的元件（ui/lord-mark.ts 的 DreamDial），也是火。
+ * 圍著船的轉盤是網頁的元件（ui/dream-dial.ts），也是火。
  *
  *   眼皮   外面的世界像紙一樣從中間一條縫燒開，越燒越快，在船後面蓋住整個畫面；沒解開的話，船被拍碎以後闔上（Lord.veil）
  *   瞳孔   正中間全黑的一塊，一開始整艘船和轉盤都在裡面；邊上一圈燒紅的
  *   火     一圈火舌從轉盤外面往外竄，越外面越往上彎（火往上燒），前後四層，長短、疏密都不一樣；火星越飛越快。
  *          瞳孔縮到轉盤裡面以後，轉盤底下只有暗暗的火（轉盤要看得清楚），外面照樣燒得最旺
- *   時間   越少瞳孔縮得越小、火燒得越快、越長、越紅：不用另外畫倒數
+ *   時間   越少瞳孔縮得越小、火越紅：不用另外畫倒數。時間越少、越接近解開，火都燒得越大、越快（Lord.blaze）
  *   解開   整顆眼睛越來越快放大，船衝過瞳孔，四周全黑，然後世界慢慢亮回來（Lord.zoom）
  *
  * 以前是左右對稱的毛，外面一塊一塊彩色的方塊拼成隧道：使用者說像萬花筒。所以不要左右對稱、不要一塊一塊的花色：
  * 顏色只照溫度排（燙的白、黃，再來橘、紅）。
  *
  * 外面的世界全黑了以後（DreamFrame.dark）就不畫了，只剩船、氣泡、觸手和這顆眼睛。
+ *
+ * 火很重：每個取樣點都要算好幾層。CPU 版整張算完 1× 要十幾毫秒、2.5× 要七十幾毫秒，一秒只剩 10 格，轉盤的指針就抓不準了。
+ * 轉盤優先（使用者決定的），所以玩的時候省著算（draw 的 lean）：一格只換一截火，其他的用前幾格算好的，火一秒大約換 15～30 次；
+ * 船、觸手、眼皮、轉盤還是每一格都動
  * 只照取樣點在畫面的哪裡算，跟世界的座標沒有關係。CPU 版在這裡，GPU 版是 platform/gpu/glsl.ts 的 DREAM_AT：公式要一樣
  */
 import { type Field, OBJ, SX, SY } from '../field'
 import { MAT } from '../grid'
-import { hash2, smoothstep, vnoise2 } from '../noise'
+import { hash2, smoothstep, TAU, vnoise2 } from '../noise'
 import type { World } from '../world'
 import { DARK, ZOOM } from './lord'
 
-const TAU = Math.PI * 2
+/** 在眼皮裡面多深以內是邊：越靠近邊越暗、最邊上燒得紅紅的（glsl.ts 一樣；要比 DR.CHAR 大，更裡面的才不用算參差的邊） */
+const LID_EDGE = 0.3
 /** 按錯的時候畫面震幾個取樣點（整數：離中間多遠的表才不用重算） */
 const SHAKE = 5
+/**
+ * 省著算：取樣點超過 LEAN_FINE 個的話，左右、上下都隔一個算一個，中間的取平均（格子夠細，看不出來）；一格最多算 LEAN_N 個。
+ * 停了 LEAN_GAP 秒以上（下一次做夢、換到這種畫質）、整顆放大超過 LEAN_ZOOM 倍（衝過瞳孔）：前幾格的不能用，一格算完
+ */
+const LEAN_FINE = 200000
+const LEAN_N = 48000
+const LEAN_GAP = 0.5
+const LEAN_ZOOM = 1.2
 
 /** 長度的單位：幾公尺算 1（平常的畫面短邊的一半）。照公尺算，手機直拿的時候眼睛跟船也是一樣的比例 */
 export const EYE_M = 29.25
 
 /**
  * 火舌的根在離中間多遠（瞳孔縮得更小也不跟進去）、一般的火燒到多遠；越外面往上彎多少；流多快（乘 Lord.flow）；生氣的時候長幾成；
+ * 整片火多大（夢剛開始、最激烈的時候，Lord.blaze）；
  * 眼睛裡面（轉盤底下）的火剩幾成亮、從多遠到多遠亮回來；從多遠到多遠越來越容易斷；一絲一絲從多暗到多亮；
  * 瞳孔的邊參差多少；眼皮燒開的邊參差多少；雜訊的種子
  */
 export const DR = {
-  ROOT: 0.8, OUT: 1.62, RISE: 0.6, FLOW: 2, WILD: 0.4,
+  ROOT: 0.8, OUT: 1.62, RISE: 0.6, FLOW: 2, WILD: 0.4, SIZE: [0.6, 1.7],
   DIM: 0.42, SHADE: [0.76, 0.92], TORN: [0.15, 0.9], LIT: [0.12, 0.85], RIM: 0.05, CHAR: 0.2, SEED: 640,
 } as const
 /** 三種雜訊，轉一圈各有幾格（要整數，正下方才接得起來）、往外的方向一格多長、流多快：大的把火舌推歪推斷、中的是一束一束、細的是一絲一絲 */
@@ -83,8 +97,12 @@ export class DreamFrame {
   pupil = 0
   flow = 0
   rage = 0
+  /** 火燒多大（DR.SIZE） */
+  size = 1
   /** 整顆放大幾倍 */
   zoom = 1
+  /** 世界的時間 */
+  t = 0
 }
 
 /** 畫面寬 SW、高 SH 個取樣點 */
@@ -92,6 +110,7 @@ export function dreamOf(w: World, SW: number, SH: number, D: DreamFrame): DreamF
   const L = w.level?.lord
   D.on = L !== undefined && L !== null && L.veil > 0
   D.dark = D.full = false
+  D.t = w.t
   if (!L || !D.on) return D
   // 按錯震一下（跟世界的震動同一個 jolt）
   const j = SHAKE * Math.min(1, w.jolt)
@@ -113,6 +132,7 @@ export function dreamOf(w: World, SW: number, SH: number, D: DreamFrame): DreamF
   D.pupil = L.pupil
   D.flow = L.flow
   D.rage = L.rage
+  D.size = DR.SIZE[0] + (DR.SIZE[1] - DR.SIZE[0]) * L.blaze
   return D
 }
 
@@ -185,15 +205,23 @@ export class DreamSkin {
   private ang = new Float32Array(0)
   private PW = 0
   private pu = 0
+  /** 省著算的火：多亮、什麼顏色（跟 rad 一樣大）；上一次換的是第幾截、什麼時候 */
+  private keepV = new Float32Array(0)
+  private keepM = new Uint8Array(0)
+  private band = 0
+  private bandT = NaN
   private readonly curl = new RingNoise(CURL[0], DR.SEED)
   private readonly wisp = new RingNoise(WISP[0], DR.SEED + 2)
   private readonly hair = new RingNoise(HAIR[0], DR.SEED + 1)
   /** 這一格每一條火舌多長（的倒數）；每個方向的火舌擠到旁邊多少（疏密不一樣） */
   private readonly tall = TONGUES.map(([n]) => new Float32Array(n))
   private readonly bunch = new Float32Array(NB + 1)
-  /** 這一格火舌的根在離中間多遠、到 OUT 多長（的倒數） */
+  /** 這一格火舌的根在離中間多遠、到 OUT 多長（的倒數）；整顆放大幾倍（的倒數、對數）；瞳孔裡面多亮 */
   private root = 1
   private reach = 1
+  private iz = 1
+  private lz = 0
+  private glow = 0
   /** 上一格火星的亂數 */
   private kx = NaN
   private ky = NaN
@@ -220,20 +248,19 @@ export class DreamSkin {
         this.ang[k] = Math.atan2(X, Y)
       }
     }
+    this.bandT = NaN
   }
 
-  /** 畫在船、觸手的後面，別的東西的前面（外面的世界順便變暗）。每一格要先用 dreamOf 算好 frame */
-  draw(f: Field): void {
+  /** 畫在船、觸手的後面，別的東西的前面（外面的世界順便變暗）。每一格要先用 dreamOf 算好 frame。lean：火省著算（見檔頭） */
+  draw(f: Field, lean = false): void {
     const D = this.frame
     const { W, H, SW, sv, sm, so, sr, glyph, alt } = f
     const SH = H * SY
     this.polar(SW, SH, D.u)
-    const { rad, log, ang, PW } = this
-    const { full, pupil, zoom } = D
+    const { PW } = this
+    const { full, dark } = D
     const flow = DR.FLOW * D.flow
-    const iz = 1 / zoom
-    const lz = Math.log(zoom)
-    const wild = 1 + DR.WILD * D.rage
+    const wild = (1 + DR.WILD * D.rage) * D.size
     for (let l = 0; l < TONGUES.length; l++) {
       const [n, len, rate] = TONGUES[l]
       const seed = DR.SEED + 10 + 2 * l
@@ -247,8 +274,11 @@ export class DreamSkin {
         T[k] = 1 / (len * wild * (0.25 + 0.2 * q + 0.95 * q * q))
       }
     }
-    this.root = Math.max(pupil, DR.ROOT)
+    this.root = Math.max(D.pupil, DR.ROOT)
     this.reach = 1 / (DR.OUT - this.root)
+    this.iz = 1 / D.zoom
+    this.lz = Math.log(D.zoom)
+    this.glow = 0.16 + 0.5 * D.rage
     const { bunch } = this
     for (let k = 0; k <= NB; k++) {
       const a = (k / NB - 0.5) * TAU
@@ -257,32 +287,46 @@ export class DreamSkin {
     // 震的時候整張圖移開整數個取樣點
     const di = D.cx - SW / 2
     const dj = D.cy - SH / 2
-    const glow = 0.16 + 0.5 * D.rage
-    for (let j = 0, k = 0; j < SH; j++) {
+    if (lean) this.some(SW * SH, flow)
+    const { keepV, keepM } = this
+    for (let j = 0; j < SH; j++) {
       const Y = (D.cy - j - 0.5) / D.u
-      let p = (j + SHAKE - dj) * PW + SHAKE - di
-      for (let i = 0; i < SW; i++, k++, p++) {
+      // 這一列中間離眼皮的邊夠遠（LID_EDGE）的那一段：不用一個一個問，省著算的時候照抄就好
+      const far = full ? Infinity : D.u * Math.sqrt(Math.max(0, (1 - (Math.abs(Y) + LID_EDGE) / D.lid) / D.kx))
+      const i0 = Math.max(0, Math.ceil(D.cx - 0.5 - far))
+      const i1 = Math.min(SW, Math.floor(D.cx - 0.5 + far) + 1)
+      const row = (j + SHAKE - dj) * PW + SHAKE - di
+      for (let i = 0; i < SW; i++) {
+        if (lean && i === i0 && i0 < i1) {
+          for (let k = j * SW + i0, p = row + i0, end = j * SW + i1; k < end; k++, p++) {
+            if (so[k] === OBJ.SUB || so[k] === OBJ.LORD) continue
+            sv[k] = keepV[p]
+            sm[k] = keepM[p]
+            // 外面全黑了以後本來就都是海水
+            if (dark) continue
+            so[k] = OBJ.WATER
+            sr[k] = 0
+          }
+          i = i1 - 1
+          continue
+        }
+        const k = j * SW + i
         if (so[k] === OBJ.SUB || so[k] === OBJ.LORD) continue
         const X = (i + 0.5 - D.cx) / D.u
-        const h = full ? 1 : this.open(X, Y)
+        const h = i >= i0 && i < i1 ? 1 : this.open(X, Y)
         if (h <= 0) {
           sv[k] *= D.dim
           continue
         }
         so[k] = OBJ.WATER
         sr[k] = 0
-        const r = rad[p] * iz
-        if (r < pupil - 0.5 * DR.RIM) {
-          // 瞳孔裡面：只有靠近邊的地方透一點紅光
-          sv[k] = glow * Math.exp(9 * (r - pupil))
-          sm[k] = MAT.BEAST_IRIS
-        } else {
-          const q = 1 / rad[p]
-          this.fire(k, sv, sm, r, log[p] - lz, ang[p], X * q, Y * q, flow, glow)
-        }
+        if (lean) {
+          sv[k] = keepV[row + i]
+          sm[k] = keepM[row + i]
+        } else this.spot(k, sv, sm, row + i, X, Y, flow)
         // 眼皮的邊：燒得紅紅的
-        if (h < 0.3) {
-          sv[k] *= smoothstep(0, 0.3, h)
+        if (h < LID_EDGE) {
+          sv[k] *= smoothstep(0, LID_EDGE, h)
           if (h < 0.05) {
             sm[k] = h < 0.02 ? MAT.LAVA : MAT.BEAST_IRIS
             sv[k] = 0.95 * (1 - h / 0.05)
@@ -291,13 +335,66 @@ export class DreamSkin {
       }
     }
     // 蓋住的格子：不要再畫魚、氣泡、千眼的圓點（世界全黑以後本來就沒有）
-    if (D.dark) return
+    if (dark) return
     for (let j = 0, q = 0; j < H; j++) {
       const Y = (D.cy - j * SY - SY / 2) / D.u
       for (let i = 0; i < W; i++, q++) {
         if (this.open((i * SX + SX / 2 - D.cx) / D.u, Y) <= 0) continue
         glyph[q] = 0
         if (alt !== null) alt[q] = 0
+      }
+    }
+  }
+
+  /** 第 p 個方向、遠近（rad 那幾張表的）的眼睛，寫到第 k 個。離中間左右 X、上下 Y */
+  private spot(k: number, sv: Float32Array, sm: Uint8Array, p: number, X: number, Y: number, flow: number): void {
+    const { rad, log, ang, glow } = this
+    const { pupil } = this.frame
+    const r = rad[p] * this.iz
+    if (r < pupil - 0.5 * DR.RIM) {
+      // 瞳孔裡面：只有靠近邊的地方透一點紅光
+      sv[k] = glow * Math.exp(9 * (r - pupil))
+      sm[k] = MAT.BEAST_IRIS
+      return
+    }
+    const q = 1 / rad[p]
+    this.fire(k, sv, sm, r, log[p] - this.lz, ang[p], X * q, Y * q, flow, glow)
+  }
+
+  /** 省著算：從上到下輪流，這一格換一截（畫面有 n 個取樣點），放在 keepV、keepM */
+  private some(n: number, flow: number): void {
+    const { PW, rad } = this
+    const { u, t, zoom } = this.frame
+    const PH = rad.length / PW
+    if (this.keepV.length !== rad.length) {
+      this.keepV = new Float32Array(rad.length)
+      this.keepM = new Uint8Array(rad.length)
+    }
+    const { keepV, keepM } = this
+    const step = n > LEAN_FINE ? 2 : 1
+    const fresh = !(Math.abs(t - this.bandT) < LEAN_GAP)
+    const parts = fresh || zoom > LEAN_ZOOM ? 1 : Math.ceil(n / (step * step * LEAN_N))
+    this.bandT = t
+    this.band = (this.band + 1) % parts
+    const from = 2 * Math.round((PH * this.band) / parts / 2)
+    const to = 2 * Math.round((PH * (this.band + 1)) / parts / 2)
+    for (let j = from; j < to; j += step) {
+      const Y = (PH / 2 - j - 0.5) / u
+      for (let i = 0, p = j * PW; i < PW; i += step, p += step) this.spot(p, keepV, keepM, p, (i + 0.5 - PW / 2) / u, Y, flow)
+    }
+    if (step === 1) return
+    // 隔一個算一個：先補左右中間的，再補上下中間的。最右邊、最下面沒有下一個，跟前一個一樣
+    for (let j = from; j < to; j += 2) {
+      for (let p = j * PW + 1, end = (j + 1) * PW; p < end; p += 2) {
+        keepV[p] = p + 1 < end ? 0.5 * (keepV[p - 1] + keepV[p + 1]) : keepV[p - 1]
+        keepM[p] = keepM[p - 1]
+      }
+    }
+    for (let j = from; j < to; j += 2) {
+      const next = j + 2 < PH ? 2 * PW : 0
+      for (let p = j * PW, end = p + PW; p < end; p++) {
+        keepV[p + PW] = 0.5 * (keepV[p] + keepV[p + next])
+        keepM[p + PW] = keepM[p]
       }
     }
   }

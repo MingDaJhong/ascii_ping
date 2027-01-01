@@ -51,8 +51,6 @@ import { LordSkin } from './level/lordskin'
 import { YiwenSkin } from './level/yiwenskin'
 import type { World } from './world'
 
-const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
-
 export const VIEW_AREA = 6400
 export const VIEW_MIN = 44
 export const VIEW_MAX = 132
@@ -254,7 +252,7 @@ function lumeIn(L: Lume, x: number, y: number): number {
 /**
  * 岩石表面 (x, y)（離表面 ds，負的；地形格 ca、cb）發光的路標多亮；負的是育嬰房的黏液（亮度是絕對值，顏色不一樣）。lk：lumeK(dark)
  */
-export function lumeAt(E: EnvFrame, x: number, y: number, ds: number, ca: number, cb: number, t: number, lk: number): number {
+function lumeAt(E: EnvFrame, x: number, y: number, ds: number, ca: number, cb: number, t: number, lk: number): number {
   let w = 0
   let kin = 0
   for (let n = 0; n < E.nLume; n++) {
@@ -282,12 +280,12 @@ export function lumeAt(E: EnvFrame, x: number, y: number, ds: number, ca: number
 }
 
 /** 育嬰房整條一起呼吸：現在多亮（lk：lumeK(dark)） */
-export function nestK(t: number, lk: number): number {
+function nestK(t: number, lk: number): number {
   return NEST.V * (NEST_K[0] + NEST_K[1] * lk) * (1 - NEST.BREATH[1] + NEST.BREATH[1] * Math.sin(NEST.BREATH[0] * t))
 }
 
 /** 育嬰房的海水 (x, y) 多亮：光暈、岩壁上長出來的觸鬚。ds：離岩壁多遠；nx、ny：最近的岩壁朝哪裡；nk：nestK() */
-export function kelpAt(E: EnvFrame, x: number, y: number, ds: number, nx: number, ny: number, t: number, nk: number, mps: number): number {
+function kelpAt(E: EnvFrame, x: number, y: number, ds: number, nx: number, ny: number, t: number, nk: number, mps: number): number {
   if (ds >= NEST.HALO) return 0
   let kin = 0
   for (let n = 0; n < E.nLume; n++) if (E.lumes[n].kin! > 0) kin = Math.max(kin, lumeIn(E.lumes[n], x, y) * E.lumes[n].kin!)
@@ -334,18 +332,24 @@ export const EMI_LINES = 3
 export const EMI_HZ = 20
 
 /** 第 k 條波浪線在畫面比例 X 的高度（0～1，往下）。e：電波紋多強（晃得多大） */
-export function emiLineY(X: number, k: number, t: number, e: number): number {
+function emiLineY(X: number, k: number, t: number, e: number): number {
   const yk = 0.17 + 0.37 * k + t * (0.09 + 0.04 * k)
   return yk - Math.floor(yk) + (0.012 + 0.025 * k) * (0.5 + e) * Math.sin(X * (14 + 9 * k) + t * (6 + 3 * k))
 }
 
-/** 畫面四周暗多少：第 (i, j) 格乘上這個（W × H 格） */
-export function vignette(i: number, j: number, W: number, H: number): number {
-  const nx = ((i + 0.5) / W) * 2 - 1
-  const ny = ((j + 0.5) / H) * 2 - 1
-  const r2 = (nx * nx + ny * ny) * 0.5
-  const t = Math.max(0, Math.min(1, (r2 - 0.35) / 0.65))
-  return 1 - VIGNETTE * t * t * (3 - 2 * t)
+/** 畫面四周暗多少：每一格乘上這個（W × H 格） */
+function vignette(W: number, H: number): Float32Array {
+  const out = new Float32Array(W * H)
+  for (let j = 0, q = 0; j < H; j++) {
+    const ny = ((j + 0.5) / H) * 2 - 1
+    for (let i = 0; i < W; i++, q++) {
+      const nx = ((i + 0.5) / W) * 2 - 1
+      const r2 = (nx * nx + ny * ny) * 0.5
+      const t = Math.max(0, Math.min(1, (r2 - 0.35) / 0.65))
+      out[q] = 1 - VIGNETTE * t * t * (3 - 2 * t)
+    }
+  }
+  return out
 }
 
 export function viewOf(w: World, W: number, H: number, out: View): View {
@@ -424,6 +428,8 @@ function beamBox(aim: Aim, v: View, W: number, H: number, out: Float64Array): vo
 
 export class Renderer {
   field: Field = makeField(1, 1)
+  /** 玩的時候打開：解夢背後的火省著算（level/dreamskin.ts），轉盤才跟得上。比對、量時間、終端機的圖都要算完整的，所以平常是關的 */
+  lean = false
   /** 試作的怪物：造型預覽（?beast）。只有 CPU 版畫得出來 */
   show: { draw(f: Field, x0: number, y0: number, mps: number, beam: Float32Array, w: World): void } | null = null
   /** 千眼（level/eyeskin.ts） */
@@ -465,9 +471,10 @@ export class Renderer {
   /** 每一格從火山口散開來的黑煙蓋滿多少、在盆地上面的豎井裡多濃（跟霧一起算：雜訊、水域的權重共用） */
   private envSpread = new Float32Array(1)
   private envChim = new Float32Array(1)
-  // overlay 一列格子用的：碎屑碰不碰得到、四周的暗
+  /** 四周的暗（vignette；畫面大小變了才重算） */
+  private vig: Float32Array = new Float32Array(1)
+  // overlay 一列格子用的：碎屑碰不碰得到、碎屑的狀況、聲納看得到的東西
   private cellFloe = new Uint8Array(1)
-  private cellVig = new Float32Array(1)
   private floeRow = new FloeCells(1)
   private acRow = new Uint8Array(1)
   /** 過載斷電的電波紋：每一欄每條波浪線的高度（emi 用；欄數變了才重配） */
@@ -498,10 +505,8 @@ export class Renderer {
       this.wallB = new Float32Array(W * H)
       this.envSpread = new Float32Array(W * H)
       this.envChim = new Float32Array(W * H)
-    }
-    if (this.cellVig.length !== W) {
+      this.vig = vignette(W, H)
       this.cellFloe = new Uint8Array(W)
-      this.cellVig = new Float32Array(W)
       this.floeRow = new FloeCells(W)
       this.acRow = new Uint8Array(W * SX)
     }
@@ -512,7 +517,7 @@ export class Renderer {
     this.x0 = v.x0
     this.y0 = v.y0
     const E = envOf(w, v, W, H, this.env)
-    this.lapT = now()
+    this.lapT = performance.now()
     const D = dreamOf(w, f.SW, H * SY, this.dream.frame)
     f.glyph.fill(0)
     f.solid.fill(0)
@@ -526,9 +531,9 @@ export class Renderer {
       f.alt?.fill(0)
       this.lightBeam(w)
       this.sub(w)
-      this.dream.draw(f)
+      this.dream.draw(f, this.lean)
       this.bubbles(w)
-      this.lord.draw(f, w, this.x0, this.y0, this.mps, this.beam)
+      this.lord.draw(f, w, this.x0, this.y0, this.mps, this.beam, true)
       if (w.emi > 0) this.emi(w.emi, w.t)
       resolve(f)
       this.lap(5)
@@ -572,7 +577,7 @@ export class Renderer {
     if (E.smoky) this.smoke()
     if (E.on) this.overlay()
     if (E.walled) this.wall()
-    if (D.on) this.dream.draw(f)
+    if (D.on) this.dream.draw(f, this.lean)
     const em = w.emi
     if (em > 0) this.emi(em, w.t)
     resolve(f)
@@ -586,7 +591,7 @@ export class Renderer {
 
   /** 第 k 步做完了：記下從上一步到現在花多久 */
   private lap(k: number): void {
-    const t = now()
+    const t = performance.now()
     this.times[k] = this.times[k] * 0.9 + (t - this.lapT) * 0.1
     this.lapT = t
   }
@@ -716,6 +721,23 @@ export class Renderer {
     }
   }
 
+  /** 第 j 列格子的每一排取樣點一樣 */
+  private sdfRows(j: number): void {
+    const { rowJ, rowB, rowT, rowNJ, rowN } = this
+    for (let sy = 0; sy < SY; sy++) {
+      const y = this.y0 - (j * SY + sy + 0.5) * this.mps
+      const fy = (y - Y0) / TEX - 0.5
+      const g = Math.floor(fy)
+      const gj = Math.floor(g / CHUNK_H)
+      rowJ[sy] = gj
+      rowB[sy] = (g - gj * CHUNK_H) * STRIDE
+      rowT[sy] = fy - g
+      const n = Math.floor((y - Y0) / TEX)
+      rowNJ[sy] = Math.floor(n / CHUNK_H)
+      rowN[sy] = n
+    }
+  }
+
   // ── 2. 海水、岩石 ────────────────────────────────────────────────
   private base(w: World): void {
     const { field: f, beamRock, haze, lampX, lampY, env: E, lava } = this
@@ -763,18 +785,7 @@ export class Renderer {
       const yc = this.y0 - (j * SY + SY / 2) * mps
       // 整格都是海水的格子（有電漿的話還要離岩壁 PL_R 以上）：離岩壁 d 公尺的話，往右 0.8 d 公尺以內一定也是，直接跳過（不用每格查距離）
       let clearTo = -1
-      for (let sy = 0; sy < SY; sy++) {
-        const y = this.y0 - (j * SY + sy + 0.5) * mps
-        const fy = (y - Y0) / TEX - 0.5
-        const g = Math.floor(fy)
-        const gj = Math.floor(g / CHUNK_H)
-        rowJ[sy] = gj
-        rowB[sy] = (g - gj * CHUNK_H) * STRIDE
-        rowT[sy] = fy - g
-        const n = Math.floor((y - Y0) / TEX)
-        rowNJ[sy] = Math.floor(n / CHUNK_H)
-        rowN[sy] = n
-      }
+      this.sdfRows(j)
       for (let i = 0; i < W; i++) {
         const q = j * W + i
         const s0 = j * SY * SW + i * SX
@@ -824,42 +835,9 @@ export class Renderer {
             if (ds >= 0) {
               sv[k] = wv
               sm[k] = wm
-              if (ds < glowR) {
-                const kk = Math.floor(x / CHUNK_M)
-                const jj = rowNJ[sy]
-                if (kk !== ck || jj !== cj) {
-                  ck = kk
-                  cj = jj
-                  ch = terrain.has(kk, jj) ? terrain.chunk(kk, jj) : null
-                  echo = ch !== null && ch.echoA.length > 0
-                }
-                if (!ch) continue
-                const o = (rowN[sy] - jj * CHUNK_H) * STRIDE + colN[c]
-                if (E.nest) {
-                  const g = kelpAt(E, x, y, ds, ch.nx[o], ch.ny[o], t, nk, mps)
-                  if (g > 0.01) {
-                    sv[k] = wv + g
-                    if (g > wv * 0.6) sm[k] = MAT.BEAST_GLOW
-                    continue
-                  }
-                }
-                // 電漿（帶電的礦石外面 PL_R 公尺以內的海水，這一格的岩石種類也是帶電的）
-                if (ds >= plR || ch.mat[o] !== TMAT.CHARGE) continue
-                const z = 1 - ds / PL_R
-                const n1 = zPl1.at(x * PL_K + plA, y * PL_K, 73)
-                const n2 = zPl2.at(x * PL_K, y * PL_K - plA, 79)
-                const dv = Math.abs(n1 + n2 - 1)
-                const fl = 0.6 + 0.4 * Math.sin(t * PL_FLICK + n1 * 11)
-                const near = chgNear(x - sp.x, y - sp.y, spc, sps)
-                const pv = ((dv < plW ? PL_V * (1 - dv / plW) : 0) * z + PL_BASE * z * z * z) * fl * (1 + CHG_NEAR_K * near)
-                if (pv > 0.03) {
-                  sv[k] = wv + pv
-                  if (pv > wv * 0.6) sm[k] = pv > PL_HOT ? MAT.ZAP : MAT.PLASMA
-                }
-              }
-              continue
+              if (ds >= glowR) continue
             }
-            // 岩石：回波記憶（最近的一格）
+            // 岩石的種類、回波記憶（最近的一格）在哪一塊
             const kk = Math.floor(x / CHUNK_M)
             const jj = rowNJ[sy]
             if (kk !== ck || jj !== cj) {
@@ -867,6 +845,33 @@ export class Renderer {
               cj = jj
               ch = terrain.has(kk, jj) ? terrain.chunk(kk, jj) : null
               echo = ch !== null && ch.echoA.length > 0
+            }
+            if (ds >= 0) {
+              // 海水：岩壁外面那圈光（育嬰房、帶電的礦石）
+              if (!ch) continue
+              const o = (rowN[sy] - jj * CHUNK_H) * STRIDE + colN[c]
+              if (E.nest) {
+                const g = kelpAt(E, x, y, ds, ch.nx[o], ch.ny[o], t, nk, mps)
+                if (g > 0.01) {
+                  sv[k] = wv + g
+                  if (g > wv * 0.6) sm[k] = MAT.BEAST_GLOW
+                  continue
+                }
+              }
+              // 電漿（帶電的礦石外面 PL_R 公尺以內的海水，這一格的岩石種類也是帶電的）
+              if (ds >= plR || ch.mat[o] !== TMAT.CHARGE) continue
+              const z = 1 - ds / PL_R
+              const n1 = zPl1.at(x * PL_K + plA, y * PL_K, 73)
+              const n2 = zPl2.at(x * PL_K, y * PL_K - plA, 79)
+              const dv = Math.abs(n1 + n2 - 1)
+              const fl = 0.6 + 0.4 * Math.sin(t * PL_FLICK + n1 * 11)
+              const near = chgNear(x - sp.x, y - sp.y, spc, sps)
+              const pv = ((dv < plW ? PL_V * (1 - dv / plW) : 0) * z + PL_BASE * z * z * z) * fl * (1 + CHG_NEAR_K * near)
+              if (pv > 0.03) {
+                sv[k] = wv + pv
+                if (pv > wv * 0.6) sm[k] = pv > PL_HOT ? MAT.ZAP : MAT.PLASMA
+              }
+              continue
             }
             let ev = 0
             let age = 1e9
@@ -1745,7 +1750,7 @@ export class Renderer {
   private overlay(): void {
     const { field: f, env: E } = this
     const { W, H, SW, sv, sm, so } = f
-    const { envM, envA, envV, envMat, envShaft, cellFloe, cellVig, floeRow, acRow } = this
+    const { envM, envA, envV, envMat, envShaft, cellFloe, floeRow, acRow, vig } = this
     const mps = this.mps
     const cw = SX * mps
     const ch = SY * mps
@@ -1758,7 +1763,6 @@ export class Renderer {
       const yc = this.y0 - (j + 0.5) * ch
       let any = false
       for (let i = 0; i < W; i++) {
-        cellVig[i] = vignette(i, j, W, H)
         // 碎屑：每一格看一次（floeCell 記下這一格每塊碎屑的狀況）
         const on = floes && floeCell(E, this.x0 + (i + 0.5) * cw, yc, half, floeRow, i)
         cellFloe[i] = on ? 1 : 0
@@ -1773,14 +1777,14 @@ export class Renderer {
           const shaft = envShaft[q]
           const floe = cellFloe[i] === 1
           // 有碎屑的格子先不乘四周的暗（floes 疊完碎屑再乘）
-          const vig = floe ? 1 : cellVig[i]
+          const vg = floe ? 1 : vig[q]
           if (m === 0 && fv === 0 && shaft === 0) {
             if (floe) {
               acRow[i * SX] = ACOUSTIC[sm[k]]
               acRow[i * SX + 1] = ACOUSTIC[sm[k + 1]]
             } else {
-              sv[k] *= vig
-              sv[k + 1] *= vig
+              sv[k] *= vg
+              sv[k + 1] *= vg
             }
             k += SX
             continue
@@ -1801,23 +1805,23 @@ export class Renderer {
             }
             v *= ac === 1 ? keepA : keepM
             if (fv > v) sm[k] = fm
-            sv[k] = (v + fv) * vig
+            sv[k] = (v + fv) * vg
           }
         }
-        if (any) this.floes(jj)
+        if (any) this.floes(jj, q0)
       }
     }
   }
 
   /** 第 jj 列取樣點：碰得到碎屑的格子疊上碎屑（聲納看到的東西擋得比較少），再乘四周的暗 */
-  private floes(jj: number): void {
-    const { field: f, env: E, fh, cellFloe, cellVig, floeRow, acRow } = this
+  private floes(jj: number, q0: number): void {
+    const { field: f, env: E, fh, cellFloe, floeRow, acRow } = this
     const { W, SW, sv, sm } = f
     const mps = this.mps
     const y = this.y0 - (jj + 0.5) * mps
     for (let i = 0; i < W; i++) {
       if (cellFloe[i] !== 1) continue
-      const vig = cellVig[i]
+      const vig = this.vig[q0 + i]
       for (let sx = 0; sx < SX; sx++) {
         const k = jj * SW + i * SX + sx
         let v = sv[k]
@@ -1834,13 +1838,10 @@ export class Renderer {
 
   /** 前景的冰牆（level/icewall.ts）：先算每一格離洞緣幾公尺，再一列一列疊上去 */
   private wall(): void {
-    const { field: f, env: E, wallF, wallB, beam, cellVig, mps, y0 } = this
+    const { field: f, env: E, wallF, wallB, beam, vig, mps, y0 } = this
     const { W, H } = f
     wallCells(E, W, H, mps, y0, wallF, wallB)
-    for (let j = 0; j < H; j++) {
-      for (let i = 0; i < W; i++) cellVig[i] = vignette(i, j, W, H)
-      wallOver(E, f, j, wallF, wallB, beam, cellVig)
-    }
+    for (let j = 0; j < H; j++) wallOver(E, f, j, wallF, wallB, beam, vig)
   }
 
   // ── 6. 氣泡 ─────────────────────────────────────────────────────

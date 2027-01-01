@@ -6,7 +6,7 @@
 const KX = 0x27d4eb2d
 const KY = 0x165667b1
 const KS = 0x9e3779b1
-const mix = (h: number): number => {
+const stir = (h: number): number => {
   h = Math.imul(h ^ (h >>> 15), 0x85ebca6b)
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
   return h ^ (h >>> 16)
@@ -14,7 +14,7 @@ const mix = (h: number): number => {
 
 /** 整數座標 → 32 位元的雜湊（每一位元都攪得夠亂） */
 export function hashInt(x: number, y: number, seed: number): number {
-  return mix(Math.imul(x | 0, KX) ^ Math.imul(y | 0, KY) ^ Math.imul(seed | 0, KS)) >>> 0
+  return stir(Math.imul(x | 0, KX) ^ Math.imul(y | 0, KY) ^ Math.imul(seed | 0, KS)) >>> 0
 }
 
 /** 整數座標 → [0, 1) */
@@ -134,7 +134,7 @@ for (let k = 0; k < 16; k++) {
 }
 
 /** 二維的梯度雜訊（Perlin），大約 -1～1：地形用（值雜訊看得出格子的方向，梯度雜訊比較像自然的形狀） */
-export function gnoise2(x: number, y: number, seed: number): number {
+function gnoise2(x: number, y: number, seed: number): number {
   const xi = Math.floor(x)
   const yi = Math.floor(y)
   const fx = x - xi
@@ -146,10 +146,10 @@ export function gnoise2(x: number, y: number, seed: number): number {
   const s = Math.imul(seed, KS)
   const a = y0 ^ s
   const b = (y0 + KY) ^ s
-  const g00 = mix(x0 ^ a) & 15
-  const g10 = mix(x1 ^ a) & 15
-  const g01 = mix(x0 ^ b) & 15
-  const g11 = mix(x1 ^ b) & 15
+  const g00 = stir(x0 ^ a) & 15
+  const g10 = stir(x1 ^ a) & 15
+  const g01 = stir(x0 ^ b) & 15
+  const g11 = stir(x1 ^ b) & 15
   const n00 = GX[g00] * fx + GY[g00] * fy
   const n10 = GX[g10] * (fx - 1) + GY[g10] * fy
   const n01 = GX[g01] * fx + GY[g01] * (fy - 1)
@@ -190,8 +190,105 @@ export function fbm2(x: number, y: number, octaves: number, seed: number): numbe
   return sum / norm
 }
 
+/** Fbm 一層幾個數字：0 左右的內插、1～4 四個角「方向 × 離那個角左右多遠」、5～8 四個角的方向的上下那一份 */
+const FBM_ROW = 9
+
+/**
+ * fbm2 加快取（算出來一模一樣，道理跟 VNoise 一樣）：地形一欄一欄往上算，連續幾十點都在同一個雜訊格子裡，
+ * 四個角的雜湊、只跟左右有關的那一半不用每一點重算。一種雜訊用一個（層數、種子固定）
+ */
+export class Fbm {
+  private x = NaN
+  /** 每一層：在第幾個雜訊格子、離左邊多遠 */
+  private readonly xi: Float64Array
+  private readonly yi: Float64Array
+  private readonly fx: Float64Array
+  private readonly s: Float64Array
+  private readonly octaves: number
+  private readonly seed: number
+
+  constructor(octaves: number, seed: number) {
+    this.octaves = octaves
+    this.seed = seed
+    this.xi = new Float64Array(octaves)
+    this.yi = new Float64Array(octaves)
+    this.fx = new Float64Array(octaves)
+    this.s = new Float64Array(octaves * FBM_ROW)
+  }
+
+  at(x: number, y: number): number {
+    if (x !== this.x) this.aim(x)
+    const { octaves, yi, s } = this
+    let sum = 0
+    let amp = 1
+    let norm = 0
+    for (let k = 0, r = 0; k < octaves; k++, r += FBM_ROW) {
+      const j = Math.floor(y)
+      if (j !== yi[k]) this.cell(k, j)
+      const fy = y - j
+      const n00 = s[r + 1] + s[r + 5] * fy
+      const n10 = s[r + 2] + s[r + 6] * fy
+      const n01 = s[r + 3] + s[r + 7] * (fy - 1)
+      const n11 = s[r + 4] + s[r + 8] * (fy - 1)
+      const top = n00 + (n10 - n00) * s[r]
+      const bot = n01 + (n11 - n01) * s[r]
+      sum += amp * ((top + (bot - top) * fade(fy)) * 1.414)
+      norm += amp
+      amp *= 0.5
+      y = y * 2.01 - 5.1
+    }
+    return sum / norm
+  }
+
+  /** 換一欄 */
+  private aim(x: number): void {
+    this.x = x
+    for (let k = 0; k < this.octaves; k++) {
+      this.xi[k] = Math.floor(x)
+      this.yi[k] = NaN
+      this.fx[k] = x - this.xi[k]
+      this.s[k * FBM_ROW] = fade(this.fx[k])
+      x = x * 2.01 + 17.3
+    }
+  }
+
+  /** 第 k 層換到第 j 列的雜訊格子：四個角的方向（跟 gnoise2 一樣） */
+  private cell(k: number, j: number): void {
+    this.yi[k] = j
+    const { s } = this
+    const r = k * FBM_ROW
+    const fx = this.fx[k]
+    const x0 = Math.imul(this.xi[k], KX)
+    const x1 = x0 + KX
+    const y0 = Math.imul(j, KY)
+    const h = Math.imul(this.seed + k * 131, KS)
+    const a = y0 ^ h
+    const b = (y0 + KY) ^ h
+    const g00 = stir(x0 ^ a) & 15
+    const g10 = stir(x1 ^ a) & 15
+    const g01 = stir(x0 ^ b) & 15
+    const g11 = stir(x1 ^ b) & 15
+    s[r + 1] = GX[g00] * fx
+    s[r + 2] = GX[g10] * (fx - 1)
+    s[r + 3] = GX[g01] * fx
+    s[r + 4] = GX[g11] * (fx - 1)
+    s[r + 5] = GY[g00]
+    s[r + 6] = GY[g10]
+    s[r + 7] = GY[g01]
+    s[r + 8] = GY[g11]
+  }
+}
+
+// ── 到處都在用的小算式 ────────────────────────────────────────────────
+export const TAU = 2 * Math.PI
 export const clamp = (x: number, lo: number, hi: number): number => (x < lo ? lo : x > hi ? hi : x)
+export const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x)
+/** 餘數，負的也落在 0～b */
+export const mod = (a: number, b: number): number => ((a % b) + b) % b
+export const fract = (x: number): number => x - Math.floor(x)
+export const mix = (a: number, b: number, k: number): number => a + (b - a) * k
+/** 兩邊順序隨便（a 比 b 大就是反過來）。GLSL 內建的反過來沒有定義，glsl.ts 自己寫了一個叫 sst */
 export const smoothstep = (a: number, b: number, x: number): number => {
-  const t = clamp((x - a) / (b - a), 0, 1)
+  const t = clamp01((x - a) / (b - a))
   return t * t * (3 - 2 * t)
 }

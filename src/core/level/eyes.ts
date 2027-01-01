@@ -33,7 +33,7 @@
  *
  * 決定性：只看世界的時間、雜湊。每一步不配置記憶體
  */
-import { hash1, hash2, smoothstep } from '../noise'
+import { hash1, hash2, smoothstep, TAU } from '../noise'
 import type { Blips } from '../ocean'
 import { type Ping, RANGE, ringAmp, SPEED } from '../sonar'
 import { HITBOX, toWorld } from '../sub'
@@ -251,7 +251,6 @@ const MOB_R = 0.52
 /** 還沒長出來的泡泡放在哪裡（公尺；聲納、碰撞、畫面都碰不到） */
 export const GONE = 1e5
 
-const TAU = Math.PI * 2
 
 /** 開這麼快（相對水，公尺／秒）多吵：0～1 */
 export function noiseOf(v: number): number {
@@ -778,6 +777,70 @@ export class Eyes {
   }
 
   // ── 每一步 ──────────────────────────────────────────────────────
+  /** 追船（el 秒了）：這一步游多快。鎖定了直接撞過去，還沒的話衝向聽到聲音的地方；撲空、追太久就換別的狀態 */
+  private charge(s: World['sub'], t: number, el: number): number {
+    if (this.ram) {
+      // 鎖定了船：這時候才停下來已經來不及
+      const v = Math.min(V_RAM, Math.hypot(s.vx, s.vy) + RAM_0 * Math.exp(RAM_K * el))
+      if (!this.hear(s.x, s.y + BODY_MID, t) || el > RAM_T) this.guard(t)
+      return v
+    }
+    const dx = this.gx - this.x
+    const dy = this.gy - this.y
+    const d = Math.hypot(dx, dy)
+    if (d >= LUNGE_R || t - this.heardT >= 1.5) this.lungeT = NaN
+    else if (Number.isNaN(this.lungeT)) this.lungeT = t
+    // 衝向井主的時候拚了命：跟長滿了那一撞一樣快
+    let v = Math.min(t - this.lureT < 0.3 ? V_RAM : V_HUNT, DASH_0 * Math.exp(DASH_K * el))
+    if (!Number.isNaN(this.lungeT)) v = Math.min(V_LUNGE, v * Math.exp(LUNGE_K * (t - this.lungeT)))
+    // 頭要真的游到那裡才停：太早停的話身體剛好擦過停著的船，撞不到。衝太快、從旁邊過頭了也算到了（不然會一直繞圈）
+    const there = d < 3 || (d < 16 && dx * this.vx + dy * this.vy < 0)
+    if ((there && t - this.heardT > 0.5) || el > HUNT_MAX[this.wrath ? 1 : 0]) this.seek(t)
+    return v
+  }
+
+  /** 散掉 el 秒了：慢慢不見，然後留一隻小眼睛跟著船、去旁邊重組；真的死了是 true */
+  private fade(t: number, el: number, dt: number): boolean {
+    this.g = Math.max(0, 1 - el / (this.dead ? KILL_T : BURST_T))
+    if (this.dead) {
+      // 被捏爆：從捏扁的樣子直接炸開（不會先彈回原來的大小），眼睛一下子全部滅掉
+      this.awake *= Math.exp(-14 * dt)
+      if (el > KILL_T) this.bury()
+      return el > KILL_T
+    }
+    if (el > BURST_T) {
+      if (this.pin) {
+        // 咬完散掉了：小眼睛留下來跟著船
+        this.g = 1
+        this.form = 0
+        this.heardT = t
+        this.go(EYE.TAIL, t)
+      } else {
+        this.g = 0
+        this.rest = 0
+        this.go(EYE.AWAY, t)
+      }
+    }
+    return false
+  }
+
+  /** 媽媽圍住井主咬（feud.ts），el 秒了 */
+  private swarm(T: Terrain, t: number, el: number, dt: number): void {
+    // 只剩一隻小眼睛跟著船的時候：身體一下子全部冒出來
+    this.form = Math.min(1, this.form + dt / 0.6)
+    this.g = Math.min(1, this.g + dt / 0.5)
+    if (el < FEUD.FLY) this.brake(T, dt)
+    else this.pin = false
+    if (el > FEUD.GULP) this.big = growth(el)
+    this.split = el > FEUD.FLY && el < FEUD.WHOLE
+    // 吸收完了：又是一整隻，吼一聲
+    if (el >= FEUD.WHOLE && el - dt < FEUD.WHOLE) this.cryT = t
+    if (el > FEUD.END) {
+      this.feed()
+      this.home(t)
+    }
+  }
+
   step(w: World, dt: number): void {
     if (this.state === EYE.DEAD) return
     const t = w.t
@@ -837,30 +900,10 @@ export class Eyes {
           else this.go(EYE.HUNT, t)
         }
         break
-      case EYE.HUNT: {
+      case EYE.HUNT:
         mood = MOOD.HOT
-        if (this.ram) {
-          // 鎖定了船：這時候才停下來已經來不及
-          v = mad * Math.min(V_RAM, Math.hypot(s.vx, s.vy) + RAM_0 * Math.exp(RAM_K * el))
-          if (!this.hear(s.x, s.y + BODY_MID, t) || el > RAM_T) this.guard(t)
-          break
-        }
-        const dx = this.gx - this.x
-        const dy = this.gy - this.y
-        const d = Math.hypot(dx, dy)
-        if (d >= LUNGE_R || t - this.heardT >= 1.5) this.lungeT = NaN
-        else if (Number.isNaN(this.lungeT)) this.lungeT = t
-        // 衝向井主的時候拚了命：跟長滿了那一撞一樣快
-        v = Math.min(t - this.lureT < 0.3 ? V_RAM : V_HUNT, DASH_0 * Math.exp(DASH_K * el))
-        if (!Number.isNaN(this.lungeT)) v = Math.min(V_LUNGE, v * Math.exp(LUNGE_K * (t - this.lungeT)))
-        v *= mad
-        // 頭要真的游到那裡才停：太早停的話身體剛好擦過停著的船，撞不到。衝太快、從旁邊過頭了也算到了（不然會一直繞圈）
-        const there = d < 3 || (d < 16 && dx * this.vx + dy * this.vy < 0)
-        if ((there && t - this.heardT > 0.5) || el > HUNT_MAX[this.wrath ? 1 : 0]) {
-          this.seek(t)
-        }
+        v = mad * this.charge(s, t, el)
         break
-      }
       case EYE.SEARCH:
         if (this.trip !== TRIP.NONE) {
           // 小孩掉了、還給井主了：不找了
@@ -901,28 +944,8 @@ export class Eyes {
         break
       case EYE.BURST:
         awake = 0
-        this.g = Math.max(0, 1 - el / (this.dead ? KILL_T : BURST_T))
-        if (this.dead) {
-          // 被捏爆：從捏扁的樣子直接炸開（不會先彈回原來的大小），眼睛一下子全部滅掉
-          mood = MOOD.HOT
-          this.awake *= Math.exp(-14 * dt)
-          if (el > KILL_T) {
-            this.bury()
-            return
-          }
-        } else if (el > BURST_T) {
-          if (this.pin) {
-            // 咬完散掉了：小眼睛留下來跟著船
-            this.g = 1
-            this.form = 0
-            this.heardT = t
-            this.go(EYE.TAIL, t)
-          } else {
-            this.g = 0
-            this.rest = 0
-            this.go(EYE.AWAY, t)
-          }
-        }
+        if (this.dead) mood = MOOD.HOT
+        if (this.fade(t, el, dt)) return
         break
       case EYE.AWAY:
         awake = 0
@@ -935,19 +958,7 @@ export class Eyes {
         break
       case EYE.SWARM:
         mood = el < FEUD.GULP + 1 ? MOOD.HOT : MOOD.CALM
-        // 只剩一隻小眼睛跟著船的時候：身體一下子全部冒出來
-        this.form = Math.min(1, this.form + dt / 0.6)
-        this.g = Math.min(1, this.g + dt / 0.5)
-        if (el < FEUD.FLY) this.brake(T, dt)
-        else this.pin = false
-        if (el > FEUD.GULP) this.big = growth(el)
-        this.split = el > FEUD.FLY && el < FEUD.WHOLE
-        // 吸收完了：又是一整隻，吼一聲
-        if (el >= FEUD.WHOLE && el - dt < FEUD.WHOLE) this.cryT = t
-        if (el > FEUD.END) {
-          this.feed()
-          this.home(t)
-        }
+        this.swarm(T, t, el, dt)
         break
       case EYE.BACK:
         mood = MOOD.CALM
@@ -1199,11 +1210,6 @@ export class Eyes {
     this.gy = this.lair.gem!.y
     this.planT = -Infinity
     this.go(EYE.WAKE, t)
-  }
-
-  /** 咬滿三口，把小孩搶回去了（gem.ts）：不是吃飽了就不再來，船修好、走遠以後帶著小孩在窩裡聚起來 */
-  reclaim(): void {
-    this.bites = 0
   }
 
   /** 直接在窩裡睡好 */
@@ -1627,7 +1633,12 @@ export class Eyes {
     this.x1 = xb + SKIN_R
     this.y0 = ya - SKIN_R
     this.y1 = yb + SKIN_R
-    const { eo, slit, ez } = this
+    this.lids(loose, melt)
+  }
+
+  /** 每一隻眼睛長在哪一顆泡泡上、張開幾成。loose：炸開來圍著井主；melt：小眼睛長回來幾成 */
+  private lids(loose: boolean, melt: number): void {
+    const { ph, g, bx, by, br, bz, big, mob, eo, slit, ez } = this
     const hold = 0.7 + 0.22 * this.awake
     if (this.pin) {
       // 咬過一口留下來的那隻：一直張著（偶爾眨一下），長回來以後變大；睡著了才閉起來

@@ -7,8 +7,10 @@
  *
  * 跟異文的大廳（den.ts）一樣最後才挑、不用亂數：沒有井主的關卡，藍圖一個字都不變
  */
+import { LAIR_GAP } from './den'
 import { APART, type Lair, placeLairs, WELL_H, without } from './lair'
-import { type Box, boxOf, type LevelPlan } from './plan'
+import type { Box, LevelPlan } from './plan'
+import { hits, hotBoxes, legBox, Track } from './track'
 
 /**
  * 關卡裡有沒有井主。先不放：牠還要調很多（使用者決定的，2026-12-29）。現在只有網址寫 ?lord=、`LORD=1 pnpm frame` 才叫得出來
@@ -30,23 +32,18 @@ export interface Well {
  * ok：清完以後一關一定要有的東西都還在
  */
 export function placeWell(plan: LevelPlan, bare: LevelPlan, ok: (p: LevelPlan) => boolean): LevelPlan | null {
-  const cum = [0]
-  for (const g of plan.segs) cum.push(cum[cum.length - 1] + Math.hypot(g.bx - g.ax, g.by - g.ay))
+  const { cum } = new Track(plan)
+  const hot = hotBoxes(plan)
   const { den } = plan
   let plain: LevelPlan | null = null
   for (const l of plan.legs) {
     if (l.kind !== 'vast' || l.biome === 'ice') continue
-    const box = l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1))
+    const box = legBox(plan, l)
     if (box.y1 - box.y0 < WELL_H) continue
     const s0 = cum[l.seg0]
     const s1 = cum[l.seg1]
-    // 火山噴得到、熱得到的地方碰到井就不行（跟 lair.ts 一樣）：火山是地形的一部分，清不掉
-    const hot = plan.volcanoes.some((v) => {
-      const r = 14 + 34 * v.s ** 0.6
-      return v.x - r < box.x1 && v.x + r > box.x0 && v.floor - 6 < box.y1 && v.top + 6 > box.y0
-    })
     const far = (a: number, b: number): boolean => a - s1 >= APART || s0 - b >= APART
-    if (hot || (den && !far(den.s0, den.s1))) continue
+    if (hot.some((h) => hits(h, box)) || (den && !far(den.s0, den.s1))) continue
     const well = { s0, s1, box: { ...box }, seed: plan.seed * 37 + 5 }
     const p = guarded(bare, den, well, ok)
     if (p && ok(p)) return p
@@ -57,17 +54,15 @@ export function placeWell(plan: LevelPlan, bare: LevelPlan, ok: (p: LevelPlan) =
   return plain
 }
 
-/** 異文打開的捷徑通到哪裡：離千眼的地盤至少幾公尺（跟 den.ts 的 LAIR_GAP 一樣，前面、後面） */
-const EXIT_GAP = [250, 80] as const
-
 /** 千眼重新排過、井前面的死路裡有一隻守著牠的小孩（gem.ts）；放不下是 null */
 function guarded(bare: LevelPlan, den: LevelPlan['den'], well: Well, ok: (p: LevelPlan) => boolean): LevelPlan | null {
   const cleared = den ? [den.box, well.box] : [well.box]
   // 牠還沒放進去，先當成有（ok 會看有沒有千眼）
   const lairs = placeLairs(bare, den?.leg, { ...well, cleared, fits: (turf) => ok({ ...bare, lairs: [{} as Lair], ...without(bare, cleared.concat(turf)) }) })
   if (lairs.length === 0) return null
+  // 異文打開的捷徑通到哪裡：一樣要離千眼的地盤夠遠
   const to = den?.bore.to ?? -1
-  if (to >= 0 && lairs.some((o) => to > o.s0 - EXIT_GAP[0] && to < o.s1 + EXIT_GAP[1])) return null
+  if (to >= 0 && lairs.some((o) => to > o.s0 - LAIR_GAP[0] && to < o.s1 + LAIR_GAP[1])) return null
   // 那條死路裡的寶物就是小孩：打撈箱不放（在千眼的身體底下，拿不到）
   const { x, y, gem } = lairs.find((l) => l.gem)!
   const caches = bare.caches.filter((c) => Math.hypot(c.x - x, c.y - y) > 40)

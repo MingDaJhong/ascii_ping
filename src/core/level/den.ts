@@ -25,7 +25,8 @@ import { HITBOX } from '../sub'
 import type { Bore } from './bore'
 import { CaveShape } from './cave'
 import { type Lair, lairAlone, placeLairs, WELL_H, without } from './lair'
-import { BODY_MID, type Box, boxOf, EL, EU, isMurk, type LevelPlan } from './plan'
+import { BODY_MID, type Box, EL, EU, isMurk, type Leg, type LevelPlan } from './plan'
+import { hits, hotBoxes, legBox, Track } from './track'
 
 /** 遺物怎麼看得到：聲納掃過、關燈、開燈。用錯了就看不見 */
 export const RELIC = { SONAR: 0, DARK: 1, LAMP: 2 } as const
@@ -124,7 +125,7 @@ const THICK = 14
 const FROMS = 4
 const FROM_STEP = 9
 /** 捷徑的出口離千眼的地盤至少幾公尺（路線上）：地盤在前面、在後面。剛幫完異文，要先開一段路才遇到下一個王 */
-const LAIR_GAP = [250, 80]
+export const LAIR_GAP = [250, 80]
 /** 密室：半徑（公尺）、洞口離說話的地方最好幾公尺 */
 const ROOM_X = 34
 const ROOM_Y = 19
@@ -133,6 +134,16 @@ const VAULT_BEST = 130
 interface Pt {
   x: number
   y: number
+}
+
+/** 可以放遺物的地方（大廳的第 k 格）：離牠幾公尺（d）、地板還是洞頂（up）、離路線夠遠（far）、往左右直直開得了幾公尺（run）、四周幾成是空的（open） */
+interface Spot extends Pt {
+  k: number
+  d: number
+  up: number
+  far: boolean
+  run: number
+  open: number
 }
 
 /** 大廳和四周的地形量成一格一格：離岩壁幾公尺（岩石裡是負的），之後找地方都查這張表（測試也用它找路） */
@@ -289,140 +300,154 @@ function plant(cave: CaveShape, p: Pt, up: number): Pt | null {
   return out
 }
 
-/**
- * 放得下的話，回傳多了牠的藍圖（千眼換地方住、大廳清乾淨）；放不下是 null。原來的 plan 不動，
- * 所以沒有牠的關卡跟以前一模一樣。ok：清完以後，一關一定要有的東西都還在（plan.ts 的 whole、兩座信標）
- */
-export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelPlan | null {
-  const rnd = (n: number): number => hash1(n, plan.seed + 9241)
-  if (rnd(0) >= YIWEN_P) return null
-  const R = plan.route
-  const cum = [0]
-  for (let k = 1; k < R.length; k++) cum.push(cum[k - 1] + Math.hypot(R[k].x - R[k - 1].x, R[k].y - R[k - 1].y))
-  const total = cum[cum.length - 1]
-  const at = (s: number): Pt => {
-    let k = 1
-    while (k < R.length - 1 && cum[k] < s) k++
-    const t = cum[k] > cum[k - 1] ? Math.max(0, Math.min(1, (s - cum[k - 1]) / (cum[k] - cum[k - 1]))) : 0
-    return { x: R[k - 1].x + (R[k].x - R[k - 1].x) * t, y: R[k - 1].y + (R[k].y - R[k - 1].y) * t }
+const rndOf = (plan: LevelPlan, n: number): number => hash1(n, plan.seed + 9241)
+
+/** 這個地方配不配得上這一種遺物：越大越好（公尺） */
+const suits = (p: Spot, kind: number): number =>
+  kind === RELIC.LAMP ? 1.1 * Math.min(p.run, 64) - (p.up < 0 ? 70 : 0) : kind === RELIC.DARK ? 110 * p.open + (p.up < 0 ? 45 : 0) : 120 * (1 - p.open)
+
+/** 一個大廳（路線的第 n 格）：牠和船停在哪裡、激光打哪裡、三件遺物放哪裡。照順序一樣一樣挑，有一樣放不下就不住這裡 */
+class Hall {
+  private readonly plan: LevelPlan
+  private readonly track: Track
+  private readonly cave: CaveShape
+  /** 火山噴得到、熱得到的地方 */
+  private readonly hot: Box[]
+  private readonly n: number
+  private readonly leg: Leg
+  private readonly box: Box
+  private readonly s0: number
+  private readonly s1: number
+  private readonly C: Cells
+  /** 這一段路線 */
+  private readonly way: Pt[] = []
+  /** 船開得到的格子、從牠面前開到每一格要幾公尺（牠的位子挑好以後才算） */
+  private readonly cells: (Pt & { k: number })[] = []
+  private dHim: Float32Array = new Float32Array(0)
+
+  constructor(plan: LevelPlan, track: Track, cave: CaveShape, hot: Box[], n: number) {
+    this.plan = plan
+    this.track = track
+    this.cave = cave
+    this.hot = hot
+    this.n = n
+    const l = (this.leg = plan.legs[n])
+    const b = (this.box = legBox(plan, l))
+    this.s0 = track.cum[l.seg0]
+    this.s1 = track.cum[l.seg1]
+    this.C = new Cells(cave, { x0: b.x0 - FAR, x1: b.x1 + FAR, y0: b.y0 - FAR, y1: b.y1 + FAR })
+    for (let s = this.s0; s <= this.s1; s += 8) this.way.push(track.at(s))
   }
-  /** 火山噴得到、熱得到的地方（跟 lair.ts 一樣） */
-  const hot = plan.volcanoes.map((v): Box => {
-    const r = 14 + 34 * v.s ** 0.6
-    return { x0: v.x - r, x1: v.x + r, y0: v.floor - 6, y1: v.top + 6 }
-  })
-  const hits = (a: Box, b: Box, g = 0): boolean => a.x0 < b.x1 + g && a.x1 > b.x0 - g && a.y0 < b.y1 + g && a.y1 > b.y0 - g
+
+  /** lairs：千眼搬家以後住哪裡 */
+  den(lairs: Lair[]): Den | null {
+    const { C, plan, box } = this
+    const talk = this.stand()
+    if (!talk) return null
+    this.dHim = C.flood({ x: talk.ax, y: talk.ay })
+    for (let k = 0; k < C.free.length; k++) if (this.dHim[k] < Infinity && this.inside(k)) this.cells.push({ ...this.mid(k), k })
+    const beam = this.shortcut(lairs) ?? this.vault()
+    const relics = beam && this.relics(talk, beam.bore)
+    if (!relics) return null
+    return { leg: this.n, box: { ...box }, s0: this.s0, s1: this.s1, talk, shot: beam.shot, relics, bore: beam.bore, seed: plan.seed * 37 + 5 }
+  }
+
+  /** 第 k 格的中間 */
+  private mid(k: number): Pt {
+    const { C } = this
+    return { x: C.x0 + ((k % C.nx) + 0.5) * G, y: C.y0 + (Math.floor(k / C.nx) + 0.5) * G }
+  }
+  /** 第 k 格在大廳裡 */
+  private inside(k: number): boolean {
+    const { box: b } = this
+    const { x, y } = this.mid(k)
+    return x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1
+  }
+
   /** 隔壁冰洞的冰水會滲進大廳的角落（清不掉：冰的形狀照它）。船要停下來的地方都避開，不然撿到一半螺旋槳結冰 */
-  const icy = (x: number, y: number): boolean => plan.zones.some((z) => (z.cold > 0 || z.ice > 0) && hits({ x0: x, x1: x, y0: y, y1: y }, z, 16))
+  private icy(x: number, y: number): boolean {
+    return this.plan.zones.some((z) => (z.cold > 0 || z.ice > 0) && hits({ x0: x, x1: x, y0: y, y1: y }, z, 16))
+  }
 
-  /** 清掉一個大廳會少掉幾塊礦脈、帶電的礦石、斷崖：少的先挑，那些東西才不會越來越少見 */
-  const lost: number[] = []
-  const count = (p: Pick<LevelPlan, 'ores' | 'charges' | 'cliffs'>): number => p.ores.length + p.charges.length + p.cliffs.length
-  const halls = plan.legs.map((_, i) => i).filter((i) => {
-    const l = plan.legs[i]
-    if (l.kind !== 'vast' || l.biome === 'ice' || l.biome === 'volcano' || cum[l.seg0] < CALM_S || cum[l.seg1] > total - END_S) return false
-    const b = l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1))
-    if (b.y1 - b.y0 >= WELL_H || hot.some((h) => hits(h, b))) return false
-    // 清掉這個大廳裡的特殊地形以後，每一關一定要有的還要在（plan.ts 的 whole）
-    const rest = without(plan, [b])
-    lost[i] = count(plan) - count(rest)
-    return rest.ores.length > 0 && rest.charges.length > 0 && rest.zones.some(isMurk)
-  }).sort((a, b) => lost[a] - lost[b] || rnd(a + 10) - rnd(b + 10))
-  if (halls.length === 0) return null
-  const cave = new CaveShape(plan)
+  /** 離路線幾公尺 */
+  private toWay(x: number, y: number): number {
+    const { way } = this
+    let d = Infinity
+    for (let k = 0; k < way.length; k++) d = Math.min(d, (way[k].x - x) ** 2 + (way[k].y - y) ** 2)
+    return Math.sqrt(d)
+  }
 
-  const inHall = (n: number, lairs: Lair[]): Den | null => {
-    const l = plan.legs[n]
-    const b = l.box ?? boxOf(plan.segs.slice(l.seg0, l.seg1))
-    const s0 = cum[l.seg0]
-    const s1 = cum[l.seg1]
-    const C = new Cells(cave, { x0: b.x0 - FAR, x1: b.x1 + FAR, y0: b.y0 - FAR, y1: b.y1 + FAR })
-    const inside = (k: number): boolean => {
-      const x = C.x0 + ((k % C.nx) + 0.5) * G
-      const y = C.y0 + (Math.floor(k / C.nx) + 0.5) * G
-      return x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1
-    }
-    const mid = (k: number): Pt => ({ x: C.x0 + ((k % C.nx) + 0.5) * G, y: C.y0 + (Math.floor(k / C.nx) + 0.5) * G })
-    /** 這一段路線 */
-    const way: Pt[] = []
-    for (let s = s0; s <= s1; s += 8) way.push(at(s))
-    const toWay = (x: number, y: number): number => {
-      let d = Infinity
-      for (let k = 0; k < way.length; k++) d = Math.min(d, (way[k].x - x) ** 2 + (way[k].y - y) ** 2)
-      return Math.sqrt(d)
-    }
-    /** 照路線開過來的船，念力直直拉得到 p */
-    const pullable = (p: Pt): boolean => way.some((q) => Math.hypot(q.x - p.x, q.y - p.y) <= OFF_ROUTE && C.clear(q, p))
-    const dIn = C.flood(at(s0 + 20))
-    const ahead = Math.sign(l.bx - l.ax) || 1
-
-    // ── 牠在哪裡：從入口開一下就到，船停的地方在路線旁邊，牠自己盡量不要擋在路線上 ──
+  /** 牠在哪裡：從入口開一下就到，船停的地方在路線旁邊（念力直直拉得到），牠自己盡量不要擋在路線上 */
+  private stand(): Stand | null {
+    const { C, plan, leg, way } = this
+    const dIn = C.flood(this.track.at(this.s0 + 20))
+    const ahead = Math.sign(leg.bx - leg.ax) || 1
     let talk: Stand | null = null
     let high = -Infinity
     for (let k = 0; k < C.free.length; k++) {
-      if (!C.free[k] || !(dIn[k] > WALK_IN[0] && dIn[k] < WALK_IN[1]) || !inside(k)) continue
-      const p = mid(k)
-      const near = toWay(p.x, p.y)
-      if (near > OFF_ROUTE || icy(p.x, p.y) || !pullable(p)) continue
+      if (!C.free[k] || !(dIn[k] > WALK_IN[0] && dIn[k] < WALK_IN[1]) || !this.inside(k)) continue
+      const p = this.mid(k)
+      const near = this.toWay(p.x, p.y)
+      if (near > OFF_ROUTE || this.icy(p.x, p.y) || !way.some((q) => Math.hypot(q.x - p.x, q.y - p.y) <= OFF_ROUTE && C.clear(q, p))) continue
       for (const dir of [1, -1]) {
         const x = p.x + dir * AHEAD
         const y = p.y + ABOVE
         if (C.at(x, y) < ROOMY) continue
-        const q = Math.min(38, toWay(x, y - BODY_MID)) - 0.6 * near + (dir === ahead ? 12 : 0) - 0.05 * Math.abs(dIn[k] - 130) + 14 * rnd(k * 2 + dir + 1000)
+        const q = Math.min(38, this.toWay(x, y - BODY_MID)) - 0.6 * near + (dir === ahead ? 12 : 0) - 0.05 * Math.abs(dIn[k] - 130) + 14 * rndOf(plan, k * 2 + dir + 1000)
         if (q <= high) continue
         high = q
         talk = { x, y, ax: p.x, ay: p.y }
       }
     }
-    if (!talk) return null
-    const here: Stand = talk
-    const dHim = C.flood({ x: here.ax, y: here.ay })
+    return talk
+  }
 
-    // ── 激光打哪裡 ──
-    /** 洞口在 g、往 (ux, uy) 打、岩壁在洞口前面 far 公尺：牠退到洞口後面幾公尺、船停在牠後面。放不下是 null */
-    const aim = (g: Pt, ux: number, uy: number, far: number): Stand | null => {
-      for (const t of AIM) {
-        if (Math.abs(uy) * (t + far - BALL) > AIM_VIEW) continue
-        const x = g.x - ux * t
-        const y = g.y + BODY_MID - uy * t
-        if (C.at(x, y) < AIM_ROOMY) continue
-        let open = true
-        for (let u = 6; open && u < t; u += 6) open = C.at(x + ux * u, y + uy * u) > 3
-        if (!open) continue
-        // 激光不會掃到船
-        for (const dir of ux < 0 ? [-1, 1] : [1, -1]) {
-          const s: Stand = { x, y, ax: x - dir * AHEAD, ay: y - ABOVE }
-          const k = C.cell(s.ax, s.ay)
-          if (ux * dir > -0.5 && k >= 0 && dHim[k] < Infinity && !icy(s.ax, s.ay) && C.clear({ x: s.ax, y: s.ay }, { x: x - dir * 24, y: s.ay })) return s
-        }
+  // ── 激光打哪裡 ──
+  /** 洞口在 g、往 (ux, uy) 打、岩壁在洞口前面 far 公尺：牠退到洞口後面幾公尺、船停在牠後面。放不下是 null */
+  private aim(g: Pt, ux: number, uy: number, far: number): Stand | null {
+    const { C, dHim } = this
+    for (const t of AIM) {
+      if (Math.abs(uy) * (t + far - BALL) > AIM_VIEW) continue
+      const x = g.x - ux * t
+      const y = g.y + BODY_MID - uy * t
+      if (C.at(x, y) < AIM_ROOMY) continue
+      let open = true
+      for (let u = 6; open && u < t; u += 6) open = C.at(x + ux * u, y + uy * u) > 3
+      if (!open) continue
+      // 激光不會掃到船
+      for (const dir of ux < 0 ? [-1, 1] : [1, -1]) {
+        const s: Stand = { x, y, ax: x - dir * AHEAD, ay: y - ABOVE }
+        const k = C.cell(s.ax, s.ay)
+        if (ux * dir > -0.5 && k >= 0 && dHim[k] < Infinity && !this.icy(s.ax, s.ay) && C.clear({ x: s.ax, y: s.ay }, { x: x - dir * 24, y: s.ay })) return s
       }
-      return null
     }
-    /** 從 g 往 (ux, uy) 看，幾公尺的地方碰到岩壁；太遠是 0 */
-    const wall = (g: Pt, ux: number, uy: number): number => {
-      for (let t = 8; t < NEAR_WALL; t += 4) if (C.at(g.x + ux * t, g.y + BODY_MID + uy * t) < 0) return t
-      return 0
-    }
-    /** 洞從 t0 到 t1 公尺，中間、兩邊都是岩石（不會打通隔壁的洞） */
-    const solid = (g: Pt, ux: number, uy: number, t0: number, t1: number): boolean => {
-      const half = Math.abs(ux) * (EU + WALL) + Math.abs(uy) * (EL + WALL)
-      for (let t = t0; t <= t1; t += 6) for (let v = -1; v <= 1; v += 0.5) if (C.at(g.x + ux * t - uy * half * v, g.y + BODY_MID + uy * t + ux * half * v) > -0.5) return false
-      return true
-    }
-    /** 船開得到的格子 */
-    const cells: (Pt & { k: number })[] = []
-    for (let k = 0; k < C.free.length; k++) if (dHim[k] < Infinity && inside(k)) cells.push({ ...mid(k), k })
-    let shot: Stand | null = null
-    let bore: Bore | null = null
+    return null
+  }
 
-    // 捷徑：後面的路上每 12 公尺看一次，從大廳裡離那裡近的幾個地方直直打過去
+  /** 從 g 往 (ux, uy) 看，幾公尺的地方碰到岩壁；太遠是 0 */
+  private wall(g: Pt, ux: number, uy: number): number {
+    for (let t = 8; t < NEAR_WALL; t += 4) if (this.C.at(g.x + ux * t, g.y + BODY_MID + uy * t) < 0) return t
+    return 0
+  }
+
+  /** 洞從 t0 到 t1 公尺，中間、兩邊都是岩石（不會打通隔壁的洞） */
+  private solid(g: Pt, ux: number, uy: number, t0: number, t1: number): boolean {
+    const half = Math.abs(ux) * (EU + WALL) + Math.abs(uy) * (EL + WALL)
+    for (let t = t0; t <= t1; t += 6) for (let v = -1; v <= 1; v += 0.5) if (this.C.at(g.x + ux * t - uy * half * v, g.y + BODY_MID + uy * t + ux * half * v) > -0.5) return false
+    return true
+  }
+
+  /** 捷徑：後面的路上每 12 公尺看一次，從大廳裡離那裡近的幾個地方直直打過去 */
+  private shortcut(lairs: Lair[]): { shot: Stand; bore: Bore } | null {
+    const { C, cells, plan, track, s1 } = this
+    let out: { shot: Stand; bore: Bore } | null = null
     let low = Infinity
-    for (let s = s1 + SAVE[0]; s < total - END_S; s += 12) {
+    for (let s = s1 + SAVE[0]; s < track.total - END_S; s += 12) {
       if (lairs.some((o) => s > o.s0 - LAIR_GAP[0] && s < o.s1 + LAIR_GAP[1])) continue
-      const p = at(s)
+      const p = track.at(s)
       if (C.cell(p.x, p.y) < 0) continue
-      const leg = plan.legs.find((q) => s < cum[q.seg1]) ?? plan.legs[plan.legs.length - 1]
-      if (leg.biome === 'ice' || leg.biome === 'volcano' || hot.some((h) => hits({ x0: p.x, x1: p.x, y0: p.y, y1: p.y }, h, 20))) continue
+      const { biome } = track.legAt(s)
+      if (biome === 'ice' || biome === 'volcano' || this.hot.some((h) => hits({ x0: p.x, x1: p.x, y0: p.y, y1: p.y }, h, 20))) continue
       /** 上一次試的地方離那裡多遠：每次換遠 FROM_STEP 公尺以上的 */
       let from = 0
       for (let n = 0; n < FROMS; n++) {
@@ -441,118 +466,144 @@ export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelP
         if (save < SAVE[0] || save > SAVE[1] || q >= low) continue
         const ux = (p.x - g.x) / T
         const uy = (p.y - g.y) / T
-        const t0 = wall(g, ux, uy)
-        const t1 = T - wall(p, -ux, -uy)
+        const t0 = this.wall(g, ux, uy)
+        const t1 = T - this.wall(p, -ux, -uy)
         // 兩頭都要碰得到岩壁，中間從頭到尾是岩石（只看中間那一條，旁邊的在 LIP 以後才看）
         let rock = t0 > 0 && t1 < T && t1 - t0 >= THICK
         for (let t = t0; rock && t < t1; t += 4) rock = C.at(g.x + ux * t, g.y + BODY_MID + uy * t) < 0
-        if (!rock || !solid(g, ux, uy, t0 + LIP, t1 - LIP)) continue
-        const a = aim(g, ux, uy, t0)
-        if (!a) continue
-        low = q
-        shot = a
-        bore = { ax: g.x, ay: g.y, bx: p.x, by: p.y, room: null, to: s, seed: plan.seed * 31 + 17 }
-      }
-    }
-    // 密室：大廳的牆邊，往外打
-    if (!bore) {
-      const tries: { g: Pt; ux: number; uy: number; q: number }[] = []
-      for (const c of cells) {
-        for (let n = 0; n < 6; n++) {
-          const ux = (n < 3 ? 1 : -1) * (n % 3 === 0 ? 1 : 0.94)
-          const uy = n % 3 === 0 ? 0 : n % 3 === 1 ? 0.34 : -0.34
-          if (C.fits(c.x + ux * 1.5 * G, c.y + uy * 1.5 * G)) continue
-          tries.push({ g: c, ux, uy, q: Math.abs(dHim[c.k] - VAULT_BEST) + 60 * rnd(c.k * 6 + n + 5000) })
-        }
-      }
-      tries.sort((p, q) => p.q - q.q)
-      for (const { g, ux, uy } of tries) {
-        const w = wall(g, ux, uy)
-        if (w === 0) continue
-        const t = w + THICK + ROOM_X
-        const x = g.x + ux * t
-        const y = g.y + uy * t + BODY_MID
-        let rock = solid(g, ux, uy, w + LIP, t)
-        for (let u = -ROOM_X - WALL; rock && u <= ROOM_X + WALL; u += 6) for (let v = -ROOM_Y - WALL; v <= ROOM_Y + WALL; v += 6) if (C.at(x + u, y + v) > -0.5) rock = false
-        shot = rock ? aim(g, ux, uy, w) : null
+        if (!rock || !this.solid(g, ux, uy, t0 + LIP, t1 - LIP)) continue
+        const shot = this.aim(g, ux, uy, t0)
         if (!shot) continue
-        bore = { ax: g.x, ay: g.y, bx: x, by: y - BODY_MID, room: { x, y, rx: ROOM_X, ry: ROOM_Y }, to: -1, seed: plan.seed * 31 + 17 }
-        break
+        low = q
+        out = { shot, bore: { ax: g.x, ay: g.y, bx: p.x, by: p.y, room: null, to: s, seed: plan.seed * 31 + 17 } }
       }
     }
-    if (!bore || !shot) return null
+    return out
+  }
 
-    // ── 三件遺物：插在船開得到的地板上，或倒掛在洞頂，散開 ──
-    const spots: (Pt & { k: number; d: number; up: number; far: boolean; run: number; open: number })[] = []
-    for (const { x, y, k } of cells) {
+  /** 密室：大廳的牆邊，往外打 */
+  private vault(): { shot: Stand; bore: Bore } | null {
+    const { C, cells, plan, dHim } = this
+    const tries: { g: Pt; ux: number; uy: number; q: number }[] = []
+    for (const c of cells) {
+      for (let n = 0; n < 6; n++) {
+        const ux = (n < 3 ? 1 : -1) * (n % 3 === 0 ? 1 : 0.94)
+        const uy = n % 3 === 0 ? 0 : n % 3 === 1 ? 0.34 : -0.34
+        if (C.fits(c.x + ux * 1.5 * G, c.y + uy * 1.5 * G)) continue
+        tries.push({ g: c, ux, uy, q: Math.abs(dHim[c.k] - VAULT_BEST) + 60 * rndOf(plan, c.k * 6 + n + 5000) })
+      }
+    }
+    tries.sort((p, q) => p.q - q.q)
+    for (const { g, ux, uy } of tries) {
+      const w = this.wall(g, ux, uy)
+      if (w === 0) continue
+      const t = w + THICK + ROOM_X
+      const x = g.x + ux * t
+      const y = g.y + uy * t + BODY_MID
+      let rock = this.solid(g, ux, uy, w + LIP, t)
+      for (let u = -ROOM_X - WALL; rock && u <= ROOM_X + WALL; u += 6) for (let v = -ROOM_Y - WALL; v <= ROOM_Y + WALL; v += 6) if (C.at(x + u, y + v) > -0.5) rock = false
+      const shot = rock ? this.aim(g, ux, uy, w) : null
+      if (shot) return { shot, bore: { ax: g.x, ay: g.y, bx: x, by: y - BODY_MID, room: { x, y, rx: ROOM_X, ry: ROOM_Y }, to: -1, seed: plan.seed * 31 + 17 } }
+    }
+    return null
+  }
+
+  // ── 三件遺物：插在船開得到的地板上，或倒掛在洞頂，散開 ──
+  private spots(talk: Stand, bore: Bore): Spot[] {
+    const { C, dHim } = this
+    const out: Spot[] = []
+    for (const { x, y, k } of this.cells) {
       // 船再下去（上去）一格就放不下了：那裡就是地板、洞頂、大石頭
       const up = C.free[k - C.nx] ? (C.free[k + C.nx] ? 0 : -1) : 1
-      if (up === 0 || Math.hypot(x - here.x, y + BODY_MID - here.y) < RELIC_HIM || icy(x, y)) continue
-      const way = toWay(x, y)
+      if (up === 0 || Math.hypot(x - talk.x, y + BODY_MID - talk.y) < RELIC_HIM || this.icy(x, y)) continue
+      const way = this.toWay(x, y)
       // 不要剛好在洞口前面（激光會掃過去）
       if (way < RELIC_WAY || Math.hypot(x - bore.ax, y - bore.ay) < RELIC_WAY) continue
-      /** 船在這個高度往左、往右直直開得了幾公尺（比較長的那一邊） */
       let run = 0
       for (const dir of [1, -1]) {
         let m = 0
         while (m < 12 && C.free[k + dir * (m + 1)]) m++
         run = Math.max(run, m * G)
       }
-      /** 四周幾成是空的 */
       let open = 0
       for (let j = -VIEW; j <= VIEW; j++) for (let i = -VIEW; i <= VIEW; i++) if (C.at(x + i * G, y + BODY_MID + j * G) > 0) open++
-      spots.push({ x, y, k, d: dHim[k], up, far: way >= RELIC_FAR, run, open: open / (2 * VIEW + 1) ** 2 })
+      out.push({ x, y, k, d: dHim[k], up, far: way >= RELIC_FAR, run, open: open / (2 * VIEW + 1) ** 2 })
     }
-    type Spot = (typeof spots)[number]
-    /** 這個地方配不配得上這一種：越大越好（公尺） */
-    const suits = (p: Spot, kind: number): number =>
-      kind === RELIC.LAMP ? 1.1 * Math.min(p.run, 64) - (p.up < 0 ? 70 : 0) : kind === RELIC.DARK ? 110 * p.open + (p.up < 0 ? 45 : 0) : 120 * (1 - p.open)
-    const used: Pt[] = []
-    const place = (kind: number): Relic | null => {
-      // 先照理想的挑，沒有的話一步一步放寬：開燈的先不管離路線多遠、前面短一點，最後才放洞頂
-      for (let loose = 0; loose < 3; loose++) {
-        const pool = spots.filter((p) => loose === 2 || (kind === RELIC.LAMP ? p.up > 0 && (loose === 1 || (p.far && p.run >= LAMP_RUN)) : p.far))
-        for (;;) {
-          let best = -1
-          let top = -Infinity
-          pool.forEach((p, i) => {
-            let near = Math.min(170, p.d)
-            for (const u of used) {
-              const e = Math.hypot(u.x - p.x, u.y - p.y)
-              if (e < RELIC_APART) return
-              near = Math.min(near, e)
-            }
-            const q = near + suits(p, kind) + 50 * rnd(p.k + 300 + 5000 * kind)
-            if (q <= top) return
-            top = q
-            best = i
-          })
-          if (best < 0) break
-          const [p] = pool.splice(best, 1)
-          const r = plant(cave, p, p.up)
-          if (!r) continue
-          used.push(p)
-          return { ...r, kind, up: p.up }
-        }
-      }
-      return null
-    }
-    // 開燈的最挑，先放
-    const relics: Relic[] = []
-    for (const kind of [RELIC.LAMP, RELIC.DARK, RELIC.SONAR]) {
-      const r = place(kind)
-      if (!r) return null
-      relics.push(r)
-    }
-    // 牠先說哪一件每一關不一樣
-    relics.sort((p, q) => rnd(p.kind + 700) - rnd(q.kind + 700))
-    return { leg: n, box: { ...b }, s0, s1, talk: here, shot, relics, bore, seed: plan.seed * 37 + 5 }
+    return out
   }
 
+  private relics(talk: Stand, bore: Bore): Relic[] | null {
+    const spots = this.spots(talk, bore)
+    const used: Pt[] = []
+    const out: Relic[] = []
+    // 開燈的最挑，先放
+    for (const kind of [RELIC.LAMP, RELIC.DARK, RELIC.SONAR]) {
+      const r = this.place(kind, spots, used)
+      if (!r) return null
+      out.push(r)
+    }
+    // 牠先說哪一件每一關不一樣
+    return out.sort((p, q) => rndOf(this.plan, p.kind + 700) - rndOf(this.plan, q.kind + 700))
+  }
+
+  /** 挑一個地方放 kind 這一種遺物（記到 used：下一件要隔開） */
+  private place(kind: number, spots: Spot[], used: Pt[]): Relic | null {
+    // 先照理想的挑，沒有的話一步一步放寬：開燈的先不管離路線多遠、前面短一點，最後才放洞頂
+    for (let loose = 0; loose < 3; loose++) {
+      const pool = spots.filter((p) => loose === 2 || (kind === RELIC.LAMP ? p.up > 0 && (loose === 1 || (p.far && p.run >= LAMP_RUN)) : p.far))
+      for (;;) {
+        let best = -1
+        let top = -Infinity
+        pool.forEach((p, i) => {
+          let near = Math.min(170, p.d)
+          for (const u of used) {
+            const e = Math.hypot(u.x - p.x, u.y - p.y)
+            if (e < RELIC_APART) return
+            near = Math.min(near, e)
+          }
+          const q = near + suits(p, kind) + 50 * rndOf(this.plan, p.k + 300 + 5000 * kind)
+          if (q <= top) return
+          top = q
+          best = i
+        })
+        if (best < 0) break
+        const [p] = pool.splice(best, 1)
+        const r = plant(this.cave, p, p.up)
+        if (!r) continue
+        used.push(p)
+        return { ...r, kind, up: p.up }
+      }
+    }
+    return null
+  }
+}
+
+/**
+ * 放得下的話，回傳多了牠的藍圖（千眼換地方住、大廳清乾淨）；放不下是 null。原來的 plan 不動，
+ * 所以沒有牠的關卡跟以前一模一樣。ok：清完以後，一關一定要有的東西都還在（plan.ts 的 whole、兩座信標）
+ */
+export function placeDen(plan: LevelPlan, ok: (p: LevelPlan) => boolean): LevelPlan | null {
+  if (rndOf(plan, 0) >= YIWEN_P) return null
+  const track = new Track(plan)
+  const hot = hotBoxes(plan)
+  /** 清掉一個大廳會少掉幾塊礦脈、帶電的礦石、斷崖：少的先挑，那些東西才不會越來越少見 */
+  const lost: number[] = []
+  const count = (p: Pick<LevelPlan, 'ores' | 'charges' | 'cliffs'>): number => p.ores.length + p.charges.length + p.cliffs.length
+  const halls = plan.legs.map((_, i) => i).filter((i) => {
+    const l = plan.legs[i]
+    if (l.kind !== 'vast' || l.biome === 'ice' || l.biome === 'volcano' || track.cum[l.seg0] < CALM_S || track.cum[l.seg1] > track.total - END_S) return false
+    const b = legBox(plan, l)
+    if (b.y1 - b.y0 >= WELL_H || hot.some((h) => hits(h, b))) return false
+    // 清掉這個大廳裡的特殊地形以後，每一關一定要有的還要在（plan.ts 的 whole）
+    const rest = without(plan, [b])
+    lost[i] = count(plan) - count(rest)
+    return rest.ores.length > 0 && rest.charges.length > 0 && rest.zones.some(isMurk)
+  }).sort((a, b) => lost[a] - lost[b] || rndOf(plan, a + 10) - rndOf(plan, b + 10))
+  if (halls.length === 0) return null
+  const cave = new CaveShape(plan)
   for (const n of halls) {
     const lairs = placeLairs(plan, n)
-    if (lairs.length === 0) continue
-    const den = inHall(n, lairs)
+    const den = lairs.length > 0 ? new Hall(plan, track, cave, hot, n).den(lairs) : null
     if (!den) continue
     const p: LevelPlan = { ...plan, lairs, den }
     lairAlone(p)

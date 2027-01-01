@@ -19,6 +19,8 @@
  * 不碰 DOM、不用 Math.random：同樣的操作，鏡頭每次都走一樣的路（測試、pnpm frame 才重現得了）。
  */
 
+import { clamp } from './noise'
+
 /** 彈簧多緊（秒）：越小越黏在潛水艇上；太大的話急加速、急煞時潛水艇會偏離中間 */
 export const SMOOTH = 0.09
 /** 左右往前多看多少（畫面寬的幾成，固定的，跟速度無關） */
@@ -32,8 +34,6 @@ const EDGE = 1.5
 /** 船身看起來的中間（局部座標）：放在畫面中間 */
 export const MID_U = (TAIL + NOSE) / 2
 export const MID_V = 3.9
-
-const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v)
 
 /** 鏡頭要知道的潛水艇：原點、速度、船身左右的比例（1 朝右、-1 朝左） */
 export interface CamSubject {

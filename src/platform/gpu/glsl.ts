@@ -114,7 +114,7 @@ const float TILE = ${f(TILE)};
 const int NP = ${NP};
 const int NSLOT = ${NSLOT};
 const int NSLOT_J = ${NSLOT_J};
-const int NSLOTS = ${NSLOT * NSLOT_J};
+const int NSLOTV = ${Math.ceil((NSLOT * NSLOT_J) / 4)};
 const float ICE_DEPTH = ${f(ICE_DEPTH)};
 const float ORE_ECHO = ${f(ORE_ECHO)};
 const float ORE_FADE = ${f(ORE_FADE)};
@@ -252,13 +252,17 @@ float ringProfile(float u, float w) {
 /** 地形：地形塊排在一張貼圖上（NSLOT × NSLOT_J 格，每格 STRIDE 欄 × VSTRIDE 列：距離、法向量） */
 const TERRAIN = `
 uniform sampler2D u_terr;
-uniform int u_slot[NSLOTS]; // 第 kBase + n 欄、第 jBase + m 排的塊放在第幾格（[m * NSLOT + n]；-1 = 沒有或整塊是海水、-2 = 整塊是岩石）
+// 第 kBase + n 欄、第 jBase + m 排的塊放在第幾格（第 m * NSLOT + n 個；-1 = 沒有或整塊是海水、-2 = 整塊是岩石）。
+// 四個一組：陣列的每一個不管多小都佔一整個 vec4，int 一個一個放的話 40 個佔 40 格（uniform 一段最多 224 格）
+uniform ivec4 u_slot[NSLOTV];
 uniform float u_xoff;       // 畫面左邊 - 第 kBase 塊的左邊（公尺）
 uniform float u_yBase;      // 第 jBase 排的最下面有多高（公尺）
 
 // 欄（g、a）從第 kBase 塊的左邊數，列（b）從第 jBase 排的最下面數
 int slotOf(int kr, int jr) {
-  return kr >= 0 && kr < NSLOT && jr >= 0 && jr < NSLOT_J ? u_slot[jr * NSLOT + kr] : -1;
+  if (kr < 0 || kr >= NSLOT || jr < 0 || jr >= NSLOT_J) return -1;
+  int n = jr * NSLOT + kr;
+  return u_slot[n >> 2][n & 3];
 }
 /** 地形格 (kr 塊的第 a 欄, 第 b 列) 有沒有資料 */
 bool terrOn(int kr, int b) { return b >= 0 && slotOf(kr, b / CHUNK_H) >= 0; }
@@ -4163,7 +4167,7 @@ void main() { o = vec4(float(v_code) / 255.0, 0.0, 0.0, 1.0); }`
 
 /** 解夢的畫面（level/dreamskin.ts 的 DreamSkin，公式要一樣）：每個取樣點自己算，只看在畫面的哪裡 */
 const DREAM_AT = `
-uniform vec4 u_dr[4]; // 中間在第幾個取樣點（左右、上下）、1 有幾個取樣點、1 = 有夢；眼皮多高、往兩邊收多快、外面剩多亮、瞳孔；流到哪裡、多紅、眼皮的邊參差多少、1 = 外面全黑了；整顆放大幾倍
+uniform vec4 u_dr[4]; // 中間在第幾個取樣點（左右、上下）、1 有幾個取樣點、1 = 有夢；眼皮多高、往兩邊收多快、外面剩多亮、瞳孔；流到哪裡、多紅、眼皮的邊參差多少、1 = 外面全黑了；整顆放大幾倍、火燒多大
 /** 在眼皮裡面多深（負的 = 外面）：像紙燒開的邊；P 是離畫面中間多遠 */
 float dreamLid(vec2 P) {
   float h = u_dr[1].x * (1.0 - u_dr[1].y * P.x * P.x) - abs(P.y);
@@ -4226,7 +4230,7 @@ float dreamAt(vec2 P, float inside, out int m) {
     if (edge < 0.0) v = glow * exp(9.0 * min(0.0, r - pupil));
     else {
       float cut = 0.55 * (c - 0.3) * sst(${f(DR.TORN[0])}, ${f(DR.TORN[1])}, g) + 0.35 * (e - 0.5) * gg;
-      float up = gg * (1.0 - 0.23 * cos(a)) / (1.0 + ${f(DR.WILD)} * rage);
+      float up = gg * (1.0 - 0.23 * cos(a)) / ((1.0 + ${f(DR.WILD)} * rage) * u_dr[3].y);
       float heat = 1.0 - 7.0 * gg;
       float d;
       ${TONGUES.map(([n, len, rate, cool, hot, deep], l) => {

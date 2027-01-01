@@ -11,7 +11,7 @@
  * 這裡只有時間表和「哪一隻眼睛在哪裡」：全部是時間的公式（指數的，越轉越快），兩種畫法用同一份。
  * 誰在井主前面、誰在後面看 z（往鏡頭是正的）：後面的被牠擋住，前面的蓋住牠（eyeskin.ts 分兩層畫）
  */
-import { clamp, hash1, smoothstep } from '../noise'
+import { clamp, hash1, smoothstep, TAU } from '../noise'
 
 /** 每一段從第幾秒開始；最後看船一眼，看到 END */
 export const FEUD = { FLY: 0.8, RING: 1.75, SNAP: 4.7, GULP: 5.7, WHOLE: 7.7, END: 9.8 } as const
@@ -27,9 +27,8 @@ export const FEUD_WAIT = { FIRST: 5, ETA: 12, MAX: 26 } as const
 /** 吸收項鍊以後變大幾倍 */
 export const BIG = 1.3
 
-const TAU = Math.PI * 2
 /** 越來越快：u 從 0 走到 1 */
-const expo = (k: number, u: number): number => (u <= 0 ? 0 : u >= 1 ? 1 : (Math.exp(k * u) - 1) / (Math.exp(k) - 1))
+export const expo = (k: number, u: number): number => (u <= 0 ? 0 : u >= 1 ? 1 : (Math.exp(k * u) - 1) / (Math.exp(k) - 1))
 /** 每一隻晚一點點出發，最晚的晚幾秒；飛過去、繞回來各幾秒 */
 const LATE = 0.4
 const FLY_T = FEUD.RING - FEUD.FLY - LATE + 0.25
@@ -78,11 +77,10 @@ export function looseness(n: number, u: number): number {
 }
 
 /**
- * 項鍊斷掉以後 u 秒：從井主脖子上鬆開幾成；離斷掉的地方多遠（公尺）：先往下沉，眼睛聚過來以後跟著牠們移到 go（媽媽在那裡聚成一整隻）。
+ * 項鍊斷掉以後 u 秒：離斷掉的地方多遠（公尺）：先往下沉，眼睛聚過來以後跟著牠們移到 go（媽媽在那裡聚成一整隻）。
  * 不移的話牠一整隻壓在船上、有一半在畫面下面
  */
 const SINK = 5
-export const loosed = (u: number): number => smoothstep(0, 0.35, u)
 export const fallX = (u: number, go: number): number => go * smoothstep(0.1, 2.7, u)
 export const fallY = (u: number, go: number): number =>
   u <= 0 ? 0 : (go + SINK) * smoothstep(0.9, 2.7, u) - SINK * (1 - Math.exp(-1.9 * u)) - 0.5 * Math.sin(1.7 * u) * Math.min(1, u)

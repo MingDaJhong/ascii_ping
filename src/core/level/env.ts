@@ -21,7 +21,7 @@
  */
 import { MAT } from '../grid'
 import { AXIAL, M_HEAVE, MASS, NSTRIP, SPIN_K, STRIP_R, STRIP_U, STRIP_W, U_G } from '../hydro'
-import { fbm1, hash2, hashInt, vnoise1, VNoise } from '../noise'
+import { clamp01, fbm1, hash2, hashInt, mod, smoothstep as sst, VNoise, vnoise1 } from '../noise'
 import { blink } from '../sub'
 import { wallFrame, type WallMap } from './icewall'
 import type { Loot } from './loot'
@@ -29,15 +29,6 @@ import { heatOpen } from './melt'
 import { smokeHeat } from './smoke'
 import { GATE_IN, HOME } from './home'
 import { BODY_MID, CHATTER, type Cliff, FLOE_PAR, GEYSER, GOAL_R, iceAreas, type LevelPlan, type Lume, PULSE, STYLE, SUPER, type Vent, type Volcano, type Zone } from './plan'
-
-const mod = (a: number, b: number): number => ((a % b) + b) % b
-const ramp = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x)
-
-/** 兩邊順序隨便的 smoothstep（跟 GLSL 的 sst 一樣） */
-export function sst(a: number, b: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
-  return t * t * (3 - 2 * t)
-}
 
 // ── 熱泉、冷泉 ───────────────────────────────────────────────────────
 /** 每一格最後至少安靜多久（秒） */
@@ -101,7 +92,7 @@ function ventEvent(v: Vent, n: number, o: VEv): VEv {
 
 /** 噴的時候強度怎麼變（e = 噴了幾秒）：一陣一陣的會抖、很大的一開始衝最強 */
 function ventShape(v: Vent, e: number, ev: VEv): number {
-  const env = ramp(e / 0.3) * ramp((ev.dur - e) / 0.5)
+  const env = clamp01(e / 0.3) * clamp01((ev.dur - e) / 0.5)
   const k = v.kind === GEYSER ? 1 + 0.4 * Math.exp(-e / 0.6) : v.kind === PULSE ? 0.82 + 0.18 * Math.sin(e * 11 + v.seed) : 1
   return env * ev.I * k
 }
@@ -237,7 +228,7 @@ export const CLIFF_KEEP = 6
  * 點 (x, y) 在斷崖（x0～x1、下緣 yb、上緣 yt、相位 ph）裡面多深（公尺；正的在輕的水裡，0 在邊界上，負的在外面）：
  * 左右兩個斷崖面照高度彎一點、慢慢晃；下緣、上緣是往前跑的內波。GPU 版（platform/gpu/glsl.ts 的 cliffS）同一個公式
  */
-export function cliffS(x0: number, x1: number, yb: number, yt: number, ph: number, x: number, y: number, t: number): number {
+function cliffS(x0: number, x1: number, yb: number, yt: number, ph: number, x: number, y: number, t: number): number {
   const v = y - yb
   const u = x - x0
   return Math.min(x - cliffXL(x0, ph, v, t), cliffXR(x1, ph, v, t) - x, y - cliffYB(yb, ph, u, t), cliffYT(yt, ph, u, t) - y)
@@ -410,13 +401,13 @@ function volcEvent(c: Volcano, n: number, o: CEv): CEv {
 /** 噴發開始以後第 e 秒噴多強 */
 function eruptShape(c: Volcano, e: number, ev: CEv): number {
   if (e < 0 || e >= ev.dur) return 0
-  if (ev.type === BURST) return ramp(e / 0.2) * ramp((ev.dur - e) / 0.8) * ev.I
+  if (ev.type === BURST) return clamp01(e / 0.2) * clamp01((ev.dur - e) / 0.8) * ev.I
   if (ev.type === LONG) {
-    return ramp(e / 1) * ramp((ev.dur - e) / 2) * ev.I * (0.75 + 0.25 * Math.sin(e * 1.3 + c.seed) * Math.sin(e * 0.47 + 2 * c.seed))
+    return clamp01(e / 1) * clamp01((ev.dur - e) / 2) * ev.I * (0.75 + 0.25 * Math.sin(e * 1.3 + c.seed) * Math.sin(e * 0.47 + 2 * c.seed))
   }
-  if (e < ev.b1) return ramp(e / 0.2) * ramp((ev.b1 - e) / 0.5) * ev.I
+  if (e < ev.b1) return clamp01(e / 0.2) * clamp01((ev.b1 - e) / 0.5) * ev.I
   const e2 = e - ev.b1 - ev.gap
-  return e2 < 0 ? 0 : ramp(e2 / 0.2) * ramp((ev.dur - ev.b1 - ev.gap - e2) / 0.6) * ev.I * 1.1
+  return e2 < 0 ? 0 : clamp01(e2 / 0.2) * clamp01((ev.dur - ev.b1 - ev.gap - e2) / 0.6) * ev.I * 1.1
 }
 
 /** 最近一次爆發（衝擊波）以後幾秒、多強（很久的噴發只有一開始一下，比較弱） */
@@ -511,10 +502,8 @@ export function plumeSway(c: VolcNow, hp: number, t: number): number {
   return Math.sin(hp * 0.11 - t * 0.7 + c.seed) * 0.12 * hp
 }
 
-/** 脫氣的氣泡柱多高（最高到洞頂）、第 hp 公尺多寬（一半）；一直冒的煙多高 */
-export const degasH = (c: VolcNow): number => Math.min(25 * c.s6 + 10, 0.9 * c.room)
+/** 一直冒的煙多高（最高到洞頂） */
 export const fumeH = (c: VolcNow): number => Math.min(26 * c.s6 + 8, 0.9 * c.room)
-export const degasHalfW = (c: VolcNow, hp: number): number => (2.2 + 0.25 * hp) * c.s6
 
 /** 山坡有小的起伏：比算出來的坡面低這麼多（公尺）以內還是當成貼著熔岩 */
 const FLOW_IN = 3
@@ -608,7 +597,7 @@ export function surgeNow(z: Zone, t: number, o: SurgeNow): SurgeNow {
   if (k < 0 || k > travel) return o
   o.x = o.dir > 0 ? z.x0 - 40 + v * k : z.x1 + 40 - v * k
   o.w = 18 + 14 * hash2(n, 4, hs)
-  o.a = (0.8 + 0.6 * hash2(n, 3, hs)) * ramp(k / 2) * ramp((travel - k) / 2)
+  o.a = (0.8 + 0.6 * hash2(n, 3, hs)) * clamp01(k / 2) * clamp01((travel - k) / 2)
   return o
 }
 
@@ -674,7 +663,6 @@ export const newHaz = (): Haz => ({ hit: 0, jet: 0, volc: 0, tq: 0, wy: new Floa
 const vTmp = newVentNow()
 const cTmp = newVolcNow()
 const bTmp: Bomb = { x: 0, y: 0, r: 0, v: 0, vx: 0, vy: 0 }
-const NO_VENTS: Vent[] = []
 const sTmp: SurgeNow = { x: 0, w: 20, a: 0, dir: 1 }
 /**
  * 潛水艇身上檢查的幾個點（局部座標：船身每 4 公尺一個、指揮塔）；每一點被噴到最多算 PT_W
@@ -694,48 +682,26 @@ const SR = new Float64Array(NSTRIP)
 /** 亂流：-1～1，一秒變好幾次（雜訊，不是亂數） */
 const turbN = (t: number, seed: number): number => vnoise1(t * 3.1, seed)
 
-/**
- * 潛水艇（原點 x, y、速度 vx, vy）在時間 t 受到的環境影響，寫進 o（volcOnly：只算火山，RouteBot 往前看用）。
- * 熱泉、噴發柱推的力照「被噴到幾個點」算，越接近上限速度推得越小：在噴的正中間按著反方向還是會被慢慢推走，
- * 但不會快到穿牆。衝擊波很短（零點幾秒），一下把潛水艇推開幾公尺
- */
-export function hazardAt(
-  plan: LevelPlan, x: number, y: number, vx: number, vy: number, t: number, o: Haz, volcOnly = false, ang = 0, kk = 1,
-): Haz {
-  o.ax = o.ay = o.ux = o.uy = o.flow = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.scald = o.sink = o.bomb = o.hit = o.jet = o.volc = o.tq = o.cliff = 0
-  o.wy.fill(0)
-  // 船身每一段在哪裡：跟畫面一樣繞 BODY_MID 轉（world.ts 的 poseInto），朝左的話船頭在左邊
-  const ca = Math.cos(ang)
-  const sa = Math.sin(ang)
-  for (let i = 0; i < NSTRIP; i++) {
-    const u = kk * STRIP_U[i]
-    SX[i] = x + u * ca + BODY_MID * sa
-    SY[i] = y + BODY_MID + u * sa - BODY_MID * ca
-    SR[i] = kk * STRIP_R[i]
+/** 海中斷崖：船身有幾成在輕的水裡就往下掉幾成（每個點照 cliffS，邊界 CLIFF_EDGE 公尺） */
+function cliffHaz(plan: LevelPlan, x: number, y: number, t: number, o: Haz): void {
+  for (let ic = 0; ic < plan.cliffs.length; ic++) {
+    const c = plan.cliffs[ic]
+    if (x < c.x0 - 25 || x > c.x1 + 25 || y < c.yb - 20 || y > c.yt + 20) continue
+    let k = 0
+    for (let ip = 0; ip < NPT; ip++) k += sst(-CLIFF_EDGE, CLIFF_EDGE, cliffS(c.x0, c.x1, c.yb, c.yt, c.ph, x + PU[ip], y + PW[ip], t))
+    k = Math.min(1, (CLIFF_FILL * k) / NPT)
+    o.sink += CLIFF_ACC * c.k * k
+    o.cliff = Math.max(o.cliff, k)
   }
-  // 旁邊來的亂流推船身多少（推往上的力的幾成）：平平的時候幾乎推不動，斜起來才被橫著沖
-  const side = TURB_I * TURB_I * (sa * sa + AXIAL * ca * ca)
-  // 重心在世界的哪裡（火山彈的力矩照離它多遠算）
-  const gx = x + kk * U_G * ca + BODY_MID * sa
-  const gy = y + BODY_MID + kk * U_G * sa - BODY_MID * ca
-  // 海中斷崖：船身有幾成在輕的水裡就往下掉幾成（每個點照 cliffS，邊界 CLIFF_EDGE 公尺）
-  if (!volcOnly) {
-    for (let ic = 0; ic < plan.cliffs.length; ic++) {
-      const c = plan.cliffs[ic]
-      if (x < c.x0 - 25 || x > c.x1 + 25 || y < c.yb - 20 || y > c.yt + 20) continue
-      let k = 0
-      for (let ip = 0; ip < NPT; ip++) k += sst(-CLIFF_EDGE, CLIFF_EDGE, cliffS(c.x0, c.x1, c.yb, c.yt, c.ph, x + PU[ip], y + PW[ip], t))
-      k = Math.min(1, (CLIFF_FILL * k) / NPT)
-      o.sink += CLIFF_ACC * c.k * k
-      o.cliff = Math.max(o.cliff, k)
-    }
-  }
+}
+
+/** 熱泉、冷泉。side：旁邊來的亂流推船身多少（推往上的力的幾成） */
+function ventHaz(plan: LevelPlan, x: number, y: number, vy: number, t: number, side: number, o: Haz): void {
   let vb = 0
   let vay = 0
   let vax = 0
-  const vents = volcOnly ? NO_VENTS : plan.vents
-  for (let iv = 0; iv < vents.length; iv++) {
-    const v = vents[iv]
+  for (let iv = 0; iv < plan.vents.length; iv++) {
+    const v = plan.vents[iv]
     if (Math.abs(v.x - x) > 25 + v.h * 0.4) continue
     const lo = v.dir > 0 ? v.y - 15 : v.y - v.h - 15
     const hi = v.dir > 0 ? v.y + v.h + 10 : v.y + 10
@@ -790,6 +756,144 @@ export function hazardAt(
   o.burn += Math.min(VENT_BURN, vb)
   o.ay += Math.max(-PUSH_MAX, Math.min(PUSH_MAX, vay))
   o.ax += Math.max(-0.4 * PUSH_MAX, Math.min(0.4 * PUSH_MAX, vax))
+}
+
+/** 火山 c（現在的樣子 s）的噴發柱 */
+function plumeHaz(c: Volcano, s: VolcNow, x: number, y: number, vy: number, t: number, side: number, o: Haz): void {
+  const vmax = 8 + 3 * c.s
+  // 船身每一段那裡的水往上流多快：柱子中間最快（vmax），往旁邊、往上慢下來（跟推力一樣的形狀）
+  for (let i = 0; i < NSTRIP; i++) {
+    const h = SY[i] - c.y
+    if (h < 0 || h > s.H) continue
+    const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
+    const dx = Math.abs(SX[i] - c.x)
+    if (dx >= wd) continue
+    const q = vmax * s.erupt * (1 - dx / wd) * (1 - h / s.H)
+    o.wy[i] = Math.sqrt(o.wy[i] * o.wy[i] + q * q)
+    o.volc = 1
+  }
+  let k = 0
+  for (let ip = 0; ip < NPT; ip++) {
+    const u = PU[ip]
+    const w = PW[ip]
+    const h = y + w - c.y
+    if (h < 0 || h > s.H) continue
+    const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
+    const dx = Math.abs(x + u - c.x)
+    if (dx < wd) k += PT_W * (1 - dx / wd) * (1 - h / s.H)
+  }
+  k = Math.min(1, k)
+  if (k > 0) {
+    const push = Math.min(PLUME_MAX, VOLC_ACC * Math.sqrt(c.s) * s.erupt * k)
+    o.ay += push * Math.max(0, 1 - vy / vmax)
+    o.ax += push * side * turbN(t * 1.3, c.seed)
+    o.ay += push * 0.3 * turbN(t * 1.7, c.seed + 5)
+    o.drag += 0.8 * s.erupt * k
+    o.heat += s.erupt * k
+    o.burn += BURN_PLUME * s.erupt * k
+    o.turb = Math.max(o.turb, Math.min(1, s.erupt * k))
+    // 正面被噴到（大的火山更猛）
+    o.hit = Math.max(o.hit, s.erupt * k * (0.6 + 0.4 * Math.sqrt(c.s)))
+    if (c.s >= SUPER) o.jet = Math.max(o.jet, s.erupt * k)
+  }
+}
+
+/** 在熔岩流上面（離熔岩幾公尺以內） */
+function lavaHaz(s: VolcNow, x: number, y: number, o: Haz): void {
+  let f = 0
+  for (let ip = 0; ip < NPT; ip++) {
+    const u = PU[ip]
+    const w = PW[ip]
+    const a = flowAbove(s, x + u, y + w)
+    if (a >= 0 && a < 7) f += PT_W * Math.exp(-a / 2)
+  }
+  if (f > 0) o.burn += BURN_FLOW * s.flowA * Math.min(1, f)
+}
+
+/** 脫氣：火山口上面一柱氣泡，水變輕，潛水艇往下掉 */
+function degasHaz(c: Volcano, s: VolcNow, x: number, y: number, o: Haz): void {
+  // 氣泡柱多高（最高到洞頂）；越上面越寬
+  const Hd = Math.min(25 * s.s6 + 10, 0.9 * s.room)
+  let k = 0
+  for (let ip = 0; ip < NPT; ip++) {
+    const u = PU[ip]
+    const w = PW[ip]
+    const h = y + w - c.y
+    if (h < 0 || h > Hd) continue
+    const wd = (2.2 + 0.25 * h) * s.s6
+    const dx = Math.abs(x + u - c.x)
+    if (dx < wd) k += PT_W * (1 - dx / wd) * (1 - h / Hd)
+  }
+  if (k > 0) o.sink += DEGAS_ACC * s.degas * Math.min(1, k)
+}
+
+/** 火山彈：打到的話一下很燙，被撞一下。ca、sa：船身斜的角度 */
+function bombHaz(s: VolcNow, x: number, y: number, vx: number, vy: number, ca: number, sa: number, kk: number, o: Haz): void {
+  // 重心在世界的哪裡（火山彈的力矩照離它多遠算）
+  const gx = x + kk * U_G * ca + BODY_MID * sa
+  const gy = y + BODY_MID + kk * U_G * sa - BODY_MID * ca
+  for (let b = 0; b < BOMBS; b++) {
+    if (!bombAt(s, b, bTmp)) continue
+    const r = bTmp.r + 1.1
+    for (let ip = 0; ip < NPT; ip++) {
+      const u = PU[ip]
+      const w = PW[ip]
+      const ex = x + u - bTmp.x
+      const ey = y + w - bTmp.y
+      if (ex * ex + ey * ey > r * r) continue
+      o.burn += BURN_BOMB
+      o.turb = Math.max(o.turb, 0.8)
+      o.bomb = 1
+      // 撞一下：火山彈的動量（質量 × 相對速度）在穿過船殼的那一段時間（2 × 半徑 ÷ 速度）裡交給潛水艇。
+      // 垂直船身的那一份要連帶著旁邊的水一起推（M_HEAVE），順著船身的幾乎不用（MASS）
+      const rx = bTmp.vx - vx
+      const ry = bTmp.vy - vy
+      const rv = Math.sqrt(rx * rx + ry * ry)
+      const f = (RHO_ROCK * (4 / 3) * Math.PI * bTmp.r ** 3 * rv) / (2 * r)
+      const fn = f * (ry * ca - rx * sa)
+      const fa = f * (rx * ca + ry * sa)
+      o.ax += (fa * ca) / MASS - (fn * sa) / M_HEAVE
+      o.ay += (fa * sa) / MASS + (fn * ca) / M_HEAVE
+      // 打在船身的哪裡：離重心多遠（順著船身量，最遠到船頭、船尾）× 垂直船身的那一份力
+      const rb = Math.max(-16, Math.min(16, (bTmp.x - gx) * ca + (bTmp.y - gy) * sa))
+      o.tq += (SPIN_K * rb * fn) / M_HEAVE
+      o.hit = Math.max(o.hit, 0.9)
+      o.volc = 1
+      break
+    }
+  }
+}
+
+/** 衝擊波：一圈往外推 */
+function shockHaz(c: Volcano, s: VolcNow, x: number, y: number, ca: number, sa: number, o: Haz): void {
+  const cx = x - c.x
+  const cy = y + BODY_MID - c.y
+  const d = Math.max(1, Math.sqrt(cx * cx + cy * cy))
+  const q = (d - s.shR) / 4
+  const f = Math.exp(-q * q)
+  if (f <= 0.01) return
+  const a = (SHOCK_ACC * s.sh * f) / (1 + d / (30 * c.s))
+  o.ax += (a * cx) / d
+  o.ay += (a * cy) / d
+  o.shock = Math.max(o.shock, s.sh * f)
+  if (f > 0.1) o.volc = 1
+  // 讓船身轉：一圈壓力波掃過船身，每一段照它那裡的壓力往外推（靠火山那一頭先被打到），垂直船身的那一份 × 離重心多遠。
+  // 斜斜地從下面來的話靠火山那一頭被推上去、翹起來；正下方來的整艘一起往上推（兩頭一樣，不轉）
+  for (let i = 0; i < NSTRIP; i++) {
+    const ex = SX[i] - c.x
+    const ey = SY[i] - c.y
+    const di = Math.max(1, Math.sqrt(ex * ex + ey * ey))
+    const qi = (di - s.shR) / 4
+    const ai = (SHOCK_ACC * s.sh * Math.exp(-qi * qi)) / (1 + di / (30 * c.s))
+    o.tq += SPIN_K * STRIP_W[i] * SR[i] * ((ai * (ey * ca - ex * sa)) / di)
+  }
+  o.hit = Math.max(o.hit, s.sh * f)
+  o.burn += BURN_SHOCK * s.sh * f * heatOpen(c, x, y)
+  o.turb = Math.max(o.turb, Math.min(1, s.sh * f))
+}
+
+/** 火山。ca、sa：船身斜的角度 */
+function volcHaz(plan: LevelPlan, x: number, y: number, vx: number, vy: number, t: number, ca: number, sa: number, kk: number, side: number, o: Haz): void {
   // 火山口、火山灰加起來多熱；一直冒的煙多熱（好幾座取最熱的）
   let near = 0
   let smk = 0
@@ -800,44 +904,7 @@ export function hazardAt(
     // 洞頂上面（隔著岩石的上一層）碰不到
     if (Math.abs(c.x - x) > 40 + 60 * c.s || y > c.top + 10) continue
     const s = volcNow(c, t, cTmp)
-    if (s.erupt > 0) {
-      const vmax = 8 + 3 * c.s
-      // 船身每一段那裡的水往上流多快：柱子中間最快（vmax），往旁邊、往上慢下來（跟推力一樣的形狀）
-      for (let i = 0; i < NSTRIP; i++) {
-        const h = SY[i] - c.y
-        if (h < 0 || h > s.H) continue
-        const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
-        const dx = Math.abs(SX[i] - c.x)
-        if (dx >= wd) continue
-        const q = vmax * s.erupt * (1 - dx / wd) * (1 - h / s.H)
-        o.wy[i] = Math.sqrt(o.wy[i] * o.wy[i] + q * q)
-        o.volc = 1
-      }
-      let k = 0
-      for (let ip = 0; ip < NPT; ip++) {
-        const u = PU[ip]
-        const w = PW[ip]
-        const h = y + w - c.y
-        if (h < 0 || h > s.H) continue
-        const wd = (3.5 + 0.45 * Math.min(h, PLUME_W)) * s.s6
-        const dx = Math.abs(x + u - c.x)
-        if (dx < wd) k += PT_W * (1 - dx / wd) * (1 - h / s.H)
-      }
-      k = Math.min(1, k)
-      if (k > 0) {
-        const push = Math.min(PLUME_MAX, VOLC_ACC * Math.sqrt(c.s) * s.erupt * k)
-        o.ay += push * Math.max(0, 1 - vy / vmax)
-        o.ax += push * side * turbN(t * 1.3, c.seed)
-        o.ay += push * 0.3 * turbN(t * 1.7, c.seed + 5)
-        o.drag += 0.8 * s.erupt * k
-        o.heat += s.erupt * k
-        o.burn += BURN_PLUME * s.erupt * k
-        o.turb = Math.max(o.turb, Math.min(1, s.erupt * k))
-        // 正面被噴到（大的火山更猛）
-        o.hit = Math.max(o.hit, s.erupt * k * (0.6 + 0.4 * Math.sqrt(c.s)))
-        if (c.s >= SUPER) o.jet = Math.max(o.jet, s.erupt * k)
-      }
-    }
+    if (s.erupt > 0) plumeHaz(c, s, x, y, vy, t, side, o)
     // 火山口附近：熔岩很亮（快要噴、噴的時候）的時候很燙
     {
       const dx = x - c.x
@@ -859,17 +926,7 @@ export function hazardAt(
       }
       if (q > 0) smk = Math.max(smk, BURN_SMOKE * (0.6 * top + 0.4 * q) * heatOpen(c, x, y))
     }
-    // 在熔岩流上面（離熔岩幾公尺以內）
-    if (s.flowA > 0) {
-      let f = 0
-      for (let ip = 0; ip < NPT; ip++) {
-        const u = PU[ip]
-        const w = PW[ip]
-        const a = flowAbove(s, x + u, y + w)
-        if (a >= 0 && a < 7) f += PT_W * Math.exp(-a / 2)
-      }
-      if (f > 0) o.burn += BURN_FLOW * s.flowA * Math.min(1, f)
-    }
+    if (s.flowA > 0) lavaHaz(s, x, y, o)
     // 火山灰很濃的地方推不動，又很燙
     if (s.ashD > 0.05) {
       const dx = x - c.x
@@ -879,86 +936,16 @@ export function hazardAt(
       o.drag += 0.9 * g
       near += BURN_ASH * g
     }
-    // 脫氣：火山口上面一柱氣泡，水變輕，潛水艇往下掉
-    if (s.degas > 0) {
-      const Hd = degasH(s)
-      let k = 0
-      for (let ip = 0; ip < NPT; ip++) {
-        const u = PU[ip]
-        const w = PW[ip]
-        const h = y + w - c.y
-        if (h < 0 || h > Hd) continue
-        const wd = degasHalfW(s, h)
-        const dx = Math.abs(x + u - c.x)
-        if (dx < wd) k += PT_W * (1 - dx / wd) * (1 - h / Hd)
-      }
-      if (k > 0) o.sink += DEGAS_ACC * s.degas * Math.min(1, k)
-    }
-    // 火山彈：打到的話一下很燙，被撞一下
-    if (s.type === BURST || s.type === DOUBLE) {
-      for (let b = 0; b < BOMBS; b++) {
-        if (!bombAt(s, b, bTmp)) continue
-        const r = bTmp.r + 1.1
-        for (let ip = 0; ip < NPT; ip++) {
-          const u = PU[ip]
-          const w = PW[ip]
-          const ex = x + u - bTmp.x
-          const ey = y + w - bTmp.y
-          if (ex * ex + ey * ey > r * r) continue
-          o.burn += BURN_BOMB
-          o.turb = Math.max(o.turb, 0.8)
-          o.bomb = 1
-          // 撞一下：火山彈的動量（質量 × 相對速度）在穿過船殼的那一段時間（2 × 半徑 ÷ 速度）裡交給潛水艇。
-          // 垂直船身的那一份要連帶著旁邊的水一起推（M_HEAVE），順著船身的幾乎不用（MASS）
-          const rx = bTmp.vx - vx
-          const ry = bTmp.vy - vy
-          const rv = Math.sqrt(rx * rx + ry * ry)
-          const f = (RHO_ROCK * (4 / 3) * Math.PI * bTmp.r ** 3 * rv) / (2 * r)
-          const fn = f * (ry * ca - rx * sa)
-          const fa = f * (rx * ca + ry * sa)
-          o.ax += (fa * ca) / MASS - (fn * sa) / M_HEAVE
-          o.ay += (fa * sa) / MASS + (fn * ca) / M_HEAVE
-          // 打在船身的哪裡：離重心多遠（順著船身量，最遠到船頭、船尾）× 垂直船身的那一份力
-          const rb = Math.max(-16, Math.min(16, (bTmp.x - gx) * ca + (bTmp.y - gy) * sa))
-          o.tq += (SPIN_K * rb * fn) / M_HEAVE
-          o.hit = Math.max(o.hit, 0.9)
-          o.volc = 1
-          break
-        }
-      }
-    }
-    // 衝擊波：一圈往外推
-    if (s.sh > 0) {
-      const cx = x - c.x
-      const cy = y + BODY_MID - c.y
-      const d = Math.max(1, Math.sqrt(cx * cx + cy * cy))
-      const q = (d - s.shR) / 4
-      const f = Math.exp(-q * q)
-      if (f > 0.01) {
-        const a = (SHOCK_ACC * s.sh * f) / (1 + d / (30 * c.s))
-        o.ax += (a * cx) / d
-        o.ay += (a * cy) / d
-        o.shock = Math.max(o.shock, s.sh * f)
-        if (f > 0.1) o.volc = 1
-        // 讓船身轉：一圈壓力波掃過船身，每一段照它那裡的壓力往外推（靠火山那一頭先被打到），垂直船身的那一份 × 離重心多遠。
-        // 斜斜地從下面來的話靠火山那一頭被推上去、翹起來；正下方來的整艘一起往上推（兩頭一樣，不轉）
-        for (let i = 0; i < NSTRIP; i++) {
-          const ex = SX[i] - c.x
-          const ey = SY[i] - c.y
-          const di = Math.max(1, Math.sqrt(ex * ex + ey * ey))
-          const qi = (di - s.shR) / 4
-          const ai = (SHOCK_ACC * s.sh * Math.exp(-qi * qi)) / (1 + di / (30 * c.s))
-          o.tq += SPIN_K * STRIP_W[i] * SR[i] * ((ai * (ey * ca - ex * sa)) / di)
-        }
-        o.hit = Math.max(o.hit, s.sh * f)
-        o.burn += BURN_SHOCK * s.sh * f * heatOpen(c, x, y)
-        o.turb = Math.max(o.turb, Math.min(1, s.sh * f))
-      }
-    }
+    if (s.degas > 0) degasHaz(c, s, x, y, o)
+    if (s.type === BURST || s.type === DOUBLE) bombHaz(s, x, y, vx, vy, ca, sa, kk, o)
+    if (s.sh > 0) shockHaz(c, s, x, y, ca, sa, o)
   }
   // 煙、火山口、火山灰是同一團熱水：取最熱的，不疊上去（煙不會讓本來就燙的地方更燙）
   o.burn += Math.max(near, Math.min(SMOKE_MAX, smk))
-  if (volcOnly) return o
+}
+
+/** 水域：冷、海流、濁流 */
+function zoneHaz(plan: LevelPlan, x: number, y: number, t: number, o: Haz): void {
   const yc = y + BODY_MID
   for (let iz = 0; iz < plan.zones.length; iz++) {
     const z = plan.zones[iz]
@@ -983,6 +970,35 @@ export function hazardAt(
       }
     }
   }
+}
+
+/**
+ * 潛水艇（原點 x, y、速度 vx, vy）在時間 t 受到的環境影響，寫進 o（volcOnly：只算火山，RouteBot 往前看用）。
+ * 熱泉、噴發柱推的力照「被噴到幾個點」算，越接近上限速度推得越小：在噴的正中間按著反方向還是會被慢慢推走，
+ * 但不會快到穿牆。衝擊波很短（零點幾秒），一下把潛水艇推開幾公尺
+ */
+export function hazardAt(
+  plan: LevelPlan, x: number, y: number, vx: number, vy: number, t: number, o: Haz, volcOnly = false, ang = 0, kk = 1,
+): Haz {
+  o.ax = o.ay = o.ux = o.uy = o.flow = o.drag = o.cold = o.heat = o.shock = o.turb = o.burn = o.scald = o.sink = o.bomb = o.hit = o.jet = o.volc = o.tq = o.cliff = 0
+  o.wy.fill(0)
+  // 船身每一段在哪裡：跟畫面一樣繞 BODY_MID 轉（world.ts 的 poseInto），朝左的話船頭在左邊
+  const ca = Math.cos(ang)
+  const sa = Math.sin(ang)
+  for (let i = 0; i < NSTRIP; i++) {
+    const u = kk * STRIP_U[i]
+    SX[i] = x + u * ca + BODY_MID * sa
+    SY[i] = y + BODY_MID + u * sa - BODY_MID * ca
+    SR[i] = kk * STRIP_R[i]
+  }
+  // 旁邊來的亂流推船身多少（推往上的力的幾成）：平平的時候幾乎推不動，斜起來才被橫著沖
+  const side = TURB_I * TURB_I * (sa * sa + AXIAL * ca * ca)
+  if (!volcOnly) {
+    cliffHaz(plan, x, y, t, o)
+    ventHaz(plan, x, y, vy, t, side, o)
+  }
+  volcHaz(plan, x, y, vx, vy, t, ca, sa, kk, side, o)
+  if (!volcOnly) zoneHaz(plan, x, y, t, o)
   return o
 }
 
@@ -1291,6 +1307,199 @@ function chimneyFrom(plan: LevelPlan, z: Zone): number {
   return yb
 }
 
+// ── 畫面附近的每一種東西 ──（x0～x1、yb～yt：畫面的範圍）
+/** 熱泉、冷泉：離潛水艇最近的幾個 */
+function frameVents(E: EnvFrame, plan: LevelPlan, x0: number, x1: number, yb: number, yt: number): void {
+  const { t, ex, ey } = E
+  let nv = 0
+  for (let i = 0; i < plan.vents.length; i++) {
+    const v = plan.vents[i]
+    if (v.x < x0 - 30 || v.x > x1 + 30) continue
+    const lo = v.dir > 0 ? v.y - 4 : v.y - v.h - 4
+    const hi = v.dir > 0 ? v.y + v.h + 30 : v.y + 4
+    if (hi < yb - 10 || lo > yt + 10) continue
+    const dy = Math.max(0, lo - ey, ey - hi)
+    nv = nearest(nearV, nearVD, nv, i, (v.x - ex) * (v.x - ex) + dy * dy)
+  }
+  for (let k = 0; k < nv; k++) ventNow(plan.vents[nearV[k]], t, E.vents[E.nVent++])
+}
+
+/** 火山：離潛水艇最近的幾座 */
+function frameVolcs(E: EnvFrame, plan: LevelPlan, x0: number, x1: number, yb: number, yt: number): void {
+  const { t, ex, ey } = E
+  let nc = 0
+  for (let i = 0; i < plan.volcanoes.length; i++) {
+    const c = plan.volcanoes[i]
+    // 要比煙散得到的地方遠（smoke.ts 的 flareW）：不然火山一離開這個範圍，畫面上它的煙會突然不見
+    const R = 65 + 50 * c.s
+    if (c.x < x0 - R || c.x > x1 + R) continue
+    if (c.floor - R > yt || c.top + 40 < yb) continue
+    nc = nearest(nearC, nearCD, nc, i, (c.x - ex) * (c.x - ex) + (c.y - ey) * (c.y - ey))
+  }
+  for (let k = 0; k < nc; k++) {
+    const c = E.volcs[E.nVolc++]
+    volcNow(plan.volcanoes[nearC[k]], t, c)
+    c.cur = plumeCur(plan, c)
+  }
+}
+
+/** 水域 */
+function frameZones(E: EnvFrame, plan: LevelPlan, x0: number, x1: number, yb: number, yt: number): void {
+  for (let iz = 0; iz < plan.zones.length; iz++) {
+    const z = plan.zones[iz]
+    if (E.nZone >= NZONE || z.x1 < x0 - 20 || z.x0 > x1 + 20 || z.y1 < yb - 20 || z.y0 > yt + 20) continue
+    if (z.fog <= 0 && z.smoke <= 0 && z.ice <= 0 && z.cold <= 0 && z.surge <= 0) continue
+    const o = E.zones[E.nZone++]
+    o.x0 = z.x0
+    o.x1 = z.x1
+    o.y0 = z.y0
+    o.y1 = z.y1
+    // 冰層的霧是冰晶，不是泥沙（畫法不一樣；擋視線的程度一樣）
+    const icy = z.style === STYLE.ICE || z.ice > 0
+    // 火山附近淡淡的霧是煙塵（濁水裡冒出來的大火山不算，那裡真的是泥沙）
+    const sooty = !icy && z.smoke > 0 && z.fog < 0.25
+    o.fog = icy || sooty ? 0 : z.fog
+    o.frz = icy ? z.fog : 0
+    o.dim = sooty ? z.fog : 0
+    o.chim = z.smoke > 0 ? chimneyFrom(plan, z) : NO_CHIM
+    o.smoke = z.smoke
+    o.ice = z.ice
+    o.top = z.top
+    o.cold = z.cold
+    if (icy) E.icy = true
+    if (z.ice > 0 || z.cold > 0 || o.frz > 0) E.frosty = true
+    const s = surgeNow(z, E.t, zTmp)
+    o.sx = s.x
+    o.sw = s.w
+    o.sa = s.a
+  }
+}
+
+/** 漂在前面的泥沙。camX、camY：鏡頭（視差） */
+function frameFloes(E: EnvFrame, plan: LevelPlan, x0: number, x1: number, yb: number, yt: number, camX: number, camY: number): void {
+  const { t } = E
+  for (let jf = 0; jf < plan.floes.length; jf++) {
+    const f = plan.floes[jf]
+    if (E.nFloe >= NFLOE) break
+    // 跟著海流飄（在 x0～x0 + span 裡，出去就從另一頭進來；兩頭 30 公尺淡出、淡入）
+    const lx = f.x0 + mod(f.x - f.x0 + f.vx * t, f.span)
+    const fa = sst(0, 30, lx - f.x0) * sst(0, 30, f.x0 + f.span - lx)
+    // 視差：畫面上的位置 = 層的座標 + 鏡頭 × (1 - 視差)
+    const fx = lx + camX * (1 - FLOE_PAR)
+    const fy = f.y + camY * (1 - FLOE_PAR) + 1.2 * Math.sin(t * 0.23 + f.seed)
+    if (fa <= 0.01 || fx + f.hx + 4 < x0 || fx - f.hx - 4 > x1 || fy - f.hy - 4 > yt || fy + f.hy + 4 < yb) continue
+    const o = E.floes[E.nFloe++]
+    o.x = fx
+    o.y = fy
+    o.hx = f.hx
+    o.hy = f.hy
+    o.seed = f.seed
+    o.fa = fa
+  }
+}
+
+/** 泥沙團、海中斷崖 */
+function frameVeils(E: EnvFrame, plan: LevelPlan, x0: number, x1: number, yb: number, yt: number): void {
+  for (let iv = 0; iv < plan.veils.length; iv++) {
+    const v = plan.veils[iv]
+    if (E.nVeil >= NVEIL || v.x + 2 * v.rx < x0 || v.x - 2 * v.rx > x1 || v.y - 2 * v.ry > yt || v.y + 2 * v.ry < yb) continue
+    const o = E.veils[E.nVeil++]
+    o.x = v.x
+    o.y = v.y
+    o.rx = v.rx
+    o.ry = v.ry
+    o.d = v.d
+  }
+  const cm = CLIFF_FRONT + CLIFF_WAVE + 2
+  for (let ic = 0; ic < plan.cliffs.length; ic++) {
+    const c = plan.cliffs[ic]
+    if (E.nCliff >= NCLIFF || c.x1 + cm < x0 || c.x0 - cm > x1 || c.yb - cm > yt || c.yt + cm < yb) continue
+    const o = E.cliffs[E.nCliff++]
+    o.x0 = c.x0
+    o.x1 = c.x1
+    o.yb = c.yb
+    o.yt = c.yt
+    o.k = c.k
+    o.ph = c.ph
+  }
+}
+
+/** 打撈箱 */
+function frameCrates(E: EnvFrame, loot: readonly Loot[], x0: number, x1: number, yb: number, yt: number): void {
+  for (let i = 0; i < loot.length && E.nCrate < NCRATE; i++) {
+    const l = loot[i]
+    if (l.out || Number.isNaN(l.by)) continue
+    // 燈照得到的岩石比箱子大一圈：箱子還沒進畫面，照亮的地板就先看得到
+    if (l.bx + CRATE_LIT < x0 || l.bx - CRATE_LIT > x1 || l.by + CRATE_LAMP - CRATE_LIT > yt || l.by + CRATE_LAMP + CRATE_LIT < yb) continue
+    const o = E.crates[E.nCrate++]
+    o.x = l.bx
+    o.y = l.by
+    o.seed = l.seed
+  }
+}
+
+/** 發光的路標：畫面裡的圈挑離潛水艇最近的（一個轉角、一個出口各好幾圈，很少同時在畫面上） */
+function frameLumes(E: EnvFrame, plan: LevelPlan, x0: number, x1: number, yb: number, yt: number): void {
+  const { ex, ey } = E
+  let nl = 0
+  const lumes = plan.lumes
+  for (let i = 0; i < lumes.length; i++) {
+    const L = lumes[i]
+    if (L.x + L.r < x0 || L.x - L.r > x1 || L.y - L.r > yt || L.y + L.r < yb) continue
+    nl = nearest(nearL, nearLD, nl, i, (L.x - ex) * (L.x - ex) + (L.y - ey) * (L.y - ey))
+  }
+  for (let k = 0; k < nl; k++) {
+    const L = lumes[nearL[k]]
+    const o = E.lumes[E.nLume++]
+    o.x = L.x
+    o.y = L.y
+    o.r = L.r
+    o.kin = L.kin ?? 0
+    if (L.kin) E.nest = true
+  }
+}
+
+/**
+ * 信標：沿路的、終點據點的，離船最近的那一座（彼此隔得夠遠，同時只看得到一座：marks.ts 的 MARK_APART）。
+ * mark、markT：記到第幾座、什麼時候記的；gate：據點的閘門開了多少
+ */
+function frameBeacon(E: EnvFrame, plan: LevelPlan, x0: number, x1: number, yb: number, yt: number, mark: number, markT: number, gate: number): void {
+  const { ex, ey } = E
+  const h = plan.home
+  let near = Infinity
+  for (let k = -1; k < plan.marks.length; k++) {
+    const goal = k < 0
+    const g = goal ? plan.goal : plan.marks[k]
+    const bx = goal ? h.x + h.dir * h.s * HOME.MAST_U : g.x
+    const by = goal ? h.y + h.s * HOME.MAST_V : g.y + BODY_MID
+    if (bx < x0 - 40 || bx > x1 + 40 || by < yb - 40 || by > yt + 40) continue
+    const d = (bx - ex) * (bx - ex) + (by - ey) * (by - ey)
+    if (d >= near) continue
+    near = d
+    E.beacon = true
+    E.bx = bx
+    E.by = by
+    E.bFloor = goal ? h.y + h.s * HOME.TOP + 1 : plan.marks[k].floor
+    E.gx = g.x
+    E.gy = g.y + BODY_MID
+    // 船進了船塢：信標不用再發訊號（剩一盞燈）
+    E.bAge = goal ? (gate >= GATE_IN ? AGE_OLD : -1) : k > mark ? -1 : k < mark ? AGE_OLD : Math.min(AGE_OLD, E.t - markT)
+  }
+}
+
+/** 終點的據點 */
+function frameHome(E: EnvFrame, plan: LevelPlan, x0: number, x1: number, yb: number, yt: number, gate: number): void {
+  const h = plan.home
+  const hr = h.s * HOME.RX
+  if (h.x + hr > x0 && h.x - hr < x1 && h.y + h.s * HOME.Y1 > yb && h.y + h.s * HOME.Y0 < yt) {
+    E.home = true
+    E.hx = h.x
+    E.hy = h.y
+    E.hd = h.dir * h.s
+    E.hg = gate
+  }
+}
+
 /**
  * 這一格的環境：畫面（x0～x1、yb～yt，鏡頭在 camX、camY）附近的東西現在的狀態；潛水艇（船身中間）在 (ex, ey)。
  * drift：海流把水帶走了多遠（World.drift）；loot：打撈箱（撿走的不畫）；mark、markT：記到第幾座信標、什麼時候記的。
@@ -1320,157 +1529,15 @@ export function frameEnv(
     const b = ice[i]
     E.icy = b.x0 < x1 + 60 && b.x1 > x0 - 60 && b.y0 < yt + 60 && b.y1 > yb - 60
   }
-  let nv = 0
-  for (let i = 0; i < plan.vents.length; i++) {
-    const v = plan.vents[i]
-    if (v.x < x0 - 30 || v.x > x1 + 30) continue
-    const lo = v.dir > 0 ? v.y - 4 : v.y - v.h - 4
-    const hi = v.dir > 0 ? v.y + v.h + 30 : v.y + 4
-    if (hi < yb - 10 || lo > yt + 10) continue
-    const dy = Math.max(0, lo - ey, ey - hi)
-    nv = nearest(nearV, nearVD, nv, i, (v.x - ex) * (v.x - ex) + dy * dy)
-  }
-  for (let k = 0; k < nv; k++) ventNow(plan.vents[nearV[k]], t, E.vents[E.nVent++])
-  let nc = 0
-  for (let i = 0; i < plan.volcanoes.length; i++) {
-    const c = plan.volcanoes[i]
-    // 要比煙散得到的地方遠（smoke.ts 的 flareW）：不然火山一離開這個範圍，畫面上它的煙會突然不見
-    const R = 65 + 50 * c.s
-    if (c.x < x0 - R || c.x > x1 + R) continue
-    if (c.floor - R > yt || c.top + 40 < yb) continue
-    nc = nearest(nearC, nearCD, nc, i, (c.x - ex) * (c.x - ex) + (c.y - ey) * (c.y - ey))
-  }
-  for (let k = 0; k < nc; k++) {
-    const c = E.volcs[E.nVolc++]
-    volcNow(plan.volcanoes[nearC[k]], t, c)
-    c.cur = plumeCur(plan, c)
-  }
-  for (let iz = 0; iz < plan.zones.length; iz++) {
-    const z = plan.zones[iz]
-    if (E.nZone >= NZONE || z.x1 < x0 - 20 || z.x0 > x1 + 20 || z.y1 < yb - 20 || z.y0 > yt + 20) continue
-    if (z.fog <= 0 && z.smoke <= 0 && z.ice <= 0 && z.cold <= 0 && z.surge <= 0) continue
-    const o = E.zones[E.nZone++]
-    o.x0 = z.x0
-    o.x1 = z.x1
-    o.y0 = z.y0
-    o.y1 = z.y1
-    // 冰層的霧是冰晶，不是泥沙（畫法不一樣；擋視線的程度一樣）
-    const icy = z.style === STYLE.ICE || z.ice > 0
-    // 火山附近淡淡的霧是煙塵（濁水裡冒出來的大火山不算，那裡真的是泥沙）
-    const sooty = !icy && z.smoke > 0 && z.fog < 0.25
-    o.fog = icy || sooty ? 0 : z.fog
-    o.frz = icy ? z.fog : 0
-    o.dim = sooty ? z.fog : 0
-    o.chim = z.smoke > 0 ? chimneyFrom(plan, z) : NO_CHIM
-    o.smoke = z.smoke
-    o.ice = z.ice
-    o.top = z.top
-    o.cold = z.cold
-    if (icy) E.icy = true
-    if (z.ice > 0 || z.cold > 0 || o.frz > 0) E.frosty = true
-    const s = surgeNow(z, t, zTmp)
-    o.sx = s.x
-    o.sw = s.w
-    o.sa = s.a
-  }
-  for (let jf = 0; jf < plan.floes.length; jf++) {
-    const f = plan.floes[jf]
-    if (E.nFloe >= NFLOE) break
-    // 跟著海流飄（在 x0～x0 + span 裡，出去就從另一頭進來；兩頭 30 公尺淡出、淡入）
-    const lx = f.x0 + mod(f.x - f.x0 + f.vx * t, f.span)
-    const fa = sst(0, 30, lx - f.x0) * sst(0, 30, f.x0 + f.span - lx)
-    // 視差：畫面上的位置 = 層的座標 + 鏡頭 × (1 - 視差)
-    const fx = lx + camX * (1 - FLOE_PAR)
-    const fy = f.y + camY * (1 - FLOE_PAR) + 1.2 * Math.sin(t * 0.23 + f.seed)
-    if (fa <= 0.01 || fx + f.hx + 4 < x0 || fx - f.hx - 4 > x1 || fy - f.hy - 4 > yt || fy + f.hy + 4 < yb) continue
-    const o = E.floes[E.nFloe++]
-    o.x = fx
-    o.y = fy
-    o.hx = f.hx
-    o.hy = f.hy
-    o.seed = f.seed
-    o.fa = fa
-  }
-  for (let iv = 0; iv < plan.veils.length; iv++) {
-    const v = plan.veils[iv]
-    if (E.nVeil >= NVEIL || v.x + 2 * v.rx < x0 || v.x - 2 * v.rx > x1 || v.y - 2 * v.ry > yt || v.y + 2 * v.ry < yb) continue
-    const o = E.veils[E.nVeil++]
-    o.x = v.x
-    o.y = v.y
-    o.rx = v.rx
-    o.ry = v.ry
-    o.d = v.d
-  }
-  const cm = CLIFF_FRONT + CLIFF_WAVE + 2
-  for (let ic = 0; ic < plan.cliffs.length; ic++) {
-    const c = plan.cliffs[ic]
-    if (E.nCliff >= NCLIFF || c.x1 + cm < x0 || c.x0 - cm > x1 || c.yb - cm > yt || c.yt + cm < yb) continue
-    const o = E.cliffs[E.nCliff++]
-    o.x0 = c.x0
-    o.x1 = c.x1
-    o.yb = c.yb
-    o.yt = c.yt
-    o.k = c.k
-    o.ph = c.ph
-  }
-  if (loot) {
-    for (let i = 0; i < loot.length && E.nCrate < NCRATE; i++) {
-      const l = loot[i]
-      if (l.out || Number.isNaN(l.by)) continue
-      // 燈照得到的岩石比箱子大一圈：箱子還沒進畫面，照亮的地板就先看得到
-      if (l.bx + CRATE_LIT < x0 || l.bx - CRATE_LIT > x1 || l.by + CRATE_LAMP - CRATE_LIT > yt || l.by + CRATE_LAMP + CRATE_LIT < yb) continue
-      const o = E.crates[E.nCrate++]
-      o.x = l.bx
-      o.y = l.by
-      o.seed = l.seed
-    }
-  }
-  // 發光的路標：畫面裡的圈挑離潛水艇最近的（一個轉角、一個出口各好幾圈，很少同時在畫面上）
-  let nl = 0
-  const lumes = plan.lumes
-  for (let i = 0; i < lumes.length; i++) {
-    const L = lumes[i]
-    if (L.x + L.r < x0 || L.x - L.r > x1 || L.y - L.r > yt || L.y + L.r < yb) continue
-    nl = nearest(nearL, nearLD, nl, i, (L.x - ex) * (L.x - ex) + (L.y - ey) * (L.y - ey))
-  }
-  for (let k = 0; k < nl; k++) {
-    const L = lumes[nearL[k]]
-    const o = E.lumes[E.nLume++]
-    o.x = L.x
-    o.y = L.y
-    o.r = L.r
-    o.kin = L.kin ?? 0
-    if (L.kin) E.nest = true
-  }
-  // 信標：沿路的、終點據點的，離船最近的那一座（彼此隔得夠遠，同時只看得到一座：marks.ts 的 MARK_APART）
-  const h = plan.home
-  let near = Infinity
-  for (let k = -1; k < plan.marks.length; k++) {
-    const goal = k < 0
-    const g = goal ? plan.goal : plan.marks[k]
-    const bx = goal ? h.x + h.dir * h.s * HOME.MAST_U : g.x
-    const by = goal ? h.y + h.s * HOME.MAST_V : g.y + BODY_MID
-    if (bx < x0 - 40 || bx > x1 + 40 || by < yb - 40 || by > yt + 40) continue
-    const d = (bx - ex) * (bx - ex) + (by - ey) * (by - ey)
-    if (d >= near) continue
-    near = d
-    E.beacon = true
-    E.bx = bx
-    E.by = by
-    E.bFloor = goal ? h.y + h.s * HOME.TOP + 1 : plan.marks[k].floor
-    E.gx = g.x
-    E.gy = g.y + BODY_MID
-    // 船進了船塢：信標不用再發訊號（剩一盞燈）
-    E.bAge = goal ? (gate >= GATE_IN ? AGE_OLD : -1) : k > mark ? -1 : k < mark ? AGE_OLD : Math.min(AGE_OLD, t - markT)
-  }
-  const hr = h.s * HOME.RX
-  if (h.x + hr > x0 && h.x - hr < x1 && h.y + h.s * HOME.Y1 > yb && h.y + h.s * HOME.Y0 < yt) {
-    E.home = true
-    E.hx = h.x
-    E.hy = h.y
-    E.hd = h.dir * h.s
-    E.hg = gate
-  }
+  frameVents(E, plan, x0, x1, yb, yt)
+  frameVolcs(E, plan, x0, x1, yb, yt)
+  frameZones(E, plan, x0, x1, yb, yt)
+  frameFloes(E, plan, x0, x1, yb, yt, camX, camY)
+  frameVeils(E, plan, x0, x1, yb, yt)
+  if (loot) frameCrates(E, loot, x0, x1, yb, yt)
+  frameLumes(E, plan, x0, x1, yb, yt)
+  frameBeacon(E, plan, x0, x1, yb, yt, mark, markT, gate)
+  frameHome(E, plan, x0, x1, yb, yt, gate)
   return E
 }
 
@@ -1673,7 +1740,7 @@ function envRow(E: EnvFrame, y: number): void {
  * 是不是聲納看到的東西（霧、碎屑擋不太住：聲波穿得過去，畫面上是聲納的顯示）。
  * 海中斷崖的邊界（CLIFF）也是：只有聲納看得到，濁水裡照樣看得到那條線（濁水跟斷崖常常在一起）
  */
-export function acoustic(m: number): boolean {
+function acoustic(m: number): boolean {
   return m === MAT.RING || m === MAT.WAKE || m === MAT.ECHO || m === MAT.ECHO_HOT || m === MAT.BLIP || m === MAT.BEACON || m === MAT.CLIFF
 }
 

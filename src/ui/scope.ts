@@ -23,6 +23,7 @@ import { curseDeep, curseOf } from '../core/level/curseskin'
 import { RELICS } from '../core/level/den'
 import { cryR } from '../core/level/gem'
 import { HOME_MID } from '../core/level/home'
+import type { Level } from '../core/level/level'
 import { BODY_MID } from '../core/level/plan'
 import { REL } from '../core/level/yiwen'
 import { hash2 } from '../core/noise'
@@ -109,10 +110,15 @@ export class Scope {
   private readonly loot = new Layer('loot')
   private readonly alien = new Layer('alien')
   private readonly goal = new Layer('goal')
+  /** 每次都重畫的那幾層（外框、潛水艇變了才畫） */
+  private readonly live = [this.wave, this.kid, this.echo, this.fire, this.fish, this.loot, this.alien, this.goal]
   private readonly codes: number[] = new Array<number>(COLS * ROWS + ROWS - 1).fill(0x2800)
   /** 外圈的半徑（橫的、直的各幾個點）；0 = 還沒量到（還沒顯示、藏起來了） */
   private rx = 0
   private ry = 0
+  /** 一公尺是幾個點（橫的、直的） */
+  private kx = 0
+  private ky = 0
   /** 最近的幾個 ping（世界裡的 ping 傳完就丟了，這裡多留一下，讓遠的回波也能慢慢消失） */
   private readonly recent: Ping[] = []
   private readonly at = { x: 0, y: 0 }
@@ -131,7 +137,7 @@ export class Scope {
     this.el.setAttribute('aria-hidden', 'true')
     for (let j = 0; j < ROWS - 1; j++) this.codes[j * (COLS + 1) + COLS] = 10
     // 先放空白的點字（量大小用；空白的點字跟其他點字一樣寬）
-    for (const l of [this.base, this.sub, this.wave, this.kid, this.echo, this.fire, this.fish, this.loot, this.alien, this.goal]) {
+    for (const l of [this.base, this.sub, ...this.live]) {
       this.el.append(l.el)
       l.el.textContent = String.fromCharCode(...this.codes)
     }
@@ -152,6 +158,8 @@ export class Scope {
     const aspect = r.height / DH / (r.width / DW)
     this.ry = Math.min(CY - 1, (CX - 1) / aspect)
     this.rx = this.ry * aspect
+    this.kx = this.rx / RANGE
+    this.ky = this.ry / RANGE
     const f = this.base.dots
     f.fill(0)
     for (let k = 0; k < 240; k++) {
@@ -177,13 +185,30 @@ export class Scope {
   private drawSub(k: number): void {
     this.subK = k
     if (this.rx === 0) return
-    const sb = this.sub.dots
-    sb.fill(0)
-    const kx = (this.rx / RANGE) * k
-    const ky = this.ry / RANGE
-    for (let u = -33; u <= 0; u += 2) plot(sb, CX + u * kx, CY)
-    plot(sb, CX - 14 * kx, CY - 7 * ky)
+    this.sub.dots.fill(0)
+    for (let u = -33; u <= 0; u += 2) this.put(this.sub, u * k, 0)
+    this.put(this.sub, -14 * k, 7)
     this.sub.flush(this.codes)
+  }
+
+  /** 點一點：離聲納罩 (dx, dy) 公尺的地方，再往旁邊挪 (px, py) 個點 */
+  private put(l: Layer, dx: number, dy: number, px = 0, py = 0): void {
+    plot(l.dots, CX + dx * this.kx + px, CY - dy * this.ky + py)
+  }
+
+  /** n 個點圍成一圈：中間離聲納罩 (dx, dy) 公尺、半徑 r 公尺；離聲納罩 far 公尺以外的不畫 */
+  private ring(l: Layer, dx: number, dy: number, r: number, n: number, far = Infinity): void {
+    for (let a = 0; a < n; a++) {
+      const th = (a / n) * Math.PI * 2
+      const x = dx + Math.cos(th) * r
+      const y = dy + Math.sin(th) * r
+      if (x * x + y * y < far * far) this.put(l, x, y)
+    }
+  }
+
+  /** 半徑 r 公尺的一圈要幾個點才連得起來 */
+  private around(r: number): number {
+    return Math.max(16, Math.round(r * Math.max(this.kx, this.ky) * 7))
   }
 
   update(w: World): void {
@@ -196,31 +221,32 @@ export class Scope {
     // 轉身：船身跟著變（差一點點就不重畫）
     const k = Math.round(w.sub.k * 10) / 10
     if (k !== this.subK) this.drawSub(k)
-    const wave = this.wave.dots
-    const echo = this.echo.dots
-    const fish = this.fish.dots
-    wave.fill(0)
-    echo.fill(0)
-    fish.fill(0)
-    const kx = this.rx / RANGE
-    const ky = this.ry / RANGE
-    const at = this.at
-    toWorld(w.pose(), DOME_U, 0, at)
+    for (const l of this.live) l.dots.fill(0)
+    toWorld(w.pose(), DOME_U, 0, this.at)
     const lie = this.burn(w)
+    this.drawPings(t, lie)
+    this.drawCry(w)
+    this.drawFish(w)
+    if (w.level) {
+      this.drawLoot(w.level)
+      this.drawAlien(w.level, t)
+      if (!lie && t % 1.4 < 0.9) this.drawGoal(w.level)
+    }
+    for (const l of this.live) l.flush(this.codes)
+  }
+
+  /** 每一聲的波前、岩壁的回波（lie：夢沒有醒，現在是假的，真的回波不畫） */
+  private drawPings(t: number, lie: boolean): void {
+    const { recent: rec, at } = this
     for (let q = 0; q < rec.length; q++) {
       const p = rec[q]
       // 這個 ping 是在哪裡發的（潛水艇後來往前開了）
       const ox = p.ox - at.x
       const oy = p.oy - at.y
       const R = p.radius(t)
-      if (R < RANGE) {
-        const n = Math.max(16, Math.round(R * Math.max(kx, ky) * 7))
-        for (let a = 0; a < n; a++) {
-          const th = (a / n) * Math.PI * 2
-          plot(wave, CX + (ox + Math.cos(th) * R) * kx, CY - (oy + Math.sin(th) * R) * ky)
-        }
-      }
-      for (let a = 0; a < DIRS && !lie; a++) {
+      if (R < RANGE) this.ring(this.wave, ox, oy, R, this.around(R))
+      if (lie) continue
+      for (let a = 0; a < DIRS; a++) {
         const bin = a * STEP + (STEP >> 1)
         const r = p.hit[bin]
         if (!(r < RANGE) || r > R) continue
@@ -230,127 +256,90 @@ export class Scope {
         if (age > (ore ? KEEP / ORE_FADE : KEEP) * (0.3 + 0.7 * hash2(a, p.id, 5))) continue
         // 跟 cast() 一樣的方向：第 b 格是 (b + 0.5) / BINS 圈
         const th = ((bin + 0.5) / BINS) * Math.PI * 2
-        const x = CX + (ox + Math.cos(th) * r) * kx
-        const y = CY - (oy + Math.sin(th) * r) * ky
-        plot(echo, x, y)
-        if (age < 0.35 && !ore) plot(echo, x + 1, y) // 剛打到的那一下粗一點（礦石不會）
+        const x = ox + Math.cos(th) * r
+        const y = oy + Math.sin(th) * r
+        this.put(this.echo, x, y)
+        if (age < 0.35 && !ore) this.put(this.echo, x, y, 1) // 剛打到的那一下粗一點（礦石不會）
       }
     }
-    // 千眼的小孩叫了一聲（core/level/gem.ts）：綠色的一圈，一路衝出這個螢幕（傳遍整張地圖）
-    const kid = this.kid.dots
-    kid.fill(0)
+  }
+
+  /** 千眼的小孩叫了一聲（core/level/gem.ts）：綠色的一圈，一路衝出這個螢幕（傳遍整張地圖） */
+  private drawCry(w: World): void {
     const G = w.level?.lord?.gem
-    const Q = G ? cryR(t - G.cryT) : 0
-    if (G && Q > 0 && Q < 2 * RANGE) {
-      const n = Math.round(Math.max(16, Q * Math.max(kx, ky) * 7))
-      for (let a = 0; a < n; a++) {
-        const th = (a / n) * Math.PI * 2
-        const x = G.cx - at.x + Math.cos(th) * Q
-        const y = G.cy - at.y + Math.sin(th) * Q
-        if (x * x + y * y < RANGE * RANGE) plot(kid, CX + x * kx, CY - y * ky)
-      }
-    }
-    // 魚群的回波（世界座標）：剛被掃到的這幾秒
+    if (!G) return
+    const r = cryR(w.t - G.cryT)
+    if (r > 0 && r < 2 * RANGE) this.ring(this.kid, G.cx - this.at.x, G.cy - this.at.y, r, this.around(r), RANGE)
+  }
+
+  /** 魚群的回波（世界座標）：剛被掃到的這幾秒 */
+  private drawFish(w: World): void {
     const b = w.blips
     for (let i = 0; i < b.n; i++) {
-      const age = t - b.t[i]
-      if (age < 0 || age > 2.5) continue
-      plot(fish, CX + (b.x[i] - at.x) * kx, CY - (b.y[i] - at.y) * ky)
+      const age = w.t - b.t[i]
+      if (age >= 0 && age <= 2.5) this.put(this.fish, b.x[i] - this.at.x, b.y[i] - this.at.y)
     }
-    // 發現的打撈箱（撿走就不見）：兩個點寬，跟回波的細點分得出來
-    const lo = this.loot.dots
-    lo.fill(0)
-    const items = w.level?.salvage.items
-    if (items) {
-      for (let i = 0; i < items.length; i++) {
-        const l = items[i]
-        const dx = l.x - at.x
-        const dy = l.y - at.y
-        if (!l.found || l.taken || Math.hypot(dx, dy) > RANGE * 0.95) continue
-        plot(lo, CX + dx * kx, CY - dy * ky)
-        plot(lo, CX + dx * kx + 1, CY - dy * ky)
-      }
+  }
+
+  /** 發現的打撈箱（撿走就不見）：兩個點寬，跟回波的細點分得出來 */
+  private drawLoot(lv: Level): void {
+    const { items } = lv.salvage
+    for (let i = 0; i < items.length; i++) {
+      const l = items[i]
+      const dx = l.x - this.at.x
+      const dy = l.y - this.at.y
+      if (!l.found || l.taken || Math.hypot(dx, dy) > RANGE * 0.95) continue
+      this.put(this.loot, dx, dy)
+      this.put(this.loot, dx, dy, 1)
     }
-    // 異文說過的遺物、牠自己（一閃一閃的菱形）
-    const al = this.alien.dots
-    al.fill(0)
-    const Y = w.level?.yiwen
-    if (Y && !w.level!.done) {
-      for (let i = 0; i < RELICS; i++) {
-        const o = Y.relics[i]
-        if (o.st !== REL.HOME || !(o.found || Y.told(i))) continue
-        const dx = o.x - at.x
-        const dy = o.y - at.y
-        for (let a = 0; a < 20; a++) {
-          const th = (a / 20) * Math.PI * 2
-          const ex = dx + Math.cos(th) * 5
-          const ey = dy + Math.sin(th) * 5
-          if (Math.hypot(ex, ey) < RANGE * 0.95) plot(al, CX + ex * kx, CY - ey * ky)
-        }
-      }
-      const { home } = Y
-      const dx = home.x - at.x
-      const dy = home.y - at.y
-      if (Y.seen && !Y.gone && t % 1.2 < 0.85 && Math.hypot(dx, dy) < RANGE * 0.95) {
-        const x = Math.floor(CX + dx * kx)
-        const y = Math.floor(CY - dy * ky)
-        for (let a = -2; a <= 2; a++) {
-          plot(al, x + a, y + 2 - Math.abs(a))
-          plot(al, x + a, y - 2 + Math.abs(a))
-        }
-      }
+  }
+
+  /** 異文說過的遺物、牠自己（一閃一閃的菱形） */
+  private drawAlien(lv: Level, t: number): void {
+    const { at, alien } = this
+    const Y = lv.yiwen
+    if (!Y || lv.done) return
+    for (let i = 0; i < RELICS; i++) {
+      const o = Y.relics[i]
+      if (o.st === REL.HOME && (o.found || Y.told(i))) this.ring(alien, o.x - at.x, o.y - at.y, 5, 20, RANGE * 0.95)
     }
-    // 關卡的據點：近的畫一扇閘門，遠的畫在外圈上（指方向）；信標只畫附近的
-    const g = this.goal.dots
-    g.fill(0)
-    const lv = w.level
-    if (lv && !lie && t % 1.4 < 0.9) {
-      const marks = lv.plan.marks
-      for (let k = lv.mark + 1; k < marks.length; k++) {
-        const mx = marks[k].x - at.x
-        const my = marks[k].y + BODY_MID - at.y
-        if (Math.hypot(mx, my) > RANGE * 0.92) continue
-        for (let u = -1; u <= 1; u++) {
-          plot(g, CX + mx * kx + u, CY - my * ky)
-          plot(g, CX + mx * kx, CY - my * ky + u)
-        }
-      }
-      const b = lv.plan.home
-      const dx = b.x - at.x
-      const dy = b.y + HOME_MID * b.s - at.y
-      const r = Math.hypot(dx, dy)
-      if (r < RANGE * 0.92) {
-        const x = CX + dx * kx
-        const y = CY - dy * ky
-        for (let u = 0; u < GATE.length; u += 2) plot(g, x + GATE[u], y + GATE[u + 1])
-      } else {
-        const c = dx / r
-        const s = dy / r
-        for (let k = 0; k < 3; k++) {
-          const u = 0.86 + 0.07 * k
-          plot(g, CX + c * this.rx * u, CY - s * this.ry * u)
-        }
+    const dx = Y.home.x - at.x
+    const dy = Y.home.y - at.y
+    if (!Y.seen || Y.gone || t % 1.2 >= 0.85 || Math.hypot(dx, dy) >= RANGE * 0.95) return
+    for (let a = -2; a <= 2; a++) {
+      this.put(alien, dx, dy, a, 2 - Math.abs(a))
+      this.put(alien, dx, dy, a, Math.abs(a) - 2)
+    }
+  }
+
+  /** 關卡的據點：近的畫一扇閘門，遠的畫在外圈上（指方向）；信標只畫附近的 */
+  private drawGoal(lv: Level): void {
+    const { at, goal } = this
+    const { marks, home } = lv.plan
+    for (let k = lv.mark + 1; k < marks.length; k++) {
+      const mx = marks[k].x - at.x
+      const my = marks[k].y + BODY_MID - at.y
+      if (Math.hypot(mx, my) > RANGE * 0.92) continue
+      for (let u = -1; u <= 1; u++) {
+        this.put(goal, mx, my, u)
+        this.put(goal, mx, my, 0, u)
       }
     }
-    this.wave.flush(this.codes)
-    this.kid.flush(this.codes)
-    this.echo.flush(this.codes)
-    this.fire.flush(this.codes)
-    this.fish.flush(this.codes)
-    this.loot.flush(this.codes)
-    this.alien.flush(this.codes)
-    this.goal.flush(this.codes)
+    const dx = home.x - at.x
+    const dy = home.y + HOME_MID * home.s - at.y
+    const r = Math.hypot(dx, dy)
+    if (r < RANGE * 0.92) for (let u = 0; u < GATE.length; u += 2) this.put(goal, dx, dy, GATE[u], GATE[u + 1])
+    else for (let k = 0; k < 3; k++) {
+      const u = 0.86 + 0.07 * k
+      plot(goal.dots, CX + (dx / r) * this.rx * u, CY - (dy / r) * this.ry * u)
+    }
   }
 
   /** 夢沒有醒：畫假的地形那片火。回傳現在是不是假的（真的回波、據點都不畫） */
   private burn(w: World): boolean {
-    const f = this.fire.dots
-    f.fill(0)
     const C = w.level?.lord?.curse
     if (!C || !C.on || C.cover === 0) return false
-    const { deep, at } = this
-    const kx = this.rx / RANGE
-    const ky = this.ry / RANGE
+    const { deep, at, kx, ky } = this
     if (C.fake && C.since !== this.burnT) {
       this.burnT = C.since
       curseOf(w, 0, this.curse)
@@ -366,7 +355,7 @@ export class Scope {
     for (let j = 0, k = 0; j < DH; j++) {
       for (let i = 0; i < DW; i++, k++) {
         const d = deep[k]
-        if (d > 0 && hash2(i, j, n) < C.cover * (d < FIRE.SKIN ? FIRE.EDGE : FIRE.DEEP)) plot(f, i, j)
+        if (d > 0 && hash2(i, j, n) < C.cover * (d < FIRE.SKIN ? FIRE.EDGE : FIRE.DEEP)) plot(this.fire.dots, i, j)
       }
     }
     return C.lying

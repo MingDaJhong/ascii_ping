@@ -17,7 +17,7 @@
  */
 import { type Field, OBJ, SKIN, SY } from './field'
 import { MAT } from './grid'
-import { hash1, hash2, smoothstep, vnoise2 } from './noise'
+import { clamp01, hash1, hash2, mix, smoothstep, TAU, vnoise2 } from './noise'
 import { type Ping, ringAmp, SPEED } from './sonar'
 import type { World } from './world'
 
@@ -29,9 +29,6 @@ export const SKINS: { skin: number; name: string }[] = [
   { skin: SKIN.NONE, name: '跟場景一樣' },
 ]
 
-const TAU = Math.PI * 2
-const mix = (a: number, b: number, k: number): number => a + (b - a) * k
-const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v)
 
 /** 把一筆一筆（橢圓、一截一截的觸手、一塊範圍）畫進 Field；後畫的蓋住先畫的，岩石、船不會被蓋住 */
 export class Brush {

@@ -10,7 +10,7 @@
  *
  * 本來就對的完全不動；不用亂數：路線、別的危險的位置都不變
  */
-import { hash1 } from '../noise'
+import { clamp, hash1 } from '../noise'
 import { CaveShape } from './cave'
 import { type Blob, ED, EU, type LevelPlan, type Spike, type Vent } from './plan'
 
@@ -23,7 +23,6 @@ export function settle(plan: LevelPlan): void {
   settleVents(plan)
 }
 
-const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v)
 
 /** 一個點是什麼：核心（一定過得去的水）、水、岩石 */
 const CORE = 0
@@ -111,13 +110,19 @@ function blobShape(b: Blob, seed: number): Shape {
   }
 }
 
-function settleRocks(plan: LevelPlan): void {
-  // 只有岩壁、火山的洞：確定接好的石頭再一塊一塊放進去（後面的可以疊在前面的上面，像崩下來的一堆）
-  const made: LevelPlan = { ...plan, vents: [], blobs: [], spikes: [] }
-  const cave = new Probe(made)
+/** 把石頭接到真的岩壁上（cave：岩壁、火山，加上已經接好的石頭） */
+class Planter {
+  private readonly cave: Probe
+  private readonly seed: number
+
+  constructor(plan: LevelPlan) {
+    this.cave = new Probe(plan)
+    this.seed = plan.seed
+  }
 
   /** 挖掉核心以後，有幾平方公尺沒有連到岩壁（浮在水裡）：1 公尺一格，剩下的每一塊都要碰得到岩壁 */
-  const loose = (s: Shape): number => {
+  private loose(s: Shape): number {
+    const { cave } = this
     const w = Math.ceil(s.x1 - s.x0)
     const h = Math.ceil(s.y1 - s.y0)
     // 0 不是（或是核心）、WATER 這塊石頭（放進來以前是水）、ROCK 本來就是岩壁
@@ -160,7 +165,8 @@ function settleRocks(plan: LevelPlan): void {
    * 從 (x, y) 往 (dx, dy) 走幾公尺碰到岩壁（最多 far 公尺，沒有是 NaN）。
    * 走了 dry 公尺以後碰到核心就不算：石頭不會穿過路線掉到另一邊
    */
-  const wall = (x: number, y: number, dx: number, dy: number, far: number, dry = Infinity): number => {
+  private wall(x: number, y: number, dx: number, dy: number, far: number, dry = Infinity): number {
+    const { cave } = this
     if (dx === 0) cave.at(x)
     const ask = (k: number): number => {
       if (dx !== 0) cave.at(x + dx * k)
@@ -183,19 +189,21 @@ function settleRocks(plan: LevelPlan): void {
   }
 
   /** 大部分的石頭：上面或下面埋在岩壁裡、中間和另一邊沒有碰到核心，一定是一整塊接著（不用一格一格算） */
-  const seated = (b: Blob): boolean => {
+  private seated(b: Blob): boolean {
+    const { cave } = this
     cave.at(b.x)
     const up = cave.ask(b.y + 0.7 * b.ry)
     const down = cave.ask(b.y - 0.7 * b.ry)
     return (up === ROCK || down === ROCK) && up !== CORE && down !== CORE && cave.ask(b.y) !== CORE
   }
 
-  const plantBlob = (b: Blob): boolean => {
-    if (seated(b) || loose(blobShape(b, plan.seed)) === 0) return true
+  /** 接到岩壁上；附近沒有岩壁、接了還是浮著是 false */
+  blob(b: Blob): boolean {
+    if (this.seated(b) || this.loose(blobShape(b, this.seed)) === 0) return true
     if (2 * b.ry > ED + EU) {
       // 比核心還高的是柱子（中間挖出一個洞，上下兩截都看得到）：重新對到真的天花板、地板
-      const up = wall(b.x, b.y, 0, 1, b.ry + DROP)
-      const down = wall(b.x, b.y, 0, -1, b.ry + DROP)
+      const up = this.wall(b.x, b.y, 0, 1, b.ry + DROP)
+      const down = this.wall(b.x, b.y, 0, -1, b.ry + DROP)
       b.y += (up - down) / 2
       b.ry = (up + down) / 2 + HANG
     } else {
@@ -204,7 +212,7 @@ function settleRocks(plan: LevelPlan): void {
       let tx = 0
       let ty = 0
       for (const [dx, dy, r] of [[0, -1, b.ry], [0, 1, b.ry], [-1, 0, b.rx], [1, 0, b.rx]]) {
-        const k = wall(b.x, b.y, dx, dy, r + DROP, r)
+        const k = this.wall(b.x, b.y, dx, dy, r + DROP, r)
         if (!(k - r < best)) continue
         best = k - r
         tx = dx * (k - SEAT * r)
@@ -214,11 +222,12 @@ function settleRocks(plan: LevelPlan): void {
       b.x += tx
       b.y += ty
     }
-    return b.ry > 0 && loose(blobShape(b, plan.seed)) === 0
+    return b.ry > 0 && this.loose(blobShape(b, this.seed)) === 0
   }
 
   /** 尖石的根（中間、左右兩邊）是不是都在岩石裡 */
-  const rooted = (s: Spike, d: number): boolean => {
+  private rooted(s: Spike, d: number): boolean {
+    const { cave } = this
     cave.at(s.x)
     if (!(cave.rock(s.base) && cave.rock(s.base - d * GRIP) && cave.rock(s.base + d * (SLAB - GRIP)))) return false
     for (const g of [-SIDE, SIDE]) {
@@ -228,20 +237,22 @@ function settleRocks(plan: LevelPlan): void {
     return true
   }
 
-  const plantSpike = (s: Spike): boolean => {
+  /** 一樣，尖石 */
+  spike(s: Spike): boolean {
+    const { cave } = this
     const d = s.base > s.tip ? 1 : -1
     let moved = false
-    if (!rooted(s, d)) {
+    if (!this.rooted(s, d)) {
       // 尖端不動（通道的寬窄不變），根往岩壁裡延長：從尖端的高度往根的方向找岩壁
       const len = Math.abs(s.base - s.tip)
-      const top = wall(s.x, s.tip, 0, d, len + DROP)
+      const top = this.wall(s.x, s.tip, 0, d, len + DROP)
       if (Number.isNaN(top)) return false
       // 根變長、底部照比例變寬（cave.ts 的寬度是「離尖端多遠」的 0.75 次方）：原本看得到的那一截形狀才不會變
       const wide = (k: number): number => clamp((k / len) ** 0.75, 1, WIDEN)
       let need = Math.max(len, top + HANG)
       const w = s.w * wide(need)
       for (const g of [-SIDE, SIDE]) {
-        const k = wall(s.x + g * w, s.tip, 0, d, len + DROP)
+        const k = this.wall(s.x + g * w, s.tip, 0, d, len + DROP)
         if (k + GRIP > need) need = k + GRIP
       }
       // 岩壁後面可能是另一條通道：不要從那邊的天花板穿出來
@@ -266,9 +277,14 @@ function settleRocks(plan: LevelPlan): void {
         break
       }
     }
-    return !moved || (Math.abs(s.base - s.tip) > HANG + 1 && loose(spikeShape(s)) === 0)
+    return !moved || (Math.abs(s.base - s.tip) > HANG + 1 && this.loose(spikeShape(s)) === 0)
   }
+}
 
+function settleRocks(plan: LevelPlan): void {
+  // 只有岩壁、火山的洞：確定接好的石頭再一塊一塊放進去（後面的可以疊在前面的上面，像崩下來的一堆）
+  const made: LevelPlan = { ...plan, vents: [], blobs: [], spikes: [] }
+  const planter = new Planter(made)
   // 浮在超大洞窟裡的岩塊（free）是故意的，不動；冷泉的冰柱跟著冷泉一起對（settleVents）
   const icicles = new Set<Spike>()
   for (const v of plan.vents) {
@@ -277,13 +293,13 @@ function settleRocks(plan: LevelPlan): void {
   }
   plan.blobs = plan.blobs.filter((b) => {
     if (b.free) return true
-    const ok = plantBlob(b)
+    const ok = planter.blob(b)
     if (ok) made.blobs.push(b)
     return ok
   })
   plan.spikes = plan.spikes.filter((s) => {
     if (icicles.has(s)) return true
-    const ok = plantSpike(s)
+    const ok = planter.spike(s)
     if (ok) made.spikes.push(s)
     return ok
   })

@@ -41,15 +41,16 @@ export class RuneEl {
   }
 }
 
-/** 記著上一次寫的 class：沒變就不碰 DOM */
+/** 記著上一次寫的 class：沒變就不碰 DOM。was：el 一開始就帶著的樣子（一開始藏著的是 off） */
 export class State {
-  private was = ''
+  private was: string
   private readonly el: Element
   private readonly base: string
 
-  constructor(el: Element, base: string) {
+  constructor(el: Element, base: string, was = '') {
     this.el = el
     this.base = base
+    this.was = was
   }
 
   set(s: string): void {

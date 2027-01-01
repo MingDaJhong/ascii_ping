@@ -82,6 +82,54 @@ const MORSE_F = 540
 const DUET_VOL = 0.06
 const duetFade = (sec: number): number => 1 - 0.85 * Math.min(1, Math.max(0, (sec - 1.5) / 2.5))
 
+// ── 接線用的小零件 ────────────────────────────────────────────────
+type Ctx = BaseAudioContext
+const gain = (ctx: Ctx, v: number): GainNode => {
+  const g = ctx.createGain()
+  g.gain.value = v
+  return g
+}
+const filter = (ctx: Ctx, type: BiquadFilterType, freq: number, q = 1): BiquadFilterNode => {
+  const f = ctx.createBiquadFilter()
+  f.type = type
+  f.frequency.value = freq
+  f.Q.value = q
+  return f
+}
+const osc = (ctx: Ctx, type: OscillatorType, freq: number): OscillatorNode => {
+  const o = ctx.createOscillator()
+  o.type = type
+  o.frequency.value = freq
+  return o
+}
+/** 一直循環的雜訊（end：循環到第幾秒，0 = 整段），從隨便一個地方開始 */
+const looped = (ctx: Ctx, buf: AudioBuffer, end = 0): AudioBufferSourceNode => {
+  const s = ctx.createBufferSource()
+  s.buffer = buf
+  s.loop = true
+  if (end > 0) s.loopEnd = end
+  s.start(0, Math.random())
+  return s
+}
+/** 讓 to 一直上下晃（一秒 freq 下、左右各 depth）。回傳那個振盪器：還沒開始，什麼時候響、停自己決定 */
+const wobble = (ctx: Ctx, to: AudioParam, freq: number, depth: number): OscillatorNode => {
+  const o = osc(ctx, 'sine', freq)
+  o.connect(gain(ctx, depth)).connect(to)
+  return o
+}
+/** 音量：從 t0 開始 rise 秒內衝到 amp，再慢慢退到 end 沒有 */
+const swell = (ctx: Ctx, amp: number, t0: number, rise: number, end: number): GainNode => {
+  const e = ctx.createGain()
+  e.gain.setValueAtTime(0.0001, t0)
+  e.gain.exponentialRampToValueAtTime(amp, t0 + rise)
+  e.gain.exponentialRampToValueAtTime(0.0001, end)
+  return e
+}
+/** 下載錄音（載不到也不影響別的聲音） */
+const load = (ctx: AudioContext, url: string, put: (b: AudioBuffer) => void): void => {
+  fetch(url).then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b)).then(put).catch(() => {})
+}
+
 export class Sound {
   private ctx: AudioContext | null = null
   private master: GainNode | null = null
@@ -167,13 +215,12 @@ export class Sound {
 
   private build(ctx: AudioContext): void {
     this.ctx = ctx
-    // 開了聲音才下載（一百 KB）；載不到也不影響別的聲音
-    fetch(metalUrl).then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b)).then((b) => { this.metalBuf = b }).catch(() => {})
-    fetch(splatUrl).then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b)).then((b) => { this.splatBuf = b }).catch(() => {})
-    fetch(weldUrl).then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b)).then((b) => { this.weldBuf = b }).catch(() => {})
+    // 開了聲音才下載（一百 KB）
+    load(ctx, metalUrl, (b) => { this.metalBuf = b })
+    load(ctx, splatUrl, (b) => { this.splatBuf = b })
+    load(ctx, weldUrl, (b) => { this.weldBuf = b })
     for (const type of ['pointerup', 'touchend', 'keydown']) addEventListener(type, this.unlock, { capture: true })
-    const master = (this.master = ctx.createGain())
-    master.gain.value = 0
+    const master = (this.master = gain(ctx, 0))
     // 太大聲的時候壓一下（好幾個回波疊在一起）
     const comp = ctx.createDynamicsCompressor()
     comp.threshold.value = -14
@@ -194,10 +241,8 @@ export class Sound {
       }
     }
     verb.buffer = ir
-    const wet = ctx.createGain()
-    wet.gain.value = 0.55
-    verb.connect(wet).connect(master)
-    // 背景的轟隆聲：棕色雜訊（積分過的白雜訊）循環播放，過低通，頻率慢慢飄
+    verb.connect(gain(ctx, 0.55)).connect(master)
+    // 棕色雜訊：積分過的白雜訊
     const nb = (this.brown = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate))
     const nd = nb.getChannelData(0)
     let b = 0
@@ -211,120 +256,106 @@ export class Sound {
       const k = i / fade
       nd[i] = nd[i] * k + nd[nd.length - fade + i] * (1 - k)
     }
+    const end = (nd.length - fade) / ctx.sampleRate
+    // 背景的轟隆聲：棕色雜訊循環播放，過低通，頻率慢慢飄
     const src = ctx.createBufferSource()
     src.buffer = nb
     src.loop = true
-    src.loopEnd = (nd.length - fade) / ctx.sampleRate
-    const lp = ctx.createBiquadFilter()
-    lp.type = 'lowpass'
-    lp.frequency.value = 160
-    lp.Q.value = 0.7
-    const lfo = ctx.createOscillator()
-    lfo.frequency.value = 0.07
-    const lfoGain = ctx.createGain()
-    lfoGain.gain.value = 70
-    lfo.connect(lfoGain).connect(lp.frequency)
-    const g = ctx.createGain()
-    g.gain.value = 0.22
-    src.connect(lp).connect(g).connect(master)
+    src.loopEnd = end
+    const lp = filter(ctx, 'lowpass', 160, 0.7)
+    src.connect(lp).connect(gain(ctx, 0.22)).connect(master)
     src.start()
-    lfo.start()
+    wobble(ctx, lp.frequency, 0.07, 70).start()
     // 空空的共鳴：同樣的雜訊過兩個很窄的帶通，慢慢地忽大忽小，像在很大的鐵殼、洞穴裡
     for (const [freq, q, amp, slow] of [[93, 14, 0.5, 0.043], [151, 18, 0.32, 0.061]]) {
-      const bp = ctx.createBiquadFilter()
-      bp.type = 'bandpass'
-      bp.frequency.value = freq
-      bp.Q.value = q
-      const swell = ctx.createGain()
-      swell.gain.value = 0.5 * amp
-      const o = ctx.createOscillator()
-      o.frequency.value = slow
-      const d = ctx.createGain()
-      d.gain.value = 0.45 * amp
-      o.connect(d).connect(swell.gain)
-      src.connect(bp).connect(swell).connect(master)
-      o.start()
+      const far = gain(ctx, 0.5 * amp)
+      src.connect(filter(ctx, 'bandpass', freq, q)).connect(far).connect(master)
+      wobble(ctx, far.gain, slow, 0.45 * amp).start()
     }
     const wb = (this.white = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate))
     const wd = wb.getChannelData(0)
     for (let i = 0; i < wd.length; i++) wd[i] = Math.random() * 2 - 1
-    this.beds(ctx, master, (nd.length - fade) / ctx.sampleRate)
+    this.beds(ctx, () => looped(ctx, nb, end), () => looped(ctx, wb))
   }
 
-  /** 一直響著的底：先全部接好、音量 0，之後只改音量和濾波器（bed()） */
-  private beds(ctx: AudioContext, master: GainNode, brownEnd: number): void {
-    const loop = (buf: AudioBuffer, end = 0): AudioBufferSourceNode => {
-      const s = ctx.createBufferSource()
-      s.buffer = buf
-      s.loop = true
-      if (end > 0) s.loopEnd = end
-      s.start(0, Math.random())
-      return s
-    }
-    const filter = (type: BiquadFilterType, freq: number, q: number): BiquadFilterNode => {
-      const f = ctx.createBiquadFilter()
-      f.type = type
-      f.frequency.value = freq
-      f.Q.value = q
-      return f
-    }
-    const wobble = (to: AudioParam, freq: number, depth: number): void => {
-      const o = ctx.createOscillator()
-      o.frequency.value = freq
-      const d = ctx.createGain()
-      d.gain.value = depth
-      o.connect(d).connect(to)
-      o.start()
-    }
-    const out = (k: number, from: AudioNode, tone: BiquadFilterNode): void => {
-      const g = ctx.createGain()
-      g.gain.value = 0
-      from.connect(tone).connect(g).connect(master)
-      this.bedGain[k] = g
-      this.bedTone[k] = tone
-    }
+  /** 一直響著的底：先全部接好、音量 0，之後只改音量和濾波器（bed()）。brown、white：再拿一份循環的雜訊 */
+  private beds(ctx: AudioContext, brown: () => AudioNode, white: () => AudioNode): void {
     // 火山：棕色雜訊，大小慢慢地翻滾
-    const roll = ctx.createGain()
-    roll.gain.value = 0.8
-    wobble(roll.gain, 2.3, 0.16)
-    wobble(roll.gain, 0.61, 0.14)
-    loop(this.brown!, brownEnd).connect(roll)
-    out(BED.RUMBLE, roll, filter('lowpass', 200, 0.6))
+    const roll = gain(ctx, 0.8)
+    wobble(ctx, roll.gain, 2.3, 0.16).start()
+    wobble(ctx, roll.gain, 0.61, 0.14).start()
+    brown().connect(roll)
+    this.lay(BED.RUMBLE, roll, 200, 0.6)
     // 熱泉：蒸氣噴出來的嘶嘶聲（只留中高頻）
-    const thin = filter('highpass', 700, 0.4)
-    loop(this.white!).connect(thin)
-    out(BED.HISS, thin, filter('lowpass', 3000, 0.5))
-    // 進水：高壓的水柱從裂縫噴進來，打在鋼板上四處飛濺。錄音還沒載好先用雜訊頂著。
-    // 要聽得出一顆一顆的水花、氣泡：全是平平的雜訊（嘶嘶聲）會像噴氣，固定的節奏晃會像機器在抖（使用者都回報過）
-    const spray = loop(this.white!)
+    const thin = filter(ctx, 'highpass', 700, 0.4)
+    white().connect(thin)
+    this.lay(BED.HISS, thin, 3000, 0.5)
+    this.water(ctx, white)
+    // 抽水機：低低的馬達聲，一下一下的
+    const chug = gain(ctx, 0.6)
+    wobble(ctx, chug.gain, 5, 0.4).start()
+    const motor = osc(ctx, 'sawtooth', 38)
+    motor.connect(chug)
+    motor.start()
+    this.lay(BED.PUMP, chug, 200, 0.9)
+    // 自己的馬達：低沉的嗡嗡聲，加上螺旋槳一片一片打水（音高、快慢在 engine() 改）
+    const mix = ctx.createGain()
+    const hum = (this.engHum = osc(ctx, 'sawtooth', 24))
+    hum.connect(gain(ctx, 0.5)).connect(mix)
+    hum.start()
+    const wash = gain(ctx, 0.55)
+    this.engChop = wobble(ctx, wash.gain, 2, 0.45)
+    this.engChop.start()
+    brown().connect(wash).connect(mix)
+    this.lay(BED.ENGINE, mix, 120, 0.7)
+    // 閘門的馬達：齒輪咬著很重的東西慢慢拖，鐵軌刮過去的聲音
+    const drag = gain(ctx, 0.7)
+    wobble(ctx, drag.gain, 5.5, 0.3).start()
+    const gear = osc(ctx, 'sawtooth', 21)
+    gear.connect(gain(ctx, 0.6)).connect(drag)
+    gear.start()
+    brown().connect(drag)
+    const scrape = filter(ctx, 'bandpass', 200, 5)
+    wobble(ctx, scrape.frequency, 0.6, 40).start()
+    white().connect(scrape).connect(gain(ctx, 0.09)).connect(drag)
+    this.lay(BED.GATE, drag, 180, 0.7)
+  }
+
+  /** 第 k 種底的出口：過低通（cutoff、q）、音量先是 0 */
+  private lay(k: number, from: AudioNode, cutoff: number, q: number): void {
+    const { context } = from
+    from.connect((this.bedTone[k] = filter(context, 'lowpass', cutoff, q))).connect((this.bedGain[k] = gain(context, 0))).connect(this.master!)
+  }
+
+  /**
+   * 進水：高壓的水柱從裂縫噴進來，打在鋼板上四處飛濺。錄音還沒載好先用雜訊頂著。
+   * 要聽得出一顆一顆的水花、氣泡：全是平平的雜訊（嘶嘶聲）會像噴氣，固定的節奏晃會像機器在抖（使用者都回報過）
+   */
+  private water(ctx: AudioContext, white: () => AudioNode): void {
+    const spray = white()
     const pour = ctx.createGain()
-    spray.connect(filter('bandpass', 700, 0.7)).connect(pour)
+    spray.connect(filter(ctx, 'bandpass', 700, 0.7)).connect(pour)
     const jet = ctx.createGain()
     pour.connect(jet)
     // 一陣一陣地猛衝，不規則
-    const surge = ctx.createGain()
-    surge.gain.value = 36
-    loop(this.white!).connect(filter('lowpass', 7, 0.5)).connect(surge).connect(pour.gain)
+    white().connect(filter(ctx, 'lowpass', 7, 0.5)).connect(gain(ctx, 36)).connect(pour.gain)
     // 最猛的時候超過喇叭的上限會爆音：1.1 以下照原樣，再大慢慢壓到 1.75 為止（聽起來更厚、更粗）
     const cap = ctx.createWaveShaper()
-    const small = ctx.createGain()
-    small.gain.value = 1 / 5
     cap.curve = Float32Array.from({ length: 2049 }, (_, i) => {
       const x = (5 * (i - 1024)) / 1024
       const a = Math.abs(x)
       return a < 1.1 ? x : Math.sign(x) * (1.1 + 0.65 * Math.tanh((a - 1.1) / 0.65))
     })
-    jet.connect(small).connect(cap)
-    out(BED.LEAK, cap, filter('lowpass', 15000, 0.5))
-    fetch(waterUrl).then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b)).then((b) => {
+    jet.connect(gain(ctx, 1 / 5)).connect(cap)
+    this.lay(BED.LEAK, cap, 15000, 0.5)
+    load(ctx, waterUrl, (b) => {
       /** 循環第 k 段，放 rate 倍快；v0、v1 水壓最小、最大的時候多大聲 */
       const play = (k: number, rate: number, at: number, to: AudioNode, v0: number, v1: number): void => {
         const s = ctx.createBufferSource()
         s.buffer = b
         s.loop = true
         ;[s.loopStart, s.loopEnd] = WATER[k]
-        const g = ctx.createGain()
-        g.gain.value = v0
+        const g = gain(ctx, v0)
         s.connect(g).connect(to)
         s.start(0, WATER[k][0] + at)
         this.leakSrc.push({ s, g, rate, v0, v1 })
@@ -337,9 +368,7 @@ export class Sound {
       play(1, 1.82, 2.7, pour, 0.8, 0.1)
       // 射流的音量不規則地快抖：水壓太大、從裂縫擠出來噗滋噗滋的
       const sharp = ctx.createGain()
-      const spit = ctx.createGain()
-      spit.gain.value = 22
-      loop(this.white!).connect(filter('lowpass', 22, 0.5)).connect(spit).connect(sharp.gain)
+      white().connect(filter(ctx, 'lowpass', 22, 0.5)).connect(gain(ctx, 22)).connect(sharp.gain)
       sharp.connect(jet)
       play(2, 1.12, 0, sharp, 1.15, 0)
       play(2, 1.47, 2.4, sharp, 0.75, 0)
@@ -348,54 +377,7 @@ export class Sound {
       play(3, 1, 0, jet, 0, 1.5)
       play(3, 0.89, 4.3, jet, 0, 1.2)
       this.leakWas = -1
-    }).catch(() => {})
-    // 抽水機：低低的馬達聲，一下一下的
-    const motor = ctx.createOscillator()
-    motor.type = 'sawtooth'
-    motor.frequency.value = 38
-    motor.start()
-    const chug = ctx.createGain()
-    chug.gain.value = 0.6
-    wobble(chug.gain, 5, 0.4)
-    motor.connect(chug)
-    out(BED.PUMP, chug, filter('lowpass', 200, 0.9))
-    // 自己的馬達：低沉的嗡嗡聲，加上螺旋槳一片一片打水（音高、快慢在 engine() 改）
-    const mix = ctx.createGain()
-    const hum = (this.engHum = ctx.createOscillator())
-    hum.type = 'sawtooth'
-    hum.frequency.value = 24
-    const humG = ctx.createGain()
-    humG.gain.value = 0.5
-    hum.connect(humG).connect(mix)
-    hum.start()
-    const wash = ctx.createGain()
-    wash.gain.value = 0.55
-    const chop = (this.engChop = ctx.createOscillator())
-    chop.frequency.value = 2
-    const chopG = ctx.createGain()
-    chopG.gain.value = 0.45
-    chop.connect(chopG).connect(wash.gain)
-    chop.start()
-    loop(this.brown!, brownEnd).connect(wash).connect(mix)
-    out(BED.ENGINE, mix, filter('lowpass', 120, 0.7))
-    // 閘門的馬達：齒輪咬著很重的東西慢慢拖，鐵軌刮過去的聲音
-    const drag = ctx.createGain()
-    drag.gain.value = 0.7
-    wobble(drag.gain, 5.5, 0.3)
-    const gear = ctx.createOscillator()
-    gear.type = 'sawtooth'
-    gear.frequency.value = 21
-    gear.start()
-    const gearG = ctx.createGain()
-    gearG.gain.value = 0.6
-    gear.connect(gearG).connect(drag)
-    loop(this.brown!, brownEnd).connect(drag)
-    const scrape = filter('bandpass', 200, 5)
-    wobble(scrape.frequency, 0.6, 40)
-    const scrapeG = ctx.createGain()
-    scrapeG.gain.value = 0.09
-    loop(this.white!).connect(scrape).connect(scrapeG).connect(drag)
-    out(BED.GATE, drag, filter('lowpass', 180, 0.7))
+    })
   }
 
   /**
@@ -479,21 +461,16 @@ export class Sound {
   }
 
   /**
-   * 一個聲音的出口：多大聲（gain）、先過低通（cutoff，越遠越悶），乾的直接出去 dry 成，另外一份送進殘響。
+   * 一個聲音的出口：多大聲（vol）、先過低通（cutoff，越遠越悶），乾的直接出去 dry 成，另外一份送進殘響。
    * 現在出不了聲（關著、被瀏覽器擋住、太小聲）的話是 null
    */
-  private voice(gain: number, cutoff: number, dry: number): { ctx: AudioContext; out: GainNode; t0: number } | null {
+  private voice(vol: number, cutoff: number, dry: number): { ctx: AudioContext; out: GainNode; t0: number } | null {
     const ctx = this.ctx
-    if (!this.on || !ctx || !this.master || !this.verb || ctx.state !== 'running' || gain < 0.01) return null
-    const out = ctx.createGain()
-    out.gain.value = gain
-    const lp = ctx.createBiquadFilter()
-    lp.type = 'lowpass'
-    lp.frequency.value = cutoff
+    if (!this.on || !ctx || !this.master || !this.verb || ctx.state !== 'running' || vol < 0.01) return null
+    const out = gain(ctx, vol)
+    const lp = filter(ctx, 'lowpass', cutoff)
     out.connect(lp)
-    const d = ctx.createGain()
-    d.gain.value = dry
-    lp.connect(d).connect(this.master)
+    lp.connect(gain(ctx, dry)).connect(this.master)
     lp.connect(this.verb)
     return { ctx, out, t0: ctx.currentTime + 0.005 }
   }
@@ -504,22 +481,14 @@ export class Sound {
     if (!v) return
     const { ctx, out, t0 } = v
     const T = 0.9
-    const o = ctx.createOscillator()
-    o.type = 'triangle'
+    const o = osc(ctx, 'triangle', 210)
     o.frequency.setValueAtTime(210, t0)
     o.frequency.exponentialRampToValueAtTime(84, t0 + T)
     // 泡泡一顆一顆冒：音高很快地上下抖，越來越慢
-    const wob = ctx.createOscillator()
+    const wob = wobble(ctx, o.frequency, 17, 46)
     wob.frequency.setValueAtTime(17, t0)
     wob.frequency.linearRampToValueAtTime(7, t0 + T)
-    const deep = ctx.createGain()
-    deep.gain.value = 46
-    wob.connect(deep).connect(o.frequency)
-    const e = ctx.createGain()
-    e.gain.setValueAtTime(0.0001, t0)
-    e.gain.exponentialRampToValueAtTime(1, t0 + 0.09)
-    e.gain.exponentialRampToValueAtTime(0.0001, t0 + T)
-    o.connect(e).connect(out)
+    o.connect(swell(ctx, 1, t0, 0.09, t0 + T)).connect(out)
     for (const s of [o, wob]) {
       s.start(t0)
       s.stop(t0 + T + 0.05)
@@ -541,26 +510,18 @@ export class Sound {
     e.gain.exponentialRampToValueAtTime(1, t0 + 0.03)
     e.gain.setValueAtTime(1, end)
     e.gain.exponentialRampToValueAtTime(0.0001, end + 0.14)
-    const am = ctx.createGain()
-    am.gain.value = 0.68
-    const lfo = ctx.createOscillator()
-    lfo.frequency.value = 24
-    const depth = ctx.createGain()
-    depth.gain.value = 0.32
-    lfo.connect(depth).connect(am.gain)
+    const am = gain(ctx, 0.68)
+    const lfo = wobble(ctx, am.gain, 24, 0.32)
     am.connect(e).connect(out)
     lfo.start(t0)
     lfo.stop(end + 0.2)
     for (const [type, f, a] of [['sawtooth', 54, 0.5], ['sawtooth', 58, 0.42], ['square', 109, 0.13], ['triangle', 163, 0.16]] as const) {
-      const o = ctx.createOscillator()
-      o.type = type
+      const o = osc(ctx, type, f)
       // 每一聲的尾巴往下沉一點
       o.frequency.setValueAtTime(f, t0)
       o.frequency.setValueAtTime(f, end)
       o.frequency.exponentialRampToValueAtTime(f * 0.86, end + 0.14)
-      const g = ctx.createGain()
-      g.gain.value = a
-      o.connect(g).connect(am)
+      o.connect(gain(ctx, a)).connect(am)
       o.start(t0)
       o.stop(end + 0.2)
     }
@@ -594,20 +555,15 @@ export class Sound {
     }
     const now = ctx.currentTime
     if (!this.duo) {
-      const g = ctx.createGain()
-      g.gain.value = 0
-      const lp = ctx.createBiquadFilter()
-      lp.type = 'lowpass'
-      lp.frequency.value = 560
+      const g = gain(ctx, 0)
+      const lp = filter(ctx, 'lowpass', 560)
       lp.connect(g).connect(this.master)
       const one = (f: number): { o: OscillatorNode[]; v: GainNode } => {
         const v = ctx.createGain()
         v.connect(lp)
         // 鋸齒波：低沉、有變壓器的嗡嗡感；加一個兩倍頻的，小喇叭也聽得到在顫
         const o = [1, 2].map((k) => {
-          const s = ctx.createOscillator()
-          s.type = k === 1 ? 'sawtooth' : 'triangle'
-          s.frequency.value = f * k
+          const s = osc(ctx, k === 1 ? 'sawtooth' : 'triangle', f * k)
           s.connect(v)
           s.start(now)
           return s
@@ -632,19 +588,19 @@ export class Sound {
   seize(): void {
     const v = this.voice(0.9, 420, 0.5)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
-    this.note(ctx, out, 'sine', 92, 31, 0.7, t0, 1.7, 0.12)
-    this.note(ctx, out, 'sawtooth', 61, 40, 0.12, t0, 1.3, 0.3)
-    this.hush(ctx, out, this.brown, 90, 260, 0.8, 2.4, t0, 1.5, 0.5)
+    const { out, t0 } = v
+    this.note(out, 'sine', 92, 31, 0.7, t0, 1.7, 0.12)
+    this.note(out, 'sawtooth', 61, 40, 0.12, t0, 1.3, 0.3)
+    this.hush(out, this.brown, 90, 260, 0.8, 2.4, t0, 1.5, 0.5)
   }
 
   /** 異文聽懂了：一聲長的嗡，底下慢慢疊上高五度的音（滿意，不是警告） */
   heed(): void {
     const v = this.voice(0.4, 760, 0.55)
     if (!v) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     for (const [f, a, at] of [[54, 0.5, 0], [54.7, 0.42, 0], [81, 0.34, 0.22], [108.6, 0.22, 0.44], [162, 0.12, 0.62]]) {
-      this.note(ctx, out, 'sawtooth', f, f, a, t0 + at, 1.75 - at, 0.24)
+      this.note(out, 'sawtooth', f, f, a, t0 + at, 1.75 - at, 0.24)
     }
   }
 
@@ -652,22 +608,22 @@ export class Sound {
   relic(): void {
     const v = this.voice(0.55, 1500, 0.6)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
-    this.hush(ctx, out, this.brown, 260, 120, 0.8, 2.2, t0, 0.55, 0.04)
-    this.metal(ctx, out, 104, 0.32, t0 + 0.38, 0.9)
-    for (const [f, a] of [[54, 0.4], [54.8, 0.34], [108, 0.14]]) this.note(ctx, out, 'sawtooth', f, f, a, t0 + 0.42, 1.4, 0.3)
+    const { out, t0 } = v
+    this.hush(out, this.brown, 260, 120, 0.8, 2.2, t0, 0.55, 0.04)
+    this.metal(out, 104, 0.32, t0 + 0.38, 0.9)
+    for (const [f, a] of [[54, 0.4], [54.8, 0.34], [108, 0.14]]) this.note(out, 'sawtooth', f, f, a, t0 + 0.42, 1.4, 0.3)
   }
 
   /** 還給牠第 n 件：身上多一份亮起來，和聲也多疊一層；三件齊了最厚 */
   give(n: number): void {
     const v = this.voice(0.42, 760, 0.55)
     if (!v) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     ;[54, 81, 108.6, 162].forEach((f, k) => {
       if (k > n) return
       const at = 0.14 * k
-      this.note(ctx, out, 'sawtooth', f, f, 0.46 - 0.1 * k, t0 + at, 1.2 + 0.3 * n - at, 0.18)
-      this.note(ctx, out, 'sawtooth', f * 1.013, f * 1.013, 0.3 - 0.06 * k, t0 + at, 1.2 + 0.3 * n - at, 0.18)
+      this.note(out, 'sawtooth', f, f, 0.46 - 0.1 * k, t0 + at, 1.2 + 0.3 * n - at, 0.18)
+      this.note(out, 'sawtooth', f * 1.013, f * 1.013, 0.3 - 0.06 * k, t0 + at, 1.2 + 0.3 * n - at, 0.18)
     })
   }
 
@@ -675,36 +631,36 @@ export class Sound {
   fling(): void {
     const v = this.voice(0.9, 900, 0.6)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
-    this.note(ctx, out, 'sine', 38, 84, 0.6, t0, 0.75, 0.4)
-    this.note(ctx, out, 'sine', 90, 29, 0.8, t0 + 0.6, 1.9, 0.04)
-    this.hush(ctx, out, this.brown, 170, 640, 0.6, 2.4, t0 + 0.55, 1.2, 0.5)
-    this.hush(ctx, out, this.brown, 640, 130, 0.6, 2.4, t0 + 1.4, 2.2, 0.35)
+    const { out, t0 } = v
+    this.note(out, 'sine', 38, 84, 0.6, t0, 0.75, 0.4)
+    this.note(out, 'sine', 90, 29, 0.8, t0 + 0.6, 1.9, 0.04)
+    this.hush(out, this.brown, 170, 640, 0.6, 2.4, t0 + 0.55, 1.2, 0.5)
+    this.hush(out, this.brown, 640, 130, 0.6, 2.4, t0 + 1.4, 2.2, 0.35)
   }
 
   /** 井主的觸手撲過來：水被很快地劃開，越來越快、越來越高，最後一下抽在前面 */
   lash(): void {
     const v = this.voice(1, 1500, 0.55)
     if (!v || !this.brown || !this.white) return
-    const { ctx, out, t0 } = v
-    this.hush(ctx, out, this.brown, 130, 900, 0.9, 2.6, t0, 0.42, 0.26)
-    this.hush(ctx, out, this.white, 500, 1700, 1.2, 0.22, t0 + 0.1, 0.32, 0.18)
-    this.note(ctx, out, 'sine', 48, 96, 0.55, t0, 0.32, 0.24)
-    this.note(ctx, out, 'sine', 88, 30, 0.7, t0 + 0.28, 0.5, 0.01)
+    const { out, t0 } = v
+    this.hush(out, this.brown, 130, 900, 0.9, 2.6, t0, 0.42, 0.26)
+    this.hush(out, this.white, 500, 1700, 1.2, 0.22, t0 + 0.1, 0.32, 0.18)
+    this.note(out, 'sine', 48, 96, 0.55, t0, 0.32, 0.24)
+    this.note(out, 'sine', 88, 30, 0.7, t0 + 0.28, 0.5, 0.01)
   }
 
   /** 夢沒有醒：假的地形燒起來（on）、燒穿了露出真的。悶悶的一陣風火，不要亮亮的 */
   flare(on: boolean, k = 1): void {
     const v = this.voice((on ? 0.75 : 0.5) * k, on ? 1100 : 620, 0.5)
     if (!v || !this.brown || !this.white) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     if (on) {
-      this.hush(ctx, out, this.brown, 110, 620, 0.6, 3, t0, 1.15, 0.34)
-      this.hush(ctx, out, this.white, 380, 900, 0.9, 0.12, t0 + 0.08, 0.7, 0.22)
-      this.note(ctx, out, 'sine', 41, 62, 0.5, t0, 0.8, 0.28)
+      this.hush(out, this.brown, 110, 620, 0.6, 3, t0, 1.15, 0.34)
+      this.hush(out, this.white, 380, 900, 0.9, 0.12, t0 + 0.08, 0.7, 0.22)
+      this.note(out, 'sine', 41, 62, 0.5, t0, 0.8, 0.28)
     } else {
-      this.hush(ctx, out, this.brown, 520, 90, 0.6, 2.4, t0, 0.9, 0.05)
-      this.note(ctx, out, 'sine', 58, 33, 0.4, t0, 0.7, 0.02)
+      this.hush(out, this.brown, 520, 90, 0.6, 2.4, t0, 0.9, 0.05)
+      this.note(out, 'sine', 58, 33, 0.4, t0, 0.7, 0.02)
     }
   }
 
@@ -712,11 +668,11 @@ export class Sound {
   pluck(): void {
     const v = this.voice(0.5, 2600, 0.7)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
-    this.splat(ctx, out, WET.JELLY, 0.9, 0.6, t0, 0.8)
-    this.splat(ctx, out, WET.MUD, 0.5, 0.9, t0 + 0.17, 0.9)
-    this.note(ctx, out, 'sine', 92, 41, 0.5, t0, 0.55, 0.02)
-    this.metal(ctx, out, 112, 0.15, t0 + 0.34, 0.6)
+    const { out, t0 } = v
+    this.splat(out, WET.JELLY, 0.9, 0.6, t0, 0.8)
+    this.splat(out, WET.MUD, 0.5, 0.9, t0 + 0.17, 0.9)
+    this.note(out, 'sine', 92, 41, 0.5, t0, 0.55, 0.02)
+    this.metal(out, 112, 0.15, t0 + 0.34, 0.6)
   }
 
   /** 千眼的小孩叫了一聲（船撞到岩壁）：跟媽媽的叫聲（cry）同一種笛音，高一截、短、抖得厲害，只有兩下，最後往下掉；沒有媽媽那種喉音 */
@@ -732,19 +688,13 @@ export class Sound {
     pipe.gain.exponentialRampToValueAtTime(0.05, t0 + 0.22)
     pipe.gain.exponentialRampToValueAtTime(0.2, t0 + 0.3)
     pipe.gain.exponentialRampToValueAtTime(0.0001, end)
-    const am = ctx.createGain()
-    am.gain.value = 0.6
-    const lfo = ctx.createOscillator()
-    lfo.frequency.value = 33
-    const depth = ctx.createGain()
-    depth.gain.value = 0.4
-    lfo.connect(depth).connect(am.gain)
+    const am = gain(ctx, 0.6)
+    const lfo = wobble(ctx, am.gain, 33, 0.4)
     am.connect(pipe).connect(out)
     lfo.start(t0)
     lfo.stop(end + 0.05)
     for (const det of [1, 1.022, 1.5]) {
-      const o = ctx.createOscillator()
-      o.type = 'triangle'
+      const o = osc(ctx, 'triangle', f)
       o.frequency.setValueAtTime(f * det * 0.8, t0)
       o.frequency.setTargetAtTime(f * det * 1.25, t0, 0.03)
       o.frequency.setTargetAtTime(f * det * 0.9, t0 + 0.12, 0.05)
@@ -760,14 +710,14 @@ export class Sound {
   mend(): void {
     const v = this.voice(0.5, 820, 0.8)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
-    this.note(ctx, out, 'sine', 74, 36, 0.55, t0, 0.7, 0.01)
-    this.metal(ctx, out, 82, 0.3, t0, 1.1)
-    this.hush(ctx, out, this.brown, 160, 420, 0.7, 1.6, t0 + 0.1, 0.9, 0.5)
+    const { out, t0 } = v
+    this.note(out, 'sine', 74, 36, 0.55, t0, 0.7, 0.01)
+    this.metal(out, 82, 0.3, t0, 1.1)
+    this.hush(out, this.brown, 160, 420, 0.7, 1.6, t0 + 0.1, 0.9, 0.5)
     ;[49, 73.5, 98.4, 147].forEach((f, k) => {
       const at = 0.12 + 0.22 * k
-      this.note(ctx, out, 'sawtooth', f, f, 0.42 - 0.09 * k, t0 + at, 2.5 - at, 0.24)
-      this.note(ctx, out, 'sawtooth', f * 1.012, f * 1.012, 0.26 - 0.05 * k, t0 + at, 2.5 - at, 0.24)
+      this.note(out, 'sawtooth', f, f, 0.42 - 0.09 * k, t0 + at, 2.5 - at, 0.24)
+      this.note(out, 'sawtooth', f * 1.012, f * 1.012, 0.26 - 0.05 * k, t0 + at, 2.5 - at, 0.24)
     })
   }
 
@@ -775,18 +725,18 @@ export class Sound {
   beads(): void {
     const v = this.voice(0.5, 5200, 0.9)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
-    this.metal(ctx, out, 131, 0.3, t0, 0.5)
-    this.note(ctx, out, 'sine', 84, 31, 0.6, t0, 1.1, 0.01)
-    this.hush(ctx, out, this.brown, 300, 90, 0.8, 1.6, t0, 0.9, 0.02)
+    const { out, t0 } = v
+    this.metal(out, 131, 0.3, t0, 0.5)
+    this.note(out, 'sine', 84, 31, 0.6, t0, 1.1, 0.01)
+    this.hush(out, this.brown, 300, 90, 0.8, 1.6, t0, 0.9, 0.02)
     let t = 0.14
     for (let i = 0; i < 13; i++) {
       const u = i / 13
-      this.splat(ctx, out, WET.JELLY + Math.floor(BITS * Math.random()), 0.9 - 0.35 * u, 0.7 + 0.6 * u, t0 + t, 0.6)
+      this.splat(out, WET.JELLY + Math.floor(BITS * Math.random()), 0.9 - 0.35 * u, 0.7 + 0.6 * u, t0 + t, 0.6)
       t += 0.2 * (1 - u) ** 1.3 + 0.05
     }
-    this.splat(ctx, out, WET.SLIME, 0.6, 1.5, t0 + t - 0.1, 1.6)
-    this.splat(ctx, out, WET.MUD, 0.55, 1.3, t0 + t, 1.6)
+    this.splat(out, WET.SLIME, 0.6, 1.5, t0 + t - 0.1, 1.6)
+    this.splat(out, WET.MUD, 0.55, 1.3, t0 + t, 1.6)
   }
 
   /** 異文開砲：蓄滿的電一口氣放出來，很粗的電弧燒穿岩石（真的電焊放慢一半），岩石在後面垮下去 */
@@ -794,16 +744,16 @@ export class Sound {
     // 跟超級火山差不多大聲就好：再大聲的話壓縮器壓不住，會破音
     const v = this.voice(0.56, 5200, 1.1)
     if (!v || !this.brown || !this.white) return
-    const { ctx, out, t0 } = v
-    this.note(ctx, out, 'sine', 118, 25, 0.95, t0, 1.8, 0.01)
-    this.note(ctx, out, 'sawtooth', 48, 36, 0.24, t0, 2.9, 0.02)
-    this.note(ctx, out, 'sawtooth', 49.1, 37, 0.2, t0, 2.9, 0.02)
-    this.hush(ctx, out, this.brown, 520, 130, 0.5, 3, t0, 3.1, 0.03)
-    const arc = this.sizzle(ctx, out)
-    this.weld(ctx, arc, ARC.SPARKS, 0.62, 0.8, t0, 3)
-    this.weld(ctx, arc, ARC.BUZZ, 0.5, 0.3, t0, 1.5)
-    this.weld(ctx, arc, ARC.BUZZ, 0.46, 0.3, t0 + 1.4, 1.5)
-    this.hush(ctx, out, this.brown, 300, 70, 0.6, 2.2, t0 + 2.3, 2.6, 0.3)
+    const { out, t0 } = v
+    this.note(out, 'sine', 118, 25, 0.95, t0, 1.8, 0.01)
+    this.note(out, 'sawtooth', 48, 36, 0.24, t0, 2.9, 0.02)
+    this.note(out, 'sawtooth', 49.1, 37, 0.2, t0, 2.9, 0.02)
+    this.hush(out, this.brown, 520, 130, 0.5, 3, t0, 3.1, 0.03)
+    const arc = this.sizzle(out)
+    this.weld(arc, ARC.SPARKS, 0.62, 0.8, t0, 3)
+    this.weld(arc, ARC.BUZZ, 0.5, 0.3, t0, 1.5)
+    this.weld(arc, ARC.BUZZ, 0.46, 0.3, t0 + 1.4, 1.5)
+    this.hush(out, this.brown, 300, 70, 0.6, 2.2, t0 + 2.3, 2.6, 0.3)
   }
 
   /** 千眼的叫聲（聽到你了，要追過來）：一串忽高忽低的笛音，最後往下滑很長；底下一層低沉的喉音 */
@@ -823,19 +773,13 @@ export class Sound {
     pipe.gain.setValueAtTime(0.19, slide)
     pipe.gain.exponentialRampToValueAtTime(0.0001, end)
     // 很快的顫音：聽起來像好幾張嘴一起叫
-    const am = ctx.createGain()
-    am.gain.value = 0.68
-    const lfo = ctx.createOscillator()
-    lfo.frequency.value = 26
-    const depth = ctx.createGain()
-    depth.gain.value = 0.32
-    lfo.connect(depth).connect(am.gain)
+    const am = gain(ctx, 0.68)
+    const lfo = wobble(ctx, am.gain, 26, 0.32)
     am.connect(pipe).connect(out)
     lfo.start(t0)
     lfo.stop(end + 0.05)
     for (const det of [1, 1.018, 1.49]) {
-      const o = ctx.createOscillator()
-      o.type = 'triangle'
+      const o = osc(ctx, 'triangle', f)
       o.frequency.setValueAtTime(f * det * NOTES[0], t0)
       for (let k = 1; k < NOTES.length; k++) o.frequency.setTargetAtTime(f * det * NOTES[k], t0 + k * STEP, 0.022)
       o.frequency.setTargetAtTime(f * det * 0.55, slide, 0.4)
@@ -843,60 +787,48 @@ export class Sound {
       o.start(t0)
       o.stop(end + 0.05)
     }
-    const throat = ctx.createOscillator()
-    throat.type = 'sawtooth'
+    const throat = osc(ctx, 'sawtooth', 64)
     throat.frequency.setValueAtTime(64, t0)
     throat.frequency.exponentialRampToValueAtTime(41, end)
-    const dull = ctx.createBiquadFilter()
-    dull.type = 'lowpass'
-    dull.frequency.value = 260
-    const e = ctx.createGain()
-    e.gain.setValueAtTime(0.0001, t0)
-    e.gain.exponentialRampToValueAtTime(0.3, t0 + 0.2)
-    e.gain.exponentialRampToValueAtTime(0.0001, end)
-    throat.connect(dull).connect(e).connect(out)
+    throat.connect(filter(ctx, 'lowpass', 260)).connect(swell(ctx, 0.3, t0, 0.2, end)).connect(out)
     throat.start(t0)
     throat.stop(end + 0.05)
   }
 
-  /** 千眼追過來的脈動（像心跳，兩下一組）：gain 0～1。低音小喇叭放不出來，所以加一層高一個八度的 */
-  beat(gain: number): void {
-    const v = this.voice(0.65 * gain, 420, 0.9)
+  /** 千眼追過來的脈動（像心跳，兩下一組）：vol 0～1。低音小喇叭放不出來，所以加一層高一個八度的 */
+  beat(vol: number): void {
+    const v = this.voice(0.65 * vol, 420, 0.9)
     if (!v) return
     const { ctx, out, t0 } = v
     for (const [at, amp] of [[0, 1], [0.2, 0.65]]) {
       for (const [f, a] of [[52, 0.6], [104, 0.28]]) {
         const s = t0 + at
-        const o = ctx.createOscillator()
+        const o = osc(ctx, 'sine', f)
         o.frequency.setValueAtTime(f * 1.3, s)
         o.frequency.exponentialRampToValueAtTime(f * 0.75, s + 0.18)
-        const e = ctx.createGain()
-        e.gain.setValueAtTime(0.0001, s)
-        e.gain.exponentialRampToValueAtTime(a * amp, s + 0.012)
-        e.gain.exponentialRampToValueAtTime(0.0001, s + 0.2)
-        o.connect(e).connect(out)
+        o.connect(swell(ctx, a * amp, s, 0.012, s + 0.2)).connect(out)
         o.start(s)
         o.stop(s + 0.25)
       }
     }
   }
 
-  /** 回音：一聲一聲傳遠，每次更小聲、更悶（在很大的水裡撞到東西） */
-  private hitEcho(ctx: AudioContext): GainNode {
-    if (this.echoIn) return this.echoIn
-    const inp = (this.echoIn = ctx.createGain())
-    const d = ctx.createDelay(1)
-    d.delayTime.value = 0.32
-    const dull = ctx.createBiquadFilter()
-    dull.type = 'lowpass'
-    dull.frequency.value = 850
-    const back = ctx.createGain()
-    back.gain.value = 0.55
-    inp.connect(d).connect(dull)
-    dull.connect(back).connect(d)
-    dull.connect(this.master!)
-    dull.connect(this.verb!)
-    return inp
+  /** 撞擊的出口（dry 成）：另外送一份（wet 成）去回音：一聲一聲傳遠，每次更小聲、更悶（在很大的水裡撞到東西） */
+  private struck(ctx: AudioContext, out: AudioNode, dry: number, wet: number): GainNode {
+    if (!this.echoIn) {
+      const d = ctx.createDelay(1)
+      d.delayTime.value = 0.32
+      const dull = filter(ctx, 'lowpass', 850)
+      d.connect(dull).connect(gain(ctx, 0.55)).connect(d)
+      dull.connect(this.master!)
+      dull.connect(this.verb!)
+      this.echoIn = ctx.createGain()
+      this.echoIn.connect(d)
+    }
+    const hit = gain(ctx, dry)
+    hit.connect(out)
+    hit.connect(gain(ctx, wet)).connect(this.echoIn)
+    return hit
   }
 
   /**
@@ -908,89 +840,95 @@ export class Sound {
     if (!v || !this.white) return
     const { ctx, t0 } = v
     // 撞擊：鋼板的錄音放得很慢就會低沉。不要加低音的「咚」（像打鼓）
-    const hit = ctx.createGain()
-    hit.gain.value = 0.66
-    hit.connect(v.out)
-    const send = ctx.createGain()
-    send.gain.value = 0.42
-    hit.connect(send).connect(this.hitEcho(ctx))
+    const hit = this.struck(ctx, v.out, 0.66, 0.42)
     // 軟爛的部分：太低會悶，太高會脆（像咬西瓜），都收掉
-    const goo = ctx.createBiquadFilter()
-    goo.type = 'lowshelf'
-    goo.frequency.value = 380
+    const goo = filter(ctx, 'lowshelf', 380)
     goo.gain.value = -10
-    const soft = ctx.createBiquadFilter()
-    soft.type = 'lowpass'
-    soft.frequency.value = 4200
-    soft.Q.value = 0.5
-    goo.connect(soft).connect(v.out)
+    goo.connect(filter(ctx, 'lowpass', 4200, 0.5)).connect(v.out)
     // 錄音還沒載好：至少有濕濕的一下
-    if (!this.splatBuf) this.hush(ctx, goo, this.white, 900, 260, 0.8, 0.9, t0, 0.5, 0.002)
+    if (!this.splatBuf) this.hush(goo, this.white, 900, 260, 0.8, 0.9, t0, 0.5, 0.002)
     const slow = 0.92 + 0.16 * Math.random()
     const bit = (): number => WET.JELLY + Math.floor(BITS * Math.random())
-    this.clip(ctx, hit, CLIP.HIT + Math.floor(HITS * Math.random()), 0.38 * slow, 2, t0, 0.6)
+    this.clip(hit, CLIP.HIT + Math.floor(HITS * Math.random()), 0.38 * slow, 2, t0, 0.6)
     // 疊一層沒放那麼慢的：全部放很慢的話只剩悶響，聽不出是鐵
-    this.clip(ctx, hit, CLIP.HIT + Math.floor(HITS * Math.random()), 0.62 * slow, 1.7, t0, 0.6)
-    this.clip(ctx, hit, CLIP.SCRAPE, 0.55 * slow, 0.7, t0 + 0.03, 0.7)
-    this.clip(ctx, hit, Math.random() < 0.5 ? CLIP.PLATES : CLIP.SCRAP, 0.46 * slow, 1.3, t0, 0.8)
-    this.splat(ctx, goo, WET.FLESH, 0.85 * slow, 0.45, t0, 0.5)
-    this.splat(ctx, goo, WET.SMACK, 0.74 * slow, 1.5, t0 + 0.02, 0.7)
-    this.splat(ctx, goo, bit(), 0.55 * slow, 1.7, t0 + 0.06, 1)
-    this.splat(ctx, goo, WET.SQUISH, 0.66 * slow, 2.2, t0 + 0.08, 1.3)
-    this.splat(ctx, goo, WET.MUD + (Math.random() < 0.5 ? 0 : 1), 0.8 * slow, 1.8, t0 + 0.2, 1.8)
-    this.splat(ctx, goo, WET.SLIME, 0.62 * slow, 2, t0 + 0.14, 2)
+    this.clip(hit, CLIP.HIT + Math.floor(HITS * Math.random()), 0.62 * slow, 1.7, t0, 0.6)
+    this.clip(hit, CLIP.SCRAPE, 0.55 * slow, 0.7, t0 + 0.03, 0.7)
+    this.clip(hit, Math.random() < 0.5 ? CLIP.PLATES : CLIP.SCRAP, 0.46 * slow, 1.3, t0, 0.8)
+    this.splat(goo, WET.FLESH, 0.85 * slow, 0.45, t0, 0.5)
+    this.splat(goo, WET.SMACK, 0.74 * slow, 1.5, t0 + 0.02, 0.7)
+    this.splat(goo, bit(), 0.55 * slow, 1.7, t0 + 0.06, 1)
+    this.splat(goo, WET.SQUISH, 0.66 * slow, 2.2, t0 + 0.08, 1.3)
+    this.splat(goo, WET.MUD + (Math.random() < 0.5 ? 0 : 1), 0.8 * slow, 1.8, t0 + 0.2, 1.8)
+    this.splat(goo, WET.SLIME, 0.62 * slow, 2, t0 + 0.14, 2)
     // 間隔不規則、越來越疏：散開的碎塊，不是機關槍
     let t = 0.2
     for (let i = 0; i < 8; i++) {
       const u = i / 8
-      this.splat(ctx, goo, bit(), 0.45 + 0.35 * u + 0.18 * Math.random(), (1.8 - 1.2 * u) * (0.6 + 0.4 * Math.random()), t0 + t, 0.6)
+      this.splat(goo, bit(), 0.45 + 0.35 * u + 0.18 * Math.random(), (1.8 - 1.2 * u) * (0.6 + 0.4 * Math.random()), t0 + t, 0.6)
       t += (0.06 + 0.11 * u) * (0.5 + 1.3 * Math.random())
     }
     // 泡泡：先是大顆低沉的，再一串小的冒上去
-    this.splat(ctx, v.out, WET.GLUG, 1.05 * slow, 0.4, t0 + 0.45, 1.7)
-    this.splat(ctx, v.out, WET.BUBBLE, 1 * slow, 0.65, t0 + 0.6, 1.8)
-    this.splat(ctx, v.out, WET.BUBBLE, 1.45 * slow, 0.45, t0 + 1.3, 1.3)
+    this.splat(v.out, WET.GLUG, 1.05 * slow, 0.4, t0 + 0.45, 1.7)
+    this.splat(v.out, WET.BUBBLE, 1 * slow, 0.65, t0 + 0.6, 1.8)
+    this.splat(v.out, WET.BUBBLE, 1.45 * slow, 0.45, t0 + 1.3, 1.3)
+  }
+
+  /**
+   * 井主的四條觸手一起砸碎船（解夢失敗）：濕濕的肉整條拍在鋼板上，差一點點先後疊在一起才聽得出是好幾條；
+   * 整疊鋼板垮下來，最後冒一大串泡泡。重是靠錄音放慢，不要加低音的「咚」（像打鼓）
+   */
+  smash(): void {
+    const v = this.voice(0.32, 7000, 1.3)
+    if (!v || !this.white) return
+    const { ctx, t0 } = v
+    const hit = this.struck(ctx, v.out, 0.75, 0.5)
+    // 錄音還沒載好：至少有濕濕的一下
+    if (!this.splatBuf || !this.metalBuf) this.hush(v.out, this.white, 900, 200, 0.7, 1.2, t0, 0.5, 0.002)
+    const slow = 0.94 + 0.12 * Math.random()
+    const any = (): number => CLIP.HIT + Math.floor(HITS * Math.random())
+    this.clip(hit, any(), 0.32 * slow, 2.2, t0, 0.9)
+    this.clip(hit, any(), 0.44 * slow, 1.6, t0 + 0.02, 0.7)
+    this.clip(hit, any(), 0.56 * slow, 1.3, t0 + 0.045, 0.6)
+    this.clip(hit, Math.random() < 0.5 ? CLIP.PLATES : CLIP.SCRAP, 0.42 * slow, 1.7, t0 + 0.01, 1.4)
+    this.splat(v.out, WET.SMACK, 0.56 * slow, 1.7, t0, 0.7)
+    this.splat(v.out, WET.SMACK, 0.72 * slow, 1, t0 + 0.035, 0.6)
+    this.splat(v.out, WET.FLESH, 0.7 * slow, 0.5, t0, 0.5)
+    this.clip(hit, CLIP.SCRAPE, 0.42 * slow, 1, t0 + 0.12, 1.4)
+    this.clip(hit, CLIP.DRAG, 0.4 * slow, 0.8, t0 + 0.3, 1.6)
+    this.splat(v.out, WET.GLUG, 0.95 * slow, 0.45, t0 + 0.45, 1.7)
+    this.splat(v.out, WET.BUBBLE, 1 * slow, 0.65, t0 + 0.65, 1.8)
   }
 
   // ── 一下一下的聲音：都用下面三種做出來 ───────────────────────────
   /** 一個音：頻率從 f0 滑到 f1，t0 開始響 len 秒，最大 amp */
-  private note(ctx: AudioContext, to: AudioNode, type: OscillatorType, f0: number, f1: number, amp: number, t0: number, len: number, rise = 0.008): void {
-    const o = ctx.createOscillator()
-    o.type = type
+  private note(to: AudioNode, type: OscillatorType, f0: number, f1: number, amp: number, t0: number, len: number, rise = 0.008): void {
+    const { context: ctx } = to
+    const o = osc(ctx, type, f0)
     o.frequency.setValueAtTime(f0, t0)
     if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t0 + len)
-    const e = ctx.createGain()
-    e.gain.setValueAtTime(0.0001, t0)
-    e.gain.exponentialRampToValueAtTime(amp, t0 + rise)
-    e.gain.exponentialRampToValueAtTime(0.0001, t0 + len)
-    o.connect(e).connect(to)
+    o.connect(swell(ctx, amp, t0, rise, t0 + len)).connect(to)
     o.start(t0)
     o.stop(t0 + len + 0.05)
   }
 
   /** 一陣雜訊：帶通從 f0 滑到 f1（q 越大越像有音高），t0 開始響 len 秒，最大 amp */
-  private hush(ctx: AudioContext, to: AudioNode, buf: AudioBuffer, f0: number, f1: number, q: number, amp: number, t0: number, len: number, rise = 0.01): void {
+  private hush(to: AudioNode, buf: AudioBuffer, f0: number, f1: number, q: number, amp: number, t0: number, len: number, rise = 0.01): void {
+    const { context: ctx } = to
     const n = ctx.createBufferSource()
     n.buffer = buf
     n.loop = true
-    const bp = ctx.createBiquadFilter()
-    bp.type = 'bandpass'
-    bp.Q.value = q
+    const bp = filter(ctx, 'bandpass', f0, q)
     bp.frequency.setValueAtTime(f0, t0)
     if (f1 !== f0) bp.frequency.exponentialRampToValueAtTime(f1, t0 + len)
-    const e = ctx.createGain()
-    e.gain.setValueAtTime(0.0001, t0)
-    e.gain.exponentialRampToValueAtTime(amp, t0 + rise)
-    e.gain.exponentialRampToValueAtTime(0.0001, t0 + len)
-    n.connect(bp).connect(e).connect(to)
+    n.connect(bp).connect(swell(ctx, amp, t0, rise, t0 + len)).connect(to)
     n.start(t0, Math.random() * 1.5)
     n.stop(t0 + len + 0.05)
   }
 
   /** 敲在鋼板上：幾個不成比例的泛音，越高的越快消失 */
-  private metal(ctx: AudioContext, to: AudioNode, f: number, amp: number, t0: number, len: number): void {
+  private metal(to: AudioNode, f: number, amp: number, t0: number, len: number): void {
     for (const [r, a, l] of [[1, 1, 1], [2.32, 0.55, 0.7], [3.87, 0.32, 0.45], [5.41, 0.2, 0.28]]) {
-      this.note(ctx, to, 'sine', f * r, f * r * 0.985, amp * a, t0, len * l, 0.004)
+      this.note(to, 'sine', f * r, f * r * 0.985, amp * a, t0, len * l, 0.004)
     }
   }
 
@@ -1002,17 +940,17 @@ export class Sound {
     const k = Math.min(1, Math.max(0, hard))
     const v = this.voice(0.3 + 0.14 * k, 2600 + 2600 * k, 1.2)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     // 錄音還沒載好：至少有刮到的沙沙聲
     if (!this.metalBuf) {
-      this.hush(ctx, out, this.white, 1500, 700, 0.7, 0.3 + 0.6 * k, t0, 0.15 + 0.3 * k, 0.002)
+      this.hush(out, this.white, 1500, 700, 0.7, 0.3 + 0.6 * k, t0, 0.15 + 0.3 * k, 0.002)
       return
     }
     const slow = 0.9 + 0.2 * Math.random()
     // 越重的越慢：聽起來是越大塊的鋼板
-    this.clip(ctx, out, CLIP.HIT + Math.floor(HITS * Math.random()), (0.62 - 0.14 * k) * slow, 0.25 + 0.75 * k, t0, 0.9)
-    this.clip(ctx, out, Math.random() < 0.5 ? CLIP.SCRAPE : CLIP.DRAG, (0.68 - 0.14 * k) * slow, 0.5, t0 + 0.02 * k, 0.4 + 0.7 * k)
-    if (k > 0.4) this.clip(ctx, out, Math.random() < 0.5 ? CLIP.PLATES : CLIP.SCRAP, 0.52 * slow, (k - 0.4) / 0.6, t0, 0.5 + 1.1 * k)
+    this.clip(out, CLIP.HIT + Math.floor(HITS * Math.random()), (0.62 - 0.14 * k) * slow, 0.25 + 0.75 * k, t0, 0.9)
+    this.clip(out, Math.random() < 0.5 ? CLIP.SCRAPE : CLIP.DRAG, (0.68 - 0.14 * k) * slow, 0.5, t0 + 0.02 * k, 0.4 + 0.7 * k)
+    if (k > 0.4) this.clip(out, Math.random() < 0.5 ? CLIP.PLATES : CLIP.SCRAP, 0.52 * slow, (k - 0.4) / 0.6, t0, 0.5 + 1.1 * k)
   }
 
   /** 船底被熱水、噴發柱燙、頂：悶悶的一下，加上滾燙的水沖在鋼板上的嘶聲 */
@@ -1020,9 +958,9 @@ export class Sound {
     const k = Math.min(1, Math.max(0, hard))
     const v = this.voice(0.35 + 0.5 * k, 3000, 0.8)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
-    this.hush(ctx, out, this.white, 1500, 500, 0.7, 0.16, t0, 0.35 + 0.3 * k, 0.008)
-    this.note(ctx, out, 'sine', 70, 44, 0.5 * k, t0, 0.3)
+    const { out, t0 } = v
+    this.hush(out, this.white, 1500, 500, 0.7, 0.16, t0, 0.35 + 0.3 * k, 0.008)
+    this.note(out, 'sine', 70, 44, 0.5 * k, t0, 0.3)
   }
 
   /** 火山噴了：near 離船幾公尺、size 火山多大。先悶悶的一聲巨響，後面拖著隆隆聲 */
@@ -1030,33 +968,34 @@ export class Sound {
     const d = Math.max(0, near)
     const v = this.voice(Math.min(1, 0.75 + 0.15 * size) * Math.exp(-d / 95), 260 + 1500 * Math.exp(-d / 45), 0.8)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     const len = 1.2 + 0.5 * size
-    this.note(ctx, out, 'sine', 86, 24, 1, t0, len, 0.015)
-    this.hush(ctx, out, this.brown, 420, 90, 0.5, 4.5, t0, len * 1.5, 0.03)
-    this.hush(ctx, out, this.brown, 900, 300, 0.8, 1.6, t0, 0.35)
+    this.note(out, 'sine', 86, 24, 1, t0, len, 0.015)
+    this.hush(out, this.brown, 420, 90, 0.5, 4.5, t0, len * 1.5, 0.03)
+    this.hush(out, this.brown, 900, 300, 0.8, 1.6, t0, 0.35)
   }
 
   /**
    * 放一段真的金屬錄音（METAL 的第 k 段）：slow 放慢幾成（越慢聽起來是越大塊的鋼板），len 秒裡退到沒有。
    * 一開始就是最大聲再退掉：慢慢變大、突然切斷的話像倒放（使用者回報過）
    */
-  private clip(ctx: AudioContext, to: AudioNode, k: number, slow: number, amp: number, t0: number, len: number): void {
-    if (this.metalBuf) this.piece(ctx, to, this.metalBuf, METAL[k], slow, amp, t0, len)
+  private clip(to: AudioNode, k: number, slow: number, amp: number, t0: number, len: number): void {
+    if (this.metalBuf) this.piece(to, this.metalBuf, METAL[k], slow, amp, t0, len)
   }
 
   /** 跟 clip 一樣，放軟爛的錄音（SPLAT 的第 k 段） */
-  private splat(ctx: AudioContext, to: AudioNode, k: number, slow: number, amp: number, t0: number, len: number): void {
-    if (this.splatBuf) this.piece(ctx, to, this.splatBuf, SPLAT[k], slow, amp, t0, len)
+  private splat(to: AudioNode, k: number, slow: number, amp: number, t0: number, len: number): void {
+    if (this.splatBuf) this.piece(to, this.splatBuf, SPLAT[k], slow, amp, t0, len)
   }
 
   /** 跟 clip 一樣，放電焊的錄音（WELD 的第 k 段） */
-  private weld(ctx: AudioContext, to: AudioNode, k: number, slow: number, amp: number, t0: number, len: number): void {
-    if (this.weldBuf) this.piece(ctx, to, this.weldBuf, WELD[k], slow, amp, t0, len)
+  private weld(to: AudioNode, k: number, slow: number, amp: number, t0: number, len: number): void {
+    if (this.weldBuf) this.piece(to, this.weldBuf, WELD[k], slow, amp, t0, len)
   }
 
   /** clip、splat、weld 共用：放 buf 從 from 秒開始的 dur 秒 */
-  private piece(ctx: AudioContext, to: AudioNode, buf: AudioBuffer, [from, dur]: readonly [number, number], slow: number, amp: number, t0: number, len: number): void {
+  private piece(to: AudioNode, buf: AudioBuffer, [from, dur]: readonly [number, number], slow: number, amp: number, t0: number, len: number): void {
+    const { context: ctx } = to
     const n = ctx.createBufferSource()
     n.buffer = buf
     n.playbackRate.value = slow
@@ -1077,59 +1016,59 @@ export class Sound {
   crack(low: boolean, kind = Math.random() < 0.5 ? 0 : 1): void {
     const v = this.voice(low ? 0.3 : kind === 0 ? 0.6 : 0.48, 5200, 1.3)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     const slow = 0.94 + 0.12 * Math.random()
     if (low) {
-      this.clip(ctx, out, CLIP.CAN, 0.5 * slow, 0.9, t0, 1)
-      this.clip(ctx, out, CLIP.HIT + Math.floor(HITS * Math.random()), 0.45 * slow, 0.8, t0, 0.9)
-      this.clip(ctx, out, CLIP.SCRAPE, 0.6 * slow, 0.45, t0 + 0.05, 0.8)
-      this.clip(ctx, out, CLIP.CRACKLE, 0.72 * slow, 1, t0 + 0.05, 2)
+      this.clip(out, CLIP.CAN, 0.5 * slow, 0.9, t0, 1)
+      this.clip(out, CLIP.HIT + Math.floor(HITS * Math.random()), 0.45 * slow, 0.8, t0, 0.9)
+      this.clip(out, CLIP.SCRAPE, 0.6 * slow, 0.45, t0 + 0.05, 0.8)
+      this.clip(out, CLIP.CRACKLE, 0.72 * slow, 1, t0 + 0.05, 2)
     } else {
-      this.clip(ctx, out, kind === 0 ? CLIP.PLATES : CLIP.SCRAP, 0.66 * slow, 1, t0, 2.6)
-      this.clip(ctx, out, CLIP.SCRAPE, 0.5 * slow, 0.5, t0 + 0.12, 1.7)
+      this.clip(out, kind === 0 ? CLIP.PLATES : CLIP.SCRAP, 0.66 * slow, 1, t0, 2.6)
+      this.clip(out, CLIP.SCRAPE, 0.5 * slow, 0.5, t0 + 0.12, 1.7)
     }
     // 錄音還沒載好：至少有撞裂的那一下
-    if (!this.metalBuf) this.hush(ctx, out, this.white, 2600, 900, 0.7, 0.9, t0, 0.3, 0.002)
+    if (!this.metalBuf) this.hush(out, this.white, 2600, 900, 0.7, 0.9, t0, 0.3, 0.002)
     // 水衝進來
-    this.hush(ctx, out, this.white, 1100, 600, 0.6, low ? 0.12 : 0.28, t0 + 0.1, low ? 0.8 : 1.6, 0.03)
+    this.hush(out, this.white, 1100, 600, 0.6, low ? 0.12 : 0.28, t0 + 0.1, low ? 0.8 : 1.6, 0.03)
   }
 
   /** 斷路器：很重的一聲喀噠（斷電、來電） */
-  private breaker(ctx: AudioContext, to: AudioNode, t0: number): void {
-    this.metal(ctx, to, 97, 0.4, t0, 0.35)
-    this.hush(ctx, to, this.white!, 1500, 700, 1, 0.5, t0, 0.07, 0.002)
-    this.note(ctx, to, 'sine', 84, 40, 0.7, t0, 0.18, 0.004)
+  private breaker(to: AudioNode, t0: number): void {
+    this.metal(to, 97, 0.4, t0, 0.35)
+    this.hush(to, this.white!, 1500, 700, 1, 0.5, t0, 0.07, 0.002)
+    this.note(to, 'sine', 84, 40, 0.7, t0, 0.18, 0.004)
   }
 
   /** 沒電了：斷路器跳掉，機器的聲音一路往下掉，最後只剩水聲 */
   powerDown(): void {
     const v = this.voice(0.6, 1700, 0.75)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
-    this.breaker(ctx, out, t0)
-    this.note(ctx, out, 'sawtooth', 124, 19, 0.36, t0 + 0.04, 2.1, 0.03)
-    this.note(ctx, out, 'triangle', 249, 31, 0.22, t0 + 0.04, 1.7, 0.03)
+    const { out, t0 } = v
+    this.breaker(out, t0)
+    this.note(out, 'sawtooth', 124, 19, 0.36, t0 + 0.04, 2.1, 0.03)
+    this.note(out, 'triangle', 249, 31, 0.22, t0 + 0.04, 1.7, 0.03)
   }
 
   /** 電回來了：斷路器推上去，燈管閃兩下，機器的聲音往上爬 */
   powerUp(): void {
     const v = this.voice(0.7, 3000, 0.75)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
-    this.breaker(ctx, out, t0)
+    const { out, t0 } = v
+    this.breaker(out, t0)
     for (const [at, len] of [[0.22, 0.05], [0.34, 0.09], [0.52, 0.6]]) {
-      this.note(ctx, out, 'square', 100, 100, 0.09, t0 + at, len, 0.004)
-      this.hush(ctx, out, this.white, 4200, 3600, 2, 0.1, t0 + at, 0.05, 0.002)
+      this.note(out, 'square', 100, 100, 0.09, t0 + at, len, 0.004)
+      this.hush(out, this.white, 4200, 3600, 2, 0.1, t0 + at, 0.05, 0.002)
     }
-    this.note(ctx, out, 'sawtooth', 23, 92, 0.3, t0 + 0.25, 1.7, 0.9)
-    this.note(ctx, out, 'triangle', 46, 185, 0.2, t0 + 0.25, 1.7, 0.9)
+    this.note(out, 'sawtooth', 23, 92, 0.3, t0 + 0.25, 1.7, 0.9)
+    this.note(out, 'triangle', 46, 185, 0.2, t0 + 0.25, 1.7, 0.9)
   }
 
   /** 過熱停機：安全閥放蒸氣，然後跟沒電一樣掉下去 */
   overheat(): void {
     const v = this.voice(0.5, 5200, 0.8)
     if (!v || !this.white) return
-    this.hush(v.ctx, v.out, this.white, 3400, 1500, 0.6, 0.42, v.t0, 1.5, 0.05)
+    this.hush(v.out, this.white, 3400, 1500, 0.6, 0.42, v.t0, 1.5, 0.05)
     this.powerDown()
   }
 
@@ -1137,40 +1076,40 @@ export class Sound {
   zap(strong: boolean): void {
     const v = this.voice(strong ? 0.75 : 0.6, 7000, 0.85)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     const n = strong ? 9 : 4
     for (let k = 0; k < n; k++) {
       const s = t0 + k * 0.045 * (0.6 + 0.8 * Math.random())
-      this.hush(ctx, out, this.white, 2500 + 3500 * Math.random(), 1800, 1.2, 0.6 * (1 - k / (n + 2)), s, 0.05, 0.002)
-      this.note(ctx, out, 'square', 90 + 60 * Math.random(), 60, 0.12, s, 0.05, 0.002)
+      this.hush(out, this.white, 2500 + 3500 * Math.random(), 1800, 1.2, 0.6 * (1 - k / (n + 2)), s, 0.05, 0.002)
+      this.note(out, 'square', 90 + 60 * Math.random(), 60, 0.12, s, 0.05, 0.002)
     }
-    if (strong) this.note(ctx, out, 'sawtooth', 120, 30, 0.35, t0, 0.7, 0.004)
+    if (strong) this.note(out, 'sawtooth', 120, 30, 0.35, t0, 0.7, 0.004)
   }
 
   /** 冰：整艘冰封（shatter = false，結滿的喀啦聲），或冰震裂掉下來（true） */
   ice(shatter: boolean): void {
     const v = this.voice(0.65, 9000, 0.6)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     const n = shatter ? 14 : 9
     for (let k = 0; k < n; k++) {
       const s = t0 + (shatter ? 0.5 * (k / n) ** 1.6 : 0.8 * (k / n)) + 0.03 * Math.random()
       const f = 2200 + 3600 * Math.random()
-      this.note(ctx, out, 'sine', f, f * 0.9, 0.12, s, 0.05 + 0.1 * Math.random(), 0.002)
-      this.hush(ctx, out, this.white, f, f * 0.7, 3, 0.35, s, 0.04, 0.002)
+      this.note(out, 'sine', f, f * 0.9, 0.12, s, 0.05 + 0.1 * Math.random(), 0.002)
+      this.hush(out, this.white, f, f * 0.7, 3, 0.35, s, 0.04, 0.002)
     }
-    if (shatter) this.note(ctx, out, 'sine', 130, 50, 0.5, t0, 0.3)
+    if (shatter) this.note(out, 'sine', 130, 50, 0.5, t0, 0.3)
   }
 
   /** 金屬卡住：舵卡死（times = 1）、螺旋槳打彎（3：一頓一頓的） */
   clank(times: number): void {
     const v = this.voice(0.55, 2600, 0.85)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     for (let k = 0; k < times; k++) {
       const s = t0 + 0.17 * k
-      this.metal(ctx, out, 118 - 9 * k, 0.32, s, 0.6)
-      this.hush(ctx, out, this.brown, 520, 240, 1, 1.5, s, 0.16)
+      this.metal(out, 118 - 9 * k, 0.32, s, 0.6)
+      this.hush(out, this.brown, 520, 240, 1, 1.5, s, 0.16)
     }
   }
 
@@ -1178,40 +1117,37 @@ export class Sound {
   glitch(): void {
     const v = this.voice(0.5, 3600, 0.8)
     if (!v) return
-    ;[740, 740, 554, 554, 370, 233].forEach((f, k) => this.note(v.ctx, v.out, 'square', f, f * 0.97, 0.16, v.t0 + 0.075 * k, k === 5 ? 0.4 : 0.05, 0.003))
+    ;[740, 740, 554, 554, 370, 233].forEach((f, k) => this.note(v.out, 'square', f, f * 0.97, 0.16, v.t0 + 0.075 * k, k === 5 ? 0.4 : 0.05, 0.003))
   }
 
   /** 修對了一下（焊上一點、按對一個鍵）：電焊滋一下、卡榫扣上 */
   good(): void {
     const v = this.voice(0.6, 6500, 0.85)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
-    for (let k = 0; k < 4; k++) this.hush(ctx, out, this.white, 3000 + 2200 * Math.random(), 2600, 1.2, 0.34 * (1 - 0.18 * k), t0 + 0.028 * k, 0.04, 0.002)
-    this.metal(ctx, out, 392, 0.2, t0 + 0.09, 0.22)
+    const { out, t0 } = v
+    for (let k = 0; k < 4; k++) this.hush(out, this.white, 3000 + 2200 * Math.random(), 2600, 1.2, 0.34 * (1 - 0.18 * k), t0 + 0.028 * k, 0.04, 0.002)
+    this.metal(out, 392, 0.2, t0 + 0.09, 0.22)
   }
 
   /** 修錯了（按錯、燒穿、太早太晚）：短路的嗡聲，悶悶地敲到鐵板 */
   bad(): void {
     const v = this.voice(0.75, 1500, 0.9)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
-    this.note(ctx, out, 'sawtooth', 100, 82, 0.34, t0, 0.32, 0.004)
-    this.note(ctx, out, 'square', 50, 47, 0.22, t0, 0.32, 0.004)
-    this.metal(ctx, out, 88, 0.22, t0 + 0.02, 0.3)
+    const { out, t0 } = v
+    this.note(out, 'sawtooth', 100, 82, 0.34, t0, 0.32, 0.004)
+    this.note(out, 'square', 50, 47, 0.22, t0, 0.32, 0.004)
+    this.metal(out, 88, 0.22, t0 + 0.02, 0.3)
   }
 
   /** 電焊的出口：火花的劈啪提亮一點（電弧的味道在 4000 Hz 以上，太暗的話只剩嗡嗡聲） */
-  private sizzle(ctx: AudioContext, to: AudioNode): AudioNode {
-    const b = ctx.createBiquadFilter()
-    b.type = 'highshelf'
-    b.frequency.value = 3200
+  private sizzle(to: AudioNode): AudioNode {
+    const { context: ctx } = to
+    const b = filter(ctx, 'highshelf', 3200)
     b.gain.value = 6
     // 火花的尖峰很高，直接放大會爆音：超過 1.3 的慢慢壓住
-    const inp = ctx.createGain()
-    inp.gain.value = 1 / 5
     const cap = ctx.createWaveShaper()
     cap.curve = this.spark ??= Float32Array.from({ length: 1025 }, (_, i) => 1.3 * Math.tanh((5 * (i - 512)) / 512 / 1.3))
-    b.connect(inp).connect(cap).connect(to)
+    b.connect(gain(ctx, 1 / 5)).connect(cap).connect(to)
     return b
   }
 
@@ -1219,24 +1155,24 @@ export class Sound {
   fixed(): void {
     const v = this.voice(0.22, 14000, 1.2)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
+    const { out, t0 } = v
     const slow = 0.94 + 0.12 * Math.random()
-    const arc = this.sizzle(ctx, out)
-    this.weld(ctx, arc, ARC.BUZZ, slow, 0.2, t0, 0.75)
-    this.weld(ctx, arc, ARC.BEAD + Math.floor(BEADS * Math.random()), slow, 2.4, t0, 0.95)
-    this.clip(ctx, out, CLIP.HIT + Math.floor(HITS * Math.random()), 0.66 * slow, 1, t0 + 0.86, 0.6)
-    this.hush(ctx, out, this.white, 4200, 1500, 0.6, 0.26, t0 + 0.88, 1.1, 0.01)
+    const arc = this.sizzle(out)
+    this.weld(arc, ARC.BUZZ, slow, 0.2, t0, 0.75)
+    this.weld(arc, ARC.BEAD + Math.floor(BEADS * Math.random()), slow, 2.4, t0, 0.95)
+    this.clip(out, CLIP.HIT + Math.floor(HITS * Math.random()), 0.66 * slow, 1, t0 + 0.86, 0.6)
+    this.hush(out, this.white, 4200, 1500, 0.6, 0.26, t0 + 0.88, 1.1, 0.01)
   }
 
   /** 撿到打撈箱：絞盤喀喀喀地收，箱子撞上船殼、鎖住 */
   pick(): void {
     const v = this.voice(0.65, 4200, 0.7)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
-    for (let k = 0; k < 6; k++) this.metal(ctx, out, 330 + 8 * k, 0.13, t0 + 0.075 * k, 0.08)
-    this.metal(ctx, out, 139, 0.36, t0 + 0.52, 0.8)
-    this.hush(ctx, out, this.brown, 420, 170, 0.9, 1.8, t0 + 0.52, 0.3)
-    this.metal(ctx, out, 262, 0.2, t0 + 0.72, 0.3)
+    const { out, t0 } = v
+    for (let k = 0; k < 6; k++) this.metal(out, 330 + 8 * k, 0.13, t0 + 0.075 * k, 0.08)
+    this.metal(out, 139, 0.36, t0 + 0.52, 0.8)
+    this.hush(out, this.brown, 420, 170, 0.9, 1.8, t0 + 0.52, 0.3)
+    this.metal(out, 262, 0.2, t0 + 0.72, 0.3)
   }
 
   /** 備用鋼板補上船殼：鋼板貼上去，焊兩道，火花慢慢散掉（使用者要的：參照真的電焊） */
@@ -1245,30 +1181,26 @@ export class Sound {
     if (!v || !this.white) return
     const { ctx, out, t0 } = v
     const slow = 0.94 + 0.12 * Math.random()
-    const arc = this.sizzle(ctx, out)
+    const arc = this.sizzle(out)
     // 貼上去的那一下：放得很慢才低沉，加一點點回音（使用者要的）。電焊等回音出來才開始，不然蓋掉
-    const hit = ctx.createGain()
-    hit.connect(out)
-    const send = ctx.createGain()
-    send.gain.value = 0.08
-    hit.connect(send).connect(this.hitEcho(ctx))
-    this.clip(ctx, hit, CLIP.HIT + Math.floor(HITS * Math.random()), 0.34 * slow, 0.95, t0, 0.9)
-    this.clip(ctx, hit, CLIP.PLATES, 0.4 * slow, 0.45, t0, 0.5)
-    this.weld(ctx, arc, ARC.BUZZ, slow, 0.2, t0 + 0.52, 0.7)
-    this.weld(ctx, arc, ARC.BEAD + Math.floor(BEADS * Math.random()), slow, 2.2, t0 + 0.52, 0.8)
-    this.weld(ctx, arc, ARC.BUZZ, 0.94 * slow, 0.2, t0 + 1.34, 0.75)
-    this.weld(ctx, arc, ARC.SPARKS, slow, 2.2, t0 + 1.34, 2.2)
+    const hit = this.struck(ctx, out, 1, 0.08)
+    this.clip(hit, CLIP.HIT + Math.floor(HITS * Math.random()), 0.34 * slow, 0.95, t0, 0.9)
+    this.clip(hit, CLIP.PLATES, 0.4 * slow, 0.45, t0, 0.5)
+    this.weld(arc, ARC.BUZZ, slow, 0.2, t0 + 0.52, 0.7)
+    this.weld(arc, ARC.BEAD + Math.floor(BEADS * Math.random()), slow, 2.2, t0 + 0.52, 0.8)
+    this.weld(arc, ARC.BUZZ, 0.94 * slow, 0.2, t0 + 1.34, 0.75)
+    this.weld(arc, ARC.SPARKS, slow, 2.2, t0 + 1.34, 2.2)
   }
 
   /** 開進信標、進度記住了（到終點的時候基地也是這樣回應）：無線電的雜訊裡，低低的兩聲應答 */
   mark(): void {
     const v = this.voice(0.6, 3400, 0.5)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
-    this.hush(ctx, out, this.white, 1900, 1700, 3, 0.16, t0, 0.16, 0.01)
-    this.note(ctx, out, 'sine', 587, 583, 0.34, t0 + 0.12, 0.7)
-    this.note(ctx, out, 'sine', 440, 437, 0.36, t0 + 0.46, 1.5)
-    this.hush(ctx, out, this.white, 1700, 2100, 3, 0.1, t0 + 1.05, 0.12, 0.01)
+    const { out, t0 } = v
+    this.hush(out, this.white, 1900, 1700, 3, 0.16, t0, 0.16, 0.01)
+    this.note(out, 'sine', 587, 583, 0.34, t0 + 0.12, 0.7)
+    this.note(out, 'sine', 440, 437, 0.36, t0 + 0.46, 1.5)
+    this.hush(out, this.white, 1700, 2100, 3, 0.1, t0 + 1.05, 0.12, 0.01)
   }
 
   /**
@@ -1281,33 +1213,20 @@ export class Sound {
     if (!this.on || !ctx || !this.master || !white || ctx.state !== 'running') return
     const c = Math.min(1, Math.max(0, clear))
     const t0 = ctx.currentTime + 0.005
-    const filter = (type: BiquadFilterType, f: number, q: number): BiquadFilterNode => {
-      const b = ctx.createBiquadFilter()
-      b.type = type
-      b.frequency.value = f
-      b.Q.value = q
-      return b
-    }
-    const gain = (v: number): GainNode => {
-      const g = ctx.createGain()
-      g.gain.value = v
-      return g
-    }
-    const inp = gain(1)
+    const inp = ctx.createGain()
     const clip = ctx.createWaveShaper()
     clip.curve = this.fuzz ??= Float32Array.from({ length: 257 }, (_, i) => Math.tanh((3 * (i - 128)) / 128))
-    inp.connect(filter('highpass', 420, 0.8)).connect(filter('lowpass', 2500, 0.9)).connect(clip).connect(filter('peaking', 1300, 1)).connect(gain(0.065)).connect(this.master)
+    inp.connect(filter(ctx, 'highpass', 420, 0.8)).connect(filter(ctx, 'lowpass', 2500, 0.9)).connect(clip).connect(filter(ctx, 'peaking', 1300)).connect(gain(ctx, 0.065)).connect(this.master)
 
     const src = ctx.createBufferSource()
     src.buffer = white
     src.loop = true
-    const air = gain(0)
+    const air = gain(ctx, 0)
     src.connect(air).connect(inp)
 
     let t = t0 + 0.3
-    const o = ctx.createOscillator()
-    o.frequency.value = MORSE_F * (0.97 + 0.06 * Math.random())
-    const key = gain(0)
+    const o = osc(ctx, 'sine', MORSE_F * (0.97 + 0.06 * Math.random()))
+    const key = gain(ctx, 0)
     o.connect(key).connect(inp)
     for (const ch of MORSE[Math.floor(MORSE.length * Math.random())]) {
       if (ch === ' ') {
@@ -1338,25 +1257,25 @@ export class Sound {
     src.start(t0, Math.random())
     src.stop(end + 0.4)
     // 按鍵的喀聲
-    for (const at of [t0, end + 0.16]) this.hush(ctx, inp, white, 900, 700, 1.5, 1.6, at, 0.025, 0.001)
+    for (const at of [t0, end + 0.16]) this.hush(inp, white, 900, 700, 1.5, 1.6, at, 0.025, 0.001)
   }
 
   /** 遠遠的悶響：不知道是岩石還是什麼東西，幾乎只聽得到殘響 */
   distant(): void {
     const v = this.voice(1, 460, 0.2)
     if (!v || !this.brown) return
-    const { ctx, out, t0 } = v
-    this.note(ctx, out, 'sine', 66 + 20 * Math.random(), 27, 0.8, t0, 1.4, 0.03)
-    this.hush(ctx, out, this.brown, 210, 80, 0.7, 2.2, t0, 1.6, 0.05)
+    const { out, t0 } = v
+    this.note(out, 'sine', 66 + 20 * Math.random(), 27, 0.8, t0, 1.4, 0.03)
+    this.hush(out, this.brown, 210, 80, 0.7, 2.2, t0, 1.6, 0.05)
   }
 
   /** 警報喇叭：兩聲低沉的，n 次（閘門要動了） */
-  private klaxon(ctx: AudioContext, to: AudioNode, t0: number, n: number): void {
+  private klaxon(to: AudioNode, t0: number, n: number): void {
     for (let k = 0; k < n; k++) {
       const s = t0 + 1.05 * k
       for (const [f, a] of [[98, 0.24], [73.4, 0.24], [49, 0.2]]) {
-        const o = ctx.createOscillator()
-        o.type = 'sawtooth'
+        const { context: ctx } = to
+        const o = osc(ctx, 'sawtooth', f)
         o.frequency.setValueAtTime(f * 0.94, s)
         o.frequency.linearRampToValueAtTime(f, s + 0.07)
         const e = ctx.createGain()
@@ -1376,81 +1295,65 @@ export class Sound {
     // 整扇門五十幾公尺高：全部壓在低頻，高的只留一點點（使用者要的）
     const v = this.voice(1, 620, 0.5)
     if (!v || !this.white || !this.brown) return
-    const { ctx, out, t0 } = v
-    this.klaxon(ctx, out, t0, open ? 3 : 2)
+    const { out, t0 } = v
+    this.klaxon(out, t0, open ? 3 : 2)
     if (!open) return
-    for (let k = 0; k < 3; k++) this.bolt(ctx, out, t0 + 0.1 + 0.34 * k)
+    for (let k = 0; k < 3; k++) this.bolt(out, t0 + 0.1 + 0.34 * k)
     // 洩壓：悶悶的一大口氣；門板鬆開的那一下，整個基地跟著震
-    this.hush(ctx, out, this.brown, 340, 130, 0.5, 3.2, t0 + 1.1, 2.4, 0.2)
-    this.note(ctx, out, 'sine', 52, 24, 0.9, t0 + 1.1, 1.8, 0.05)
+    this.hush(out, this.brown, 340, 130, 0.5, 3.2, t0 + 1.1, 2.4, 0.2)
+    this.note(out, 'sine', 52, 24, 0.9, t0 + 1.1, 1.8, 0.05)
   }
 
   /** 一根門栓：很重的喀噠 */
-  private bolt(ctx: AudioContext, to: AudioNode, t0: number): void {
-    this.metal(ctx, to, 58, 0.46, t0, 0.8)
-    this.hush(ctx, to, this.brown!, 330, 120, 0.8, 3, t0, 0.24, 0.003)
-    this.note(ctx, to, 'sine', 56, 27, 1, t0, 0.34, 0.003)
+  private bolt(to: AudioNode, t0: number): void {
+    this.metal(to, 58, 0.46, t0, 0.8)
+    this.hush(to, this.brown!, 330, 120, 0.8, 3, t0, 0.24, 0.003)
+    this.note(to, 'sine', 56, 27, 1, t0, 0.34, 0.003)
   }
 
   /** 水密門的手輪轉一格：齒輪喀喀兩下、一根門栓滑進去；last 是最後一根：整扇門壓緊，外面的水聲被關在外面 */
   latch(last: boolean): void {
     const v = this.voice(last ? 0.85 : 0.6, 2400, 0.75)
     if (!v || !this.brown || !this.white) return
-    const { ctx, out, t0 } = v
-    for (let k = 0; k < 2; k++) this.hush(ctx, out, this.white, 1500 - 300 * k, 900, 2.4, 0.42, t0 + 0.07 * k, 0.035, 0.002)
-    this.metal(ctx, out, 176, 0.2, t0 + 0.02, 0.2)
-    this.bolt(ctx, out, t0 + 0.15)
+    const { out, t0 } = v
+    for (let k = 0; k < 2; k++) this.hush(out, this.white, 1500 - 300 * k, 900, 2.4, 0.42, t0 + 0.07 * k, 0.035, 0.002)
+    this.metal(out, 176, 0.2, t0 + 0.02, 0.2)
+    this.bolt(out, t0 + 0.15)
     if (!last) return
-    this.note(ctx, out, 'sine', 62, 24, 0.9, t0 + 0.42, 0.9, 0.006)
-    this.metal(ctx, out, 47, 0.5, t0 + 0.42, 1.6)
-    this.hush(ctx, out, this.brown, 520, 110, 0.6, 2.4, t0 + 0.45, 1.1, 0.02)
+    this.note(out, 'sine', 62, 24, 0.9, t0 + 0.42, 0.9, 0.006)
+    this.metal(out, 47, 0.5, t0 + 0.42, 1.6)
+    this.hush(out, this.brown, 520, 110, 0.6, 2.4, t0 + 0.45, 1.1, 0.02)
   }
 
   /** 水密門的手輪按錯：一根門栓彈回去，手輪往回甩一格（跟 bad 的嗡聲一起響，所以沒有低頻） */
   unlatch(): void {
     const v = this.voice(0.55, 3000, 0.75)
     if (!v || !this.white) return
-    const { ctx, out, t0 } = v
-    this.metal(ctx, out, 131, 0.42, t0 + 0.01, 0.5)
-    for (let k = 0; k < 3; k++) this.hush(ctx, out, this.white, 1100 + 260 * k, 900, 2.4, 0.4 - 0.1 * k, t0 + 0.09 + 0.055 * k, 0.03, 0.002)
+    const { out, t0 } = v
+    this.metal(out, 131, 0.42, t0 + 0.01, 0.5)
+    for (let k = 0; k < 3; k++) this.hush(out, this.white, 1100 + 260 * k, 900, 2.4, 0.4 - 0.1 * k, t0 + 0.09 + 0.055 * k, 0.03, 0.002)
   }
 
   /** 門板停下來：shut 是兩片門板撞在一起、三根門栓一根一根鎖上，外面的水被抽掉；不然是開到底的一聲。home：船在裡面 */
   slam(shut: boolean, home = false): void {
     const v = this.voice(shut ? 1 : 0.85, 900, 0.55)
     if (!v || !this.brown || !this.white) return
-    const { ctx, out, t0 } = v
-    this.note(ctx, out, 'sine', 50, 20, 1, t0, shut ? 1.8 : 1.1, 0.006)
-    this.hush(ctx, out, this.brown, 300, 80, 0.6, shut ? 5 : 3.4, t0, shut ? 1.4 : 0.9, 0.006)
-    this.metal(ctx, out, 41, 0.6, t0, shut ? 3 : 1.6)
+    const { out, t0 } = v
+    this.note(out, 'sine', 50, 20, 1, t0, shut ? 1.8 : 1.1, 0.006)
+    this.hush(out, this.brown, 300, 80, 0.6, shut ? 5 : 3.4, t0, shut ? 1.4 : 0.9, 0.006)
+    this.metal(out, 41, 0.6, t0, shut ? 3 : 1.6)
     if (!shut) return
-    for (let k = 0; k < 3; k++) this.bolt(ctx, out, t0 + 0.6 + 0.36 * k)
-    this.hush(ctx, out, this.brown, 420, 160, 0.5, 2, t0 + 1.8, 2.4, 0.3)
+    for (let k = 0; k < 3; k++) this.bolt(out, t0 + 0.6 + 0.36 * k)
+    this.hush(out, this.brown, 420, 160, 0.5, 2, t0 + 1.8, 2.4, 0.3)
     if (!home) return
     // 到家了：很低、很暖的一個和弦慢慢亮起來，跟一路上的壓迫感不一樣
-    for (const [f, a] of [[65.4, 0.3], [98, 0.24], [131, 0.2], [164.8, 0.14]]) this.note(ctx, out, 'triangle', f, f, a, t0 + 1.5, 4, 1.2)
+    for (const [f, a] of [[65.4, 0.3], [98, 0.24], [131, 0.2], [164.8, 0.14]]) this.note(out, 'triangle', f, f, a, t0 + 1.5, 4, 1.2)
   }
 
   /** 一個「叮」：基音 + 一個很快消失的泛音，乾的聲音直接出去，也送進殘響 */
-  private tone(gain: number, cutoff: number, decay: number): void {
-    const v = this.voice(gain, cutoff, 0.45)
+  private tone(vol: number, cutoff: number, decay: number): void {
+    const v = this.voice(vol, cutoff, 0.45)
     if (!v) return
-    const { ctx, out, t0 } = v
-    const f0 = 1210
-    const partial = (freq: number, amp: number, len: number): void => {
-      const o = ctx.createOscillator()
-      o.type = 'sine'
-      o.frequency.setValueAtTime(freq, t0)
-      o.frequency.exponentialRampToValueAtTime(freq * 0.94, t0 + len)
-      const e = ctx.createGain()
-      e.gain.setValueAtTime(0.0001, t0)
-      e.gain.exponentialRampToValueAtTime(amp, t0 + 0.006)
-      e.gain.exponentialRampToValueAtTime(0.0001, t0 + len)
-      o.connect(e).connect(out)
-      o.start(t0)
-      o.stop(t0 + len + 0.05)
-    }
-    partial(f0, 0.32, decay)
-    partial(f0 * 2.76, 0.07, decay * 0.22)
+    for (const [f, amp, len] of [[1210, 0.32, decay], [1210 * 2.76, 0.07, decay * 0.22]]) this.note(v.out, 'sine', f, f * 0.94, amp, v.t0, len, 0.006)
   }
 }

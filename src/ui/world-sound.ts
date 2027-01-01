@@ -13,7 +13,7 @@ import { FAULT, NFAULT, WHEEL_N } from '../core/fault'
 import { newVentNow, newVolcNow, ventNow, volcNow } from '../core/level/env'
 import { FEUD } from '../core/level/feud'
 import { BODY_MID } from '../core/level/plan'
-import { LORD, type Lord } from '../core/level/lord'
+import { LORD, type Lord, SMASH } from '../core/level/lord'
 import { YW, type Yiwen } from '../core/level/yiwen'
 import type { World } from '../core/world'
 import { BED, NBED, type Sound } from '../platform/audio'
@@ -41,8 +41,8 @@ const GROAN_GAP = 1.1
 const DRAG_K = 0.2
 const DRAG_GAP = 5
 
-/** 井主把船拍碎：觸手合過來的聲音早幾秒響（從牠縮回去那一刻算），最後那一下抽下來剛好是船碎掉的時候（lord.ts 的 WIND、SNAP） */
-const SNAP_LEAD = 0.16
+/** 井主把船砸碎：觸手揮過來的聲音早幾秒響，抽下來那一下剛好是砸中船的時候（lord.ts 的 SMASH） */
+const SLAM_LEAD = 0.28
 
 /** 過關以後不響的底 */
 const DANGER_BEDS = [BED.RUMBLE, BED.HISS, BED.LEAK, BED.PUMP] as const
@@ -310,10 +310,10 @@ export class WorldSound {
       else if (L.state === LORD.DREAM || L.state === LORD.GRAB) S.seize()
       else if (L.state === LORD.CARRY || (was === LORD.DREAM && L.state !== LORD.CRUSH && L.state !== LORD.CURSE)) S.heed()
     }
-    // 解夢的結束接著畫面走。解開：先吸緊，衝過瞳孔的時候剛好炸開；沒解開：觸手縮回去再合過來，拍中的那一刻船才碎
+    // 解夢的結束接著畫面走。解開：先吸緊，衝過瞳孔的時候剛好炸開；沒解開：四條觸手一起掄下來（揮過來、砸中），船當場碎掉
     if (this.fresh(L.fullT)) S.fling()
-    if (L.state === LORD.CRUSH && this.fresh(L.since + SNAP_LEAD)) S.lash()
-    if (this.fresh(L.crushT)) S.bite()
+    if (L.state === LORD.CRUSH && this.fresh(L.since + SMASH - SLAM_LEAD)) S.lash()
+    if (this.fresh(L.crushT)) S.smash()
     // 夢沒有醒：假的地形燒起來、燒穿了。還在井裡的時候只有遠遠的一陣（會待很久，一直響很煩）
     const C = L.curse
     if (C.on && this.fresh(C.since) && (C.fake || !C.mild)) S.flare(C.fake, C.mild && C.n > 0 ? 0.3 : 1)

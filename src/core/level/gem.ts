@@ -241,7 +241,8 @@ export class Gem {
   private snatched(w: World): boolean {
     const m = this.mother(w)
     if (!m || m.bites < BITES) return false
-    m.reclaim()
+    // 不是吃飽了就不再來：船修好、走遠以後帶著小孩在窩裡聚起來
+    m.bites = 0
     this.state = GEM.TAKEN
     this.since = w.t
     return true

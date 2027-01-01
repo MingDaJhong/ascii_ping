@@ -14,10 +14,9 @@
  * yaw 繞著直的軸轉：0 朝右、π / 2 正對鏡頭、π 朝左。遠近是很弱的透視（CAM）：靠鏡頭的大一點。
  * 全部是決定性的，每一步、每一格都不配置記憶體
  */
-import { clamp, smoothstep, vnoise1 } from '../noise'
+import { clamp, smoothstep, TAU, vnoise1 } from '../noise'
 import { LordArms } from './lordarm'
 
-const TAU = Math.PI * 2
 
 /** 鏡頭離牠多遠（公尺）：越近，前後的大小差越多 */
 export const CAM = 130

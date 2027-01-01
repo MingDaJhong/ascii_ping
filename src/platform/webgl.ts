@@ -187,7 +187,7 @@ const OUT_DPR = 2 // CRT 輸出最多幾倍解析度
  */
 export const CURVE = { MAX: 0.05, MIN: 0.018, SMALL: 420, LARGE: 600 }
 
-export function crtCurve(shortSide: number): number {
+function crtCurve(shortSide: number): number {
   const f = Math.min(1, Math.max(0, (shortSide - CURVE.SMALL) / (CURVE.LARGE - CURVE.SMALL)))
   return CURVE.MIN + (CURVE.MAX - CURVE.MIN) * f
 }
@@ -198,7 +198,7 @@ export function crtCurve(shortSide: number): number {
  */
 export const LIFT = { SMALL: 0.68, LARGE: 0.82 }
 
-export function liftOf(shortSide: number): number {
+function liftOf(shortSide: number): number {
   const f = Math.min(1, Math.max(0, (shortSide - CURVE.SMALL) / (CURVE.LARGE - CURVE.SMALL)))
   return LIFT.SMALL + (LIFT.LARGE - LIFT.SMALL) * f
 }

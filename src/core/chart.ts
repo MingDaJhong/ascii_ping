@@ -39,7 +39,7 @@ for (let b = 0; b < BINS; b++) {
 }
 
 /** 塊的編號 ↔ 第幾塊（左右、上下各 ±32768 塊，夠了） */
-export const chunkKey = (kx: number, ky: number): number => (kx + 32768) * 65536 + (ky + 32768)
+const chunkKey = (kx: number, ky: number): number => (kx + 32768) * 65536 + (ky + 32768)
 export const chunkX = (key: number): number => Math.floor(key / 65536) - 32768
 export const chunkY = (key: number): number => (key % 65536) - 32768
 

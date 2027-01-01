@@ -24,10 +24,10 @@
  */
 import { type Field, OBJ, SX, SY } from '../field'
 import { MAT } from '../grid'
-import { hash1, hash2, vnoise1, vnoise2 } from '../noise'
+import { clamp01, hash1, hash2, mod, smoothstep as sst, VNoise, vnoise1 } from '../noise'
 import type { EnvFrame } from './env'
 import { meltDist } from './melt'
-import { BODY_MID, type Box, type LevelPlan, STYLE, type Zone } from './plan'
+import { BODY_MID, type Box, type LevelPlan, STYLE } from './plan'
 
 export const WALL = {
   /** 前層、後層的視差（1 = 跟世界一起動） */
@@ -76,12 +76,6 @@ export const ICICLE = { P: 0.75, ON: 0.6, L0: 0.7, L1: 4.2, W: 0.26, SEED: 211 }
 export const SHEET_N = 512
 export const SHEET_M = SHEET_N - 1
 
-const mod = (a: number, b: number): number => ((a % b) + b) % b
-const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x)
-const sst = (a: number, b: number, x: number): number => {
-  const t = clamp01((x - a) / (b - a))
-  return t * t * (3 - 2 * t)
-}
 
 /** 一整張頭尾相接的雜訊（0～1），橫的 cx 格、直的 cy 格。一列一列算：上下先內插好，同一列只剩左右內插 */
 function ring(cx: number, cy: number, seed: number): Float32Array {
@@ -279,7 +273,6 @@ const MELT = 5
 const GROW = 1.4
 const RING = 4.5
 
-const isIcy = (z: Zone): boolean => z.style === STYLE.ICE || z.ice > 0
 const maps = new WeakMap<LevelPlan, WallMap | null>()
 
 /** 這一關的冰牆（第一次要的時候算；沒有冰的水域是 null） */
@@ -306,7 +299,7 @@ const NURSERY = 30
 
 function stops(plan: LevelPlan): Stop[] {
   const out: Stop[] = []
-  if (!plan.zones.some(isIcy)) return out
+  if (!plan.zones.some((z) => z.style === STYLE.ICE || z.ice > 0)) return out
   let left = 0
   for (const leg of plan.legs) {
     for (const s of plan.segs.slice(leg.seg0, leg.seg1)) {
@@ -326,11 +319,6 @@ function stops(plan: LevelPlan): Stop[] {
   return out
 }
 
-/** 超大的冰洞：整個洞窟都蓋冰 */
-function caverns(plan: LevelPlan): Box[] {
-  return plan.legs.filter((l) => l.kind === 'vast' && l.biome === 'ice' && l.box).map((l) => l.box!)
-}
-
 function build(plan: LevelPlan): WallMap | null {
   const P = stops(plan)
   for (const { gem } of plan.lairs) {
@@ -341,6 +329,8 @@ function build(plan: LevelPlan): WallMap | null {
   const other = P.filter((p) => !p.ice)
   // 千眼的育嬰房（lair.ts）：冰牆不要蓋住那條死路，裡面的光、小孩才看得到
   for (const l of plan.lairs) for (const g of l.gem?.glow ?? []) other.push({ x: g.x, y: g.y - BODY_MID, tx: 0, ty: 0, ice: false })
+  // 超大的冰洞：整個洞窟都蓋冰
+  const rooms = plan.legs.filter((l) => l.kind === 'vast' && l.biome === 'ice' && l.box).map((l) => l.box!)
   let x0 = Infinity
   let x1 = -Infinity
   let y0 = Infinity
@@ -351,32 +341,49 @@ function build(plan: LevelPlan): WallMap | null {
     y0 = Math.min(y0, p.y - FAR)
     y1 = Math.max(y1, p.y + FAR)
   }
-  const rooms = caverns(plan)
   for (const r of rooms) {
     x0 = Math.min(x0, r.x0 - ROOM_PAD - 4)
     x1 = Math.max(x1, r.x1 + ROOM_PAD + 4)
     y0 = Math.min(y0, r.y0 - ROOM_PAD - 4)
     y1 = Math.max(y1, r.y1 + ROOM_PAD + 4)
   }
-  const h = GRID
-  const nx = Math.ceil((x1 - x0) / h) + 1
-  const ny = Math.ceil((y1 - y0) / h) + 1
-  const d = new Float32Array(nx * ny * 2)
+  const nx = Math.ceil((x1 - x0) / GRID) + 1
+  const ny = Math.ceil((y1 - y0) / GRID) + 1
+  const m: WallMap = { x0, y0, h: GRID, nx, ny, d: new Float32Array(nx * ny * 2), holes: [] }
+  const sd = plan.seed + 8123
+  const near = cover(m, plan, ice, other, rooms)
+  openHoles(m, P, rooms, near, sd)
+  openWindows(m, x1 - x0, y1 - y0, near, sd)
+  roughen(m, sd)
+  return m
+}
+
+/** (x, y) 在第幾格 */
+const cellAt = (m: WallMap, x: number, y: number): number =>
+  Math.max(0, Math.min(m.ny - 1, Math.round((y - m.y0) / m.h))) * m.nx + Math.max(0, Math.min(m.nx - 1, Math.round((x - m.x0) / m.h)))
+
+/**
+ * 冰牆蓋到哪裡：離冰的路線比離別的路線近的地方，超大的冰洞整個都蓋（粗的格子算，再內插）。
+ * 回傳每一格離冰的路線多遠
+ */
+function cover(m: WallMap, plan: LevelPlan, ice: Stop[], other: Stop[], rooms: Box[]): Float32Array {
+  const { x0, y0, h, nx, ny, d } = m
   const near = new Float32Array(nx * ny)
-  // 範圍：離冰的路線比離別的路線近（粗的格子算，再內插）
   const C = 5
   const cx = Math.ceil((nx - 1) / C) + 1
   const cy = Math.ceil((ny - 1) / C) + 1
   const reg = new Float32Array(cx * cy)
   const di = new Float32Array(cx * cy)
+  const icy = new Nearest(ice)
+  const dry = other.length > 0 ? new Nearest(other) : null
   for (let j = 0; j < cy; j++) {
     for (let i = 0; i < cx; i++) {
       const x = x0 + i * C * h
       const y = y0 + j * C * h
-      const a = closest(ice, x, y)
+      const a = icy.find(x, y)
       let r = FAR - Math.sqrt(a.d2)
-      if (other.length > 0) {
-        const b = closest(other, x, y)
+      if (dry) {
+        const b = dry.find(x, y)
         const sep = Math.hypot(a.p.x - b.p.x, a.p.y - b.p.y) || 1
         r = Math.min(r, (0.75 * (b.d2 - a.d2)) / sep)
       }
@@ -404,9 +411,12 @@ function build(plan: LevelPlan): WallMap | null {
       near[at] = lerp(di, i, j)
     }
   }
-  const m: WallMap = { x0, y0, h, nx, ny, d, holes: [] }
-  const sd = plan.seed + 8123
-  // 路線上的大洞。超大的冰洞整個洞窟都是冰，下一段路從洞窟裡往上、往下走的那一截也要有洞
+  return near
+}
+
+/** 路線上的大洞；超大的冰洞離路線遠的地方也開洞（找出口的時候會離開路線，不能一直看不清楚自己） */
+function openHoles(m: WallMap, P: Stop[], rooms: Box[], near: Float32Array, sd: number): void {
+  // 超大的冰洞整個洞窟都是冰，下一段路從洞窟裡往上、往下走的那一截也要有洞
   const icy = (p: Stop): boolean => p.ice || rooms.some((r) => p.x > r.x0 - ROOM_PAD && p.x < r.x1 + ROOM_PAD && p.y > r.y0 - ROOM_PAD && p.y < r.y1 + ROOM_PAD)
   for (let a = 0; a < P.length; ) {
     let b = a
@@ -414,15 +424,13 @@ function build(plan: LevelPlan): WallMap | null {
     if (icy(P[a])) line(P, a, b, sd, m.holes)
     a = b
   }
-  // 超大的冰洞：離路線遠的地方也開洞（找出口的時候會離開路線，不能一直看不清楚自己）
-  const at = (x: number, y: number): number => Math.max(0, Math.min(ny - 1, Math.round((y - y0) / h))) * nx + Math.max(0, Math.min(nx - 1, Math.round((x - x0) / h)))
   for (const r of rooms) {
     for (let j = 0; j * ROOM_GY < r.y1 - r.y0; j++) {
       for (let i = 0; i * ROOM_GX < r.x1 - r.x0; i++) {
         const q = (k: number): number => hash2(i * 8 + k, j, sd + 11)
         const x = r.x0 + (i + 0.5 * (j & 1) + 0.2 + 0.6 * q(0)) * ROOM_GX
         const y = r.y0 + (j + 0.2 + 0.6 * q(1)) * ROOM_GY
-        if (x < r.x1 && near[at(x, y)] > 32) m.holes.push(...opening((u) => ({ x: x + u, y }), false, sd + 53 * i + 7 * j))
+        if (x < r.x1 && near[cellAt(m, x, y)] > 32) m.holes.push(...opening((u) => ({ x: x + u, y }), false, sd + 53 * i + 7 * j))
       }
     }
   }
@@ -430,24 +438,27 @@ function build(plan: LevelPlan): WallMap | null {
     carve(m, 0, WALL.PF, o, o.a + GROW, o.b + GROW)
     carve(m, 1, WALL.PB, o, o.a, o.b)
   }
-  // 旁邊的小窗：大部分只開在前層，看得到後層透亮的冰；有的整個融穿，看得到後面的岩壁。常常兩個連在一起
+}
+
+/** 旁邊的小窗（整片冰牆 w × t 公尺）：大部分只開在前層，看得到後層透亮的冰；有的整個融穿，看得到後面的岩壁。常常兩個連在一起 */
+function openWindows(m: WallMap, w: number, t: number, near: Float32Array, sd: number): void {
   const GX = 27
   const GY = 25
-  for (let j = 0; j * GY < y1 - y0; j++) {
-    for (let i = 0; i * GX < x1 - x0; i++) {
+  for (let j = 0; j * GY < t; j++) {
+    for (let i = 0; i * GX < w; i++) {
       const r = (k: number): number => hash2(i * 16 + k, j, sd + 5)
       if (r(0) > 0.7) continue
       const o: Hole = {
-        x: x0 + (i + 0.1 + 0.8 * r(1)) * GX, y: y0 + (j + 0.1 + 0.8 * r(2)) * GY, a: 4 + 9 * r(3) * r(3), b: 5 + 8 * r(4) * r(3),
+        x: m.x0 + (i + 0.1 + 0.8 * r(1)) * GX, y: m.y0 + (j + 0.1 + 0.8 * r(2)) * GY, a: 4 + 9 * r(3) * r(3), b: 5 + 8 * r(4) * r(3),
         rot: 0.9 * (r(5) - 0.5), seed: sd + 97 * i + j,
       }
-      const c = at(o.x, o.y)
+      const c = cellAt(m, o.x, o.y)
       // 離路線太近的不開（路線上的洞已經排好了）；太靠近別的洞的，一半的機會就讓它連過去
-      if (near[c] < 17 || (d[2 * c] < Math.max(o.a, o.b) + 1.2 && r(8) < 0.5)) continue
+      if (near[c] < 17 || (m.d[2 * c] < Math.max(o.a, o.b) + 1.2 && r(8) < 0.5)) continue
       const deep = r(9) < 0.25
-      const put = (w: Hole): void => {
-        carve(m, 0, WALL.PF, w, w.a, w.b)
-        if (deep) carve(m, 1, WALL.PB, w, Math.max(2.5, w.a - GROW), Math.max(2.5, w.b - GROW))
+      const put = (q: Hole): void => {
+        carve(m, 0, WALL.PF, q, q.a, q.b)
+        if (deep) carve(m, 1, WALL.PB, q, Math.max(2.5, q.a - GROW), Math.max(2.5, q.b - GROW))
       }
       put(o)
       if (r(10) < 0.45) {
@@ -456,43 +467,89 @@ function build(plan: LevelPlan): WallMap | null {
       }
     }
   }
-  // 融過的邊緣：大的起伏兩層一樣（洞的形狀才對得起來），前層再多融掉厚薄不一的一圈；小的缺口各自不一樣（上下拉長：冰柱、冰簾都是直的）
-  for (let k = 0; k < 2; k++) {
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
-        const at = 2 * (j * nx + i) + k
-        // 離邊緣越遠加得越少（一下子不加的話，冰面上會多一條線）
-        const w = Math.min(1, (CAP - Math.abs(d[at])) / 5)
-        if (w <= 0) continue
-        const X = x0 + i * h
-        const Y = y0 + j * h
-        let v = 4.6 * (vnoise2(X * 0.075, Y * 0.06, sd) - 0.5) + 2.4 * (vnoise2(X * 0.17, Y * 0.12, sd + 1) - 0.5) + 1.5 * (vnoise2(X * 0.36, Y * 0.24, sd + 2 + k) - 0.5)
-        if (k === 0) {
-          const g = vnoise2(X * 0.09, Y * 0.08, sd + 4)
-          v -= RING * g * g
-        }
-        d[at] += w * v
-      }
-    }
-  }
-  return m
 }
 
-const near1 = { p: { x: 0, y: 0 }, d2: 0 }
-const near2 = { p: { x: 0, y: 0 }, d2: 0 }
-function closest(ps: Stop[], x: number, y: number): { p: { x: number; y: number }; d2: number } {
-  const o = ps[0].ice ? near1 : near2
-  o.d2 = Infinity
-  for (let k = 0; k < ps.length; k++) {
-    const dx = ps[k].x - x
-    const dy = ps[k].y - y
-    const d2 = dx * dx + dy * dy
-    if (d2 < o.d2) {
-      o.d2 = d2
-      o.p = ps[k]
+/** 融過的邊緣：大的起伏兩層一樣（洞的形狀才對得起來），前層再多融掉厚薄不一的一圈；小的缺口各自不一樣（上下拉長：冰柱、冰簾都是直的） */
+function roughen(m: WallMap, sd: number): void {
+  const { x0, y0, h, nx, ny, d } = m
+  // 大的、中的起伏，兩層各自的小缺口，前層融掉的那一圈
+  const big = new VNoise()
+  const mid = new VNoise()
+  const bite = [new VNoise(), new VNoise()]
+  const ring = new VNoise()
+  for (let j = 0; j < ny; j++) {
+    const Y = y0 + j * h
+    big.row(Y * 0.06, sd)
+    mid.row(Y * 0.12, sd + 1)
+    bite[0].row(Y * 0.24, sd + 2)
+    bite[1].row(Y * 0.24, sd + 3)
+    ring.row(Y * 0.08, sd + 4)
+    for (let i = 0; i < nx; i++) {
+      const at = 2 * (j * nx + i)
+      // 離邊緣越遠加得越少（一下子不加的話，冰面上會多一條線）
+      const w0 = Math.min(1, (CAP - Math.abs(d[at])) / 5)
+      const w1 = Math.min(1, (CAP - Math.abs(d[at + 1])) / 5)
+      if (w0 <= 0 && w1 <= 0) continue
+      const X = x0 + i * h
+      const v = 4.6 * (big.along(X * 0.075) - 0.5) + 2.4 * (mid.along(X * 0.17) - 0.5)
+      if (w0 > 0) {
+        const g = ring.along(X * 0.09)
+        d[at] += w0 * (v + 1.5 * (bite[0].along(X * 0.36) - 0.5) - RING * g * g)
+      }
+      if (w1 > 0) d[at + 1] += w1 * (v + 1.5 * (bite[1].along(X * 0.36) - 0.5))
     }
   }
-  return o
+}
+
+const RUN = 16
+/**
+ * 找離 (x, y) 最近的是哪一點。路線上連著的 RUN 點先圍一個範圍，整段都太遠的直接跳過：
+ * 一格一格問的時候，上一格最近的那一點通常就差不多近，拿它當「多遠算太遠」，大部分的點都不用看
+ */
+class Nearest {
+  private readonly ps: Stop[]
+  /** 每一段的範圍：左、右、下、上 */
+  private readonly box: Float64Array
+  /** 最近的那一點、多遠（平方）；find 以後才有 */
+  p: Stop
+  d2 = Infinity
+
+  constructor(ps: Stop[]) {
+    this.ps = ps
+    this.p = ps[0]
+    this.box = new Float64Array(4 * Math.ceil(ps.length / RUN))
+    for (let k = 0, o = 0; k < ps.length; k += RUN, o += 4) {
+      const run = ps.slice(k, k + RUN)
+      this.box[o] = Math.min(...run.map((p) => p.x))
+      this.box[o + 1] = Math.max(...run.map((p) => p.x))
+      this.box[o + 2] = Math.min(...run.map((p) => p.y))
+      this.box[o + 3] = Math.max(...run.map((p) => p.y))
+    }
+  }
+
+  find(x: number, y: number): this {
+    const { ps, box } = this
+    const px = this.p.x - x
+    const py = this.p.y - y
+    const far = px * px + py * py
+    this.d2 = Infinity
+    for (let k = 0, o = 0; k < ps.length; k += RUN, o += 4) {
+      const bx = Math.max(0, box[o] - x, x - box[o + 1])
+      const by = Math.max(0, box[o + 2] - y, y - box[o + 3])
+      const b2 = bx * bx + by * by
+      if (b2 > far || b2 >= this.d2) continue
+      for (let n = k; n < k + RUN && n < ps.length; n++) {
+        const dx = ps[n].x - x
+        const dy = ps[n].y - y
+        const d2 = dx * dx + dy * dy
+        if (d2 < this.d2) {
+          this.d2 = d2
+          this.p = ps[n]
+        }
+      }
+    }
+    return this
+  }
 }
 
 /** 兩層的視差平均：路線上的 1 公尺在畫面上大約是這麼多公尺 */
@@ -794,7 +851,7 @@ function wallCols(E: EnvFrame, SW: number): void {
 
 /**
  * 把冰牆疊到第 j 列的取樣點上（整列一起算：高度、花紋的第幾列整列都一樣）。
- * F、B：每一格中心離前層、後層的洞緣幾公尺（wallAt；斜率照左右、上下鄰居算）；lamp：每一格的探照燈（從後面照過來）；vig：這一列每一格畫面四周的暗
+ * F、B：每一格中心離前層、後層的洞緣幾公尺（wallAt；斜率照左右、上下鄰居算）；lamp：每一格的探照燈（從後面照過來）；vig：每一格畫面四周的暗
  */
 export function wallOver(E: EnvFrame, f: Field, j: number, F: Float32Array, B: Float32Array, lamp: Float32Array, vig: Float32Array): void {
   const { W, H, SW, so, sv, sm } = f
@@ -836,7 +893,7 @@ export function wallOver(E: EnvFrame, f: Field, j: number, F: Float32Array, B: F
     // 前層後面是後層的洞（通道）的話暗一點：隔著冰隱約看得出通道
     const front = lum * (0.78 + 0.22 * clamp01(0.5 + 0.25 * db))
     const glow = lamp[q] * LAMP
-    const vg = vig[i]
+    const vg = vig[q]
     const k0 = j * SY * SW + i * SX
     const slack = (Math.abs(fx) * (SX / 2) + Math.abs(fy) * (SY / 2)) * mps
     if (df - slack > FE) {

@@ -8,9 +8,9 @@
  * 跟船上的警示圖標（marks.ts）一樣是疊在畫面上的 DOM（儀表，不屬於世界，畫質、密度不影響）；
  * 位置照船的中間往下（世界的方向，不跟著船翹），每一格換算成畫面的位置。值變了才碰 DOM
  */
-import { toWorld } from '../core/sub'
 import type { World } from '../core/world'
-import { type Box, toScreen } from './marks'
+import { BELOW, type Box, Pin } from './marks'
+import { State } from './rune'
 import { h } from './stage'
 
 /** 海流多快（公尺／秒）才出現、慢到多少才消失（中間不變：海流一陣一陣的，不會一直閃） */
@@ -21,33 +21,24 @@ const LV = [3, 6]
 const LV_PAD = 0.4
 /** 水流平滑多久（秒）：圖標不要跟著一陣一陣的海流抖 */
 const TAU = 0.6
-/** 標在船中間往下幾公尺（龍骨底下，避開破洞的 /!\） */
-const BELOW = 10
 /** 方向轉了幾度以上才改（少碰 DOM） */
 const DEG_STEP = 4
 
-const tmp = { x: 0, y: 0 }
-const scr = { x: 0, y: 0 }
+/** class：幾個箭頭（0 = 藏起來） */
+const CLS = ['off', 'l1', 'l2', 'l3']
 
 export class FlowMark {
-  readonly el: HTMLElement
-  private arrow: HTMLElement
+  private readonly arrow = h('b', {}, h('i', {}, '≈'), h('i', {}, '›'), h('i', {}, '›'), h('i', {}, '›'))
+  readonly el = h('div', { class: 'flow off', 'aria-hidden': 'true' }, this.arrow)
+  private readonly st = new State(this.el, 'flow', 'off')
+  private readonly pin = new Pin(this.el)
   // 平滑過的水流（公尺／秒）、上一次的時間（世界的秒）
   private fx = 0
   private fy = 0
   private lastT = -1
-  // 上一次寫進 DOM 的
   private lv = 0
-  private cls = ''
+  /** 上一次寫進 DOM 的方向 */
   private deg = NaN
-  private px = NaN
-  private py = NaN
-
-  constructor() {
-    this.arrow = h('b', {}, h('i', {}, '≈'), h('i', {}, '›'), h('i', {}, '›'), h('i', {}, '›'))
-    this.el = h('div', { class: 'flow off', 'aria-hidden': 'true' }, this.arrow)
-    this.cls = 'flow off'
-  }
 
   update(w: World, box: Box): void {
     const lv0 = w.level
@@ -57,7 +48,7 @@ export class FlowMark {
       this.lastT = -1
       this.fx = this.fy = 0
       this.lv = 0
-      this.setCls('flow off')
+      this.st.set('off')
       return
     }
     // 平滑：時間倒回去（重來）就從頭算；暫停的時候 dt = 0，不變
@@ -82,7 +73,7 @@ export class FlowMark {
       while (lv > 1 && s < LV[lv - 2] - LV_PAD) lv--
     }
     this.lv = lv
-    this.setCls(lv === 0 ? 'flow off' : `flow l${lv}`)
+    this.st.set(CLS[lv])
     if (lv === 0) return
     // 方向：畫面的 y 往下，所以 y 反過來
     const deg = Math.round((Math.atan2(-this.fy, this.fx) * 180) / Math.PI / DEG_STEP) * DEG_STEP
@@ -90,17 +81,6 @@ export class FlowMark {
       this.deg = deg
       this.arrow.style.transform = `translate(-50%, -50%) rotate(${deg}deg)`
     }
-    toWorld(w.pose(), 0, 0, tmp)
-    toScreen(w, box, tmp.x, tmp.y - BELOW, scr)
-    if (scr.x === this.px && scr.y === this.py) return
-    this.px = scr.x
-    this.py = scr.y
-    this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
-  }
-
-  private setCls(c: string): void {
-    if (c === this.cls) return
-    this.cls = c
-    this.el.className = c
+    this.pin.beside(w, box, 0, -BELOW)
   }
 }

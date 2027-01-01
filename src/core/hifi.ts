@@ -57,7 +57,7 @@ const BRAILLE_R = 0.19
 const BRAILLE_BIT = [0, 3, 1, 4, 2, 5, 6, 7]
 
 /** 2 × 4 的圖樣（第 s 位 = 第 s 個取樣點亮）→ 點字 */
-export function brailleChar(p: number): string {
+function brailleChar(p: number): string {
   let bits = 0
   for (let s = 0; s < SN; s++) if (p & (1 << s)) bits |= 1 << BRAILLE_BIT[s]
   return String.fromCharCode(0x2800 + bits)
@@ -118,13 +118,12 @@ export const DOTS0 = GLYPHS.length - 1
 export const DOT_GAIN = 1.15
 export const DOT_ROUND = 0.35
 const dotSize = (v: number): number => Math.min(DOTS - 1, Math.trunc(Math.sqrt(Math.min(1, v * DOT_GAIN)) * (DOTS - 1) + DOT_ROUND))
-const halfKey = (a: number, b: number): string => `half${a}-${b}`
 for (let a = 0; a < HALF_R.length; a++) for (let b = 0; b < HALF_R.length; b++) {
   if (a + b === 0) continue
   const dots: [number, number, number][] = []
   if (a > 0) dots.push([0.5, 0.25, HALF_R[a]])
   if (b > 0) dots.push([0.5, 0.75, HALF_R[b]])
-  addGlyph(halfKey(a, b), { ch: a + b > 7 ? '8' : a + b > 3 ? ':' : '.', proc: { dots } })
+  addGlyph(`half${a}-${b}`, { ch: a + b > 7 ? '8' : a + b > 3 ? ':' : '.', proc: { dots } })
 }
 
 /**
@@ -488,8 +487,9 @@ export class HiStyle {
   }
 
   /** 第 (i, j) 格用畫風 skin 畫：顏色照亮度的平方平均（亮的那幾個取樣點決定）。圓點的公式 glsl.ts 的 CELL_FRAG 也有一份 */
-  private paintAlt(f: Field, pal: Uint8Array, skin: number, i: number, j: number, q: number, set: (q: number, g: number, mt: number, r: number, gg: number, b: number, k: number) => void): void {
+  private paintAlt(f: Field, skin: number, i: number, j: number, q: number): void {
     const { SW, sv, sm } = f
+    const { pal } = this
     const base = j * SY * SW + i * SX
     const mt = f.mat[q] & 0x7f
     let r = 0
@@ -517,17 +517,17 @@ export class HiStyle {
     b /= ws
     if (skin === SKIN.HALFTONE) {
       const c = dotSize(top) * DOTS + dotSize(bot)
-      set(q, c === 0 ? 0 : DOTS0 + c, mt, r, g, b, c === 0 ? 0 : 0.42 + 0.58 * Math.min(1, vm) ** 0.6)
+      this.set(q, c === 0 ? 0 : DOTS0 + c, mt, r, g, b, c === 0 ? 0 : 0.42 + 0.58 * Math.min(1, vm) ** 0.6)
       return
     }
     if (skin === SKIN.RUNES) {
       // 異文：照亮度挑差不多濃的字，每一格各自慢慢換字（像在唸什麼）
       const v = 0.5 * (vm + (top + bot) / 2)
-      if (v < 0.035) return set(q, 0, mt, 0, 0, 0, 0)
+      if (v < 0.035) return this.set(q, 0, mt, 0, 0, 0, 0)
       const h = hash2(i, j, 911)
       const slot = Math.floor(f.altT * (0.35 + 0.9 * h) + 17 * h)
       const c = Math.min(1, v) ** 0.8 * (RUNES - 1) + (hash2(i + 977 * slot, j, 912) - 0.5) * 11
-      set(q, this.altRune[Math.max(0, Math.min(RUNES - 1, Math.round(c)))], mt, r, g, b, edgeTone(Math.min(1.1, v * 1.25)))
+      this.set(q, this.altRune[Math.max(0, Math.min(RUNES - 1, Math.round(c)))], mt, r, g, b, edgeTone(Math.min(1.1, v * 1.25)))
       return
     }
     // 點字、方塊：每個取樣點一個點，亮哪幾個照抖色
@@ -542,12 +542,7 @@ export class HiStyle {
       vs += v
       on++
     }
-    set(q, p === 0 ? 0 : this.altPat[skin === SKIN.BLOCKS ? 1 : 0][p], mt, r, g, b, p === 0 ? 0 : 0.45 + 0.55 * Math.min(1, vs / on) ** 0.6)
-  }
-
-  /** 亮度 v 的格子要畫的亮度字（GLYPHS 的第幾個） */
-  rampGlyph(v: number): number {
-    return this.rampG[Math.min(RES, Math.max(0, Math.trunc((v * RES) / VMAX)))]
+    this.set(q, p === 0 ? 0 : this.altPat[skin === SKIN.BLOCKS ? 1 : 0][p], mt, r, g, b, p === 0 ? 0 : 0.45 + 0.55 * Math.min(1, vs / on) ** 0.6)
   }
 
   /** 形狀 t（SN 個區域該有多少墨水）最像哪個字（GLYPHS 的第幾個） */
@@ -581,264 +576,249 @@ export class HiStyle {
     return best
   }
 
-  /** 亮度 v 的地方，整格一樣的話該有多少墨水（照亮度字的表；最濃的亮度字 = 1） */
-  private inkAt(v: number): number {
-    return this.inkCurve[Math.min(RES, Math.max(0, Math.trunc((v * RES) / VMAX)))]
-  }
+  // ── 把 Field 換成字、上色 ────────────────────────────────────────
+  // 這一格畫面：寫到哪裡、每種東西的顏色（MAT 順序，RGB）、灰階、單色（paint() 一開始填好）
+  private out!: HiFrame
+  private pal!: Uint8Array
+  private gray = false
+  private mono = false
 
-
-  /**
-   * 把 Field 換成字、上色。pal：每種東西的顏色（MAT 順序，RGB）
-   */
+  /** pal：每種東西的顏色（MAT 順序，RGB） */
   paint(f: Field, pal: Uint8Array, look: HiLook, out: HiFrame): void {
-    const { W, H, SW, sv, sm, val, mat, glyph, solid, edge, alt } = f
-    const { rampG, rampB, inkOf, t, v, m } = this
+    const { W, H, SW, val, mat, alt, glyph, edge, solid } = f
+    const { rampG, rampB } = this
+    const sc = RES / VMAX
+    this.out = out
+    this.pal = pal
+    this.gray = look === 'gray'
+    this.mono = look === 'mono'
     const pattern = this.preset.kind === 'pattern'
     const duo = this.preset.kind === 'duo'
     out.bgOn = duo
-    const gray = look === 'gray'
-    const mono = look === 'mono'
-    const obg = out.bg
-    const og = out.glyph
-    const orgb = out.rgb
-    const om = out.mat
-    const ol = out.light
-    const sc = RES / VMAX
-    const set = (q: number, g: number, mt: number, r: number, gg: number, b: number, k: number): void => {
-      og[q] = g
-      om[q] = mt
-      if (mono) {
-        orgb[3 * q] = orgb[3 * q + 1] = orgb[3 * q + 2] = 229
-        k = 0.9
-      } else if (gray) {
-        orgb[3 * q] = orgb[3 * q + 1] = orgb[3 * q + 2] = Math.min(255, 255 * k)
-      } else {
-        orgb[3 * q] = Math.min(255, r * k)
-        orgb[3 * q + 1] = Math.min(255, gg * k)
-        orgb[3 * q + 2] = Math.min(255, b * k)
-      }
-      ol[q] = Math.min(1.5, inkOf[g] * k)
-    }
     for (let j = 0, q = 0; j < H; j++) {
       for (let i = 0; i < W; i++, q++) {
         if (alt !== null && alt[q] !== 0) {
-          if (duo) obg[3 * q] = obg[3 * q + 1] = obg[3 * q + 2] = 0
-          this.paintAlt(f, pal, alt[q], i, j, q, set)
+          if (duo) out.bg[3 * q] = out.bg[3 * q + 1] = out.bg[3 * q + 2] = 0
+          this.paintAlt(f, alt[q], i, j, q)
           continue
         }
         const base = j * SY * SW + i * SX
         const mt = mat[q] & 0x7f
-        const pr = pal[3 * mt]
-        const pg = pal[3 * mt + 1]
-        const pb = pal[3 * mt + 2]
-        const vq = val[q]
-        if (duo) {
-          // 雙色字（GPU 版是 glsl.ts 的 cell，公式要一樣）：背景是暗的那群取樣點，字是亮的那群
-          let p = 0 // 亮的是哪幾個取樣點
-          let hi = 0
-          let n = 0
-          let vs = 0
-          let r = 0
-          let gg = 0
-          let b = 0
-          let bk = 0 // 背景的亮度（壓到 DUO_BG 倍、最多 DUO_BG_MAX）
-          let br = pr // 背景的顏色（跟字一樣是 0～255 的調色盤）
-          let bgc = pg
-          let bb = pb
-          if (!edge[q]) {
-            // 整格差不多一樣：整格都是背景，顏色跟字一樣（最亮的取樣點的），亮度照平均（不用一個一個取樣點看，大部分的格子是這種）
-            bk = Math.min(DUO_BG_MAX, DUO_BG * Math.max(0, vq))
-          } else {
-            // 細分的格子：照最亮、最暗的中間切成亮、暗兩群
-            let lo = Infinity
-            hi = -Infinity
-            for (let s = 0; s < SN; s++) {
-              const x = sv[base + (s >> 1) * SW + (s & 1)]
-              if (x < lo) lo = x
-              if (x > hi) hi = x
-            }
-            const th = 0.5 * (lo + hi)
-            let dv = 0
-            let dn = 0
-            let dr = 0
-            let dg = 0
-            let db = 0
-            for (let s = 0; s < SN; s++) {
-              const k = base + (s >> 1) * SW + (s & 1)
-              const x = sv[k]
-              const ms = sm[k] & 0x7f
-              if (x > th) {
-                p |= 1 << s
-                n++
-                vs += x
-                r += pal[3 * ms]
-                gg += pal[3 * ms + 1]
-                b += pal[3 * ms + 2]
-              } else {
-                // 背景的顏色是暗的那群照亮度加權的平均（亮的取樣點顏色比較準）
-                const xv = Math.max(0, x)
-                dv += xv
-                dn++
-                dr += pal[3 * ms] * xv
-                dg += pal[3 * ms + 1] * xv
-                db += pal[3 * ms + 2] * xv
-              }
-            }
-            bk = Math.min(DUO_BG_MAX, (DUO_BG * dv) / dn)
-            if (dv > 0) {
-              br = dr / dv
-              bgc = dg / dv
-              bb = db / dv
-            } else br = bgc = bb = 0
-          }
-          if (mono || gray) obg[3 * q] = obg[3 * q + 1] = obg[3 * q + 2] = (mono ? 229 : 255) * bk
-          else {
-            obg[3 * q] = Math.min(255, br * bk)
-            obg[3 * q + 1] = Math.min(255, bgc * bk)
-            obg[3 * q + 2] = Math.min(255, bb * bk)
-          }
-          // 指定的字（泡泡、魚）跟 ASCII 70 階一樣
-          const fixed = glyph[q]
-          if (fixed) {
-            const g = glyphOfCode(fixed)
-            if (g > 0) {
-              if (!edge[q]) {
-                for (let s = 0; s < SN; s++) hi = Math.max(hi, sv[base + (s >> 1) * SW + (s & 1)])
-              }
-              set(q, g, mt, pr, pg, pb, edgeTone(Math.max(vq, Math.max(0, hi) * 0.8)))
-              continue
-            }
-          }
-          // 亮的那群：哪幾個取樣點亮 → 查表挑字（墨水落在那幾個區域），顏色、亮度是那幾個的平均
-          if (p !== 0) {
-            set(q, this.pat![p], mt, r / n, gg / n, b / n, edgeTone(vs / n))
-            continue
-          }
-          // 整格差不多一樣（或亮、暗分不出來）：照亮度挑，跟 ASCII 70 階一樣，下面鋪著背景
-          const mm = Math.min(RES, Math.max(0, Math.trunc(vq * sc)))
-          let g = rampG[mm]
-          let k = rampB[mm]
-          if (g === 0 && solid[q] && vq > 0) {
-            g = this.firstInk
-            k = 0.3
-          }
-          set(q, g, mt, pr, pg, pb, k)
-          continue
-        }
-        // 指定的字（泡泡、魚）照原本的畫，亮度照格子裡最亮的取樣點
-        const fixed = glyph[q]
-        if (fixed && !pattern) {
-          const g = glyphOfCode(fixed)
-          if (g > 0) {
-            let hi = 0
-            for (let s = 0; s < SN; s++) {
-              const x = sv[base + (s >> 1) * SW + (s & 1)]
-              if (x > hi) hi = x
-            }
-            set(q, g, mt, pr, pg, pb, edgeTone(Math.max(vq, hi * 0.8)))
-            continue
-          }
-        }
         if (pattern) {
-          // 每一格 2 × 4 個點，亮哪幾個照抖色
-          let p = 0
-          let on = 0
-          let vs = 0
-          let r = 0
-          let gg = 0
-          let b = 0
-          for (let s = 0; s < SN; s++) {
-            const k = base + (s >> 1) * SW + (s & 1)
-            const vv = sv[k]
-            const x = 2 * i + (s % SX)
-            const y = 4 * j + ((s / SX) | 0)
-            const thr = (BAYER[(y & 3) * 4 + (x & 3)] + 0.5) / 16
-            if (Math.min(1, vv * PATTERN_GAIN) <= thr) continue
-            p |= 1 << s
-            on++
-            vs += vv
-            const ms = sm[k] & 0x7f
-            r += pal[3 * ms]
-            gg += pal[3 * ms + 1]
-            b += pal[3 * ms + 2]
-          }
-          if (p === 0) {
-            if (solid[q] && vq > 0) {
-              // 實心的東西再暗也畫一個點（最亮的那個取樣點）
-              let bs = 0
-              let bv = -1
-              for (let s = 0; s < SN; s++) {
-                const vv = sv[base + (s >> 1) * SW + (s & 1)]
-                if (vv > bv) {
-                  bv = vv
-                  bs = s
-                }
-              }
-              set(q, this.pat![1 << bs], mt, pr, pg, pb, 0.3)
-            } else set(q, 0, mt, 0, 0, 0, 0)
+          this.paintDots(f, q, base, mt, i, j)
+          continue
+        }
+        if (edge[q] !== 0) {
+          if (!duo) {
+            this.paintChar(f, q, base, mt)
             continue
           }
-          const vm = vs / on
-          set(q, this.pat![p], mt, r / on, gg / on, b / on, 0.45 + 0.55 * Math.min(1, vm) ** 0.6)
-          continue
+          if (this.paintDuo(f, q, base, mt)) continue
+        } else if (duo) this.back(q, pal[3 * mt], pal[3 * mt + 1], pal[3 * mt + 2], Math.min(DUO_BG_MAX, DUO_BG * Math.max(0, val[q])))
+        if (glyph[q] !== 0 && this.fixed(f, q, base, mt)) continue
+        // 整格差不多一樣（大部分的格子是這種，所以直接寫在這裡：每一層呼叫都多花時間）：照亮度挑字
+        const m = Math.min(RES, Math.max(0, Math.trunc(val[q] * sc)))
+        let g = rampG[m]
+        let k = rampB[m]
+        if (g === 0 && solid[q] && val[q] > 0) {
+          g = this.firstInk
+          k = 0.3
         }
-        if (!edge[q]) {
-          // 整格差不多一樣：照亮度挑
-          const mm = Math.min(RES, Math.max(0, Math.trunc(vq * sc)))
-          let g = rampG[mm]
-          let k = rampB[mm]
-          if (g === 0 && solid[q] && vq > 0) {
-            g = this.firstInk
-            k = 0.3
-          }
-          set(q, g, mt, pr, pg, pb, k)
-          continue
-        }
-        // 細分的格子：2 × 4 個取樣點排成的形狀 → 最像的字
-        let M = 0
-        for (let s = 0; s < SN; s++) {
-          const k = base + (s >> 1) * SW + (s & 1)
-          v[s] = sv[k]
-          m[s] = sm[k] & 0x7f
-          t[s] = this.inkAt(v[s])
-          if (t[s] > M) M = t[s]
-        }
-        if (M <= 0) {
-          set(q, 0, mt, 0, 0, 0, 0)
-          continue
-        }
-        for (let s = 0; s < SN; s++) t[s] = M * (t[s] / M) ** CONTRAST
-        const k = this.nearest(t)
-        const g = this.shapeG[k]
-        if (g === 0) {
-          if (solid[q] && vq > 0) set(q, this.firstInk, mt, pr, pg, pb, 0.3)
-          else set(q, 0, mt, 0, 0, 0, 0)
-          continue
-        }
-        // 顏色、亮度：字的墨水落在哪幾個取樣點，就用那幾個的；材質（光暈的顏色）是墨水最多、最亮的那個取樣點的
-        const d0 = k * SN
-        let ws = 0
-        let vs = 0
-        let r = 0
-        let gg = 0
-        let b = 0
-        let best = 0
-        let bw = -1
-        for (let s = 0; s < SN; s++) {
-          const w = this.shapeD[d0 + s] + 1e-3
-          ws += w
-          vs += w * v[s]
-          const ms = m[s]
-          r += w * pal[3 * ms]
-          gg += w * pal[3 * ms + 1]
-          b += w * pal[3 * ms + 2]
-          if (w * v[s] > bw) {
-            bw = w * v[s]
-            best = s
-          }
-        }
-        set(q, g, m[best], r / ws, gg / ws, b / ws, edgeTone(vs / ws))
+        this.set(q, g, mt, pal[3 * mt], pal[3 * mt + 1], pal[3 * mt + 2], k)
       }
     }
+  }
+
+  /** 第 q 格畫字 g：顏色 (r, gg, b) 乘 k，mt 是哪一種材質（光暈用） */
+  private set(q: number, g: number, mt: number, r: number, gg: number, b: number, k: number): void {
+    const { rgb, glyph, mat, light } = this.out
+    glyph[q] = g
+    mat[q] = mt
+    if (this.mono) {
+      rgb[3 * q] = rgb[3 * q + 1] = rgb[3 * q + 2] = 229
+      k = 0.9
+    } else if (this.gray) {
+      rgb[3 * q] = rgb[3 * q + 1] = rgb[3 * q + 2] = Math.min(255, 255 * k)
+    } else {
+      rgb[3 * q] = Math.min(255, r * k)
+      rgb[3 * q + 1] = Math.min(255, gg * k)
+      rgb[3 * q + 2] = Math.min(255, b * k)
+    }
+    light[q] = Math.min(1.5, this.inkOf[g] * k)
+  }
+
+  /** 用材質本來的顏色 */
+  private tint(q: number, g: number, mt: number, k: number): void {
+    const { pal } = this
+    this.set(q, g, mt, pal[3 * mt], pal[3 * mt + 1], pal[3 * mt + 2], k)
+  }
+
+  /** 指定的字（泡泡、魚；f.glyph[q] 不是 0 才叫）照原本的畫，亮度照格子裡最亮的取樣點。沒有這個字的話回傳 false */
+  private fixed(f: Field, q: number, base: number, mt: number): boolean {
+    const g = glyphOfCode(f.glyph[q])
+    if (g <= 0) return false
+    const { SW, sv } = f
+    let hi = 0
+    for (let s = 0; s < SN; s++) {
+      const x = sv[base + (s >> 1) * SW + (s & 1)]
+      if (x > hi) hi = x
+    }
+    this.tint(q, g, mt, edgeTone(Math.max(f.val[q], hi * 0.8)))
+    return true
+  }
+
+  /** 雙色字第 q 格的背景：顏色 (r, g, b) 乘 k */
+  private back(q: number, r: number, g: number, b: number, k: number): void {
+    const o = this.out.bg
+    if (this.mono || this.gray) o[3 * q] = o[3 * q + 1] = o[3 * q + 2] = (this.mono ? 229 : 255) * k
+    else {
+      o[3 * q] = Math.min(255, r * k)
+      o[3 * q + 1] = Math.min(255, g * k)
+      o[3 * q + 2] = Math.min(255, b * k)
+    }
+  }
+
+  /**
+   * 雙色字、細分的格子（GPU 版是 glsl.ts 的 cell，公式要一樣）：照最亮、最暗的中間切成兩群，
+   * 背景是暗的那群取樣點，字是亮的那群。分不出來的話只有背景，回傳 false（字照亮度挑）
+   */
+  private paintDuo(f: Field, q: number, base: number, mt: number): boolean {
+    const { SW, sv, sm } = f
+    const { pal } = this
+    let lo = Infinity
+    let hi = -Infinity
+    for (let s = 0; s < SN; s++) {
+      const x = sv[base + (s >> 1) * SW + (s & 1)]
+      if (x < lo) lo = x
+      if (x > hi) hi = x
+    }
+    const th = 0.5 * (lo + hi)
+    // 亮的：哪幾個、幾個、亮度和顏色加起來；暗的一樣
+    let p = 0
+    let n = 0
+    let vs = 0
+    let r = 0
+    let g = 0
+    let b = 0
+    let dn = 0
+    let dv = 0
+    let dr = 0
+    let dg = 0
+    let db = 0
+    for (let s = 0; s < SN; s++) {
+      const k = base + (s >> 1) * SW + (s & 1)
+      const x = sv[k]
+      const ms = sm[k] & 0x7f
+      if (x > th) {
+        p |= 1 << s
+        n++
+        vs += x
+        r += pal[3 * ms]
+        g += pal[3 * ms + 1]
+        b += pal[3 * ms + 2]
+      } else {
+        // 背景的顏色是暗的那群照亮度加權的平均（亮的取樣點顏色比較準）
+        const xv = Math.max(0, x)
+        dn++
+        dv += xv
+        dr += pal[3 * ms] * xv
+        dg += pal[3 * ms + 1] * xv
+        db += pal[3 * ms + 2] * xv
+      }
+    }
+    const w = dv || 1
+    this.back(q, dr / w, dg / w, db / w, Math.min(DUO_BG_MAX, (DUO_BG * dv) / dn))
+    if (p === 0) return false
+    // 亮的那群：哪幾個取樣點亮 → 查表挑字（墨水落在那幾個區域），顏色、亮度是那幾個的平均
+    if (f.glyph[q] === 0 || !this.fixed(f, q, base, mt)) this.set(q, this.pat![p], mt, r / n, g / n, b / n, edgeTone(vs / n))
+    return true
+  }
+
+  /** 點字、方塊：每一格 2 × 4 個點，亮哪幾個照抖色 */
+  private paintDots(f: Field, q: number, base: number, mt: number, i: number, j: number): void {
+    const { SW, sv, sm } = f
+    const { pal } = this
+    const pat = this.pat!
+    let p = 0
+    let on = 0
+    let vs = 0
+    let r = 0
+    let gg = 0
+    let b = 0
+    let bs = 0 // 最亮的是哪一個取樣點
+    let bv = -1
+    for (let s = 0; s < SN; s++) {
+      const k = base + (s >> 1) * SW + (s & 1)
+      const vv = sv[k]
+      if (vv > bv) {
+        bv = vv
+        bs = s
+      }
+      const thr = (BAYER[((4 * j + (s >> 1)) & 3) * 4 + ((2 * i + (s & 1)) & 3)] + 0.5) / 16
+      if (Math.min(1, vv * PATTERN_GAIN) <= thr) continue
+      p |= 1 << s
+      on++
+      vs += vv
+      const ms = sm[k] & 0x7f
+      r += pal[3 * ms]
+      gg += pal[3 * ms + 1]
+      b += pal[3 * ms + 2]
+    }
+    if (p !== 0) this.set(q, pat[p], mt, r / on, gg / on, b / on, 0.45 + 0.55 * Math.min(1, vs / on) ** 0.6)
+    // 實心的東西再暗也畫一個點（最亮的那個取樣點）
+    else if (f.solid[q] && f.val[q] > 0) this.tint(q, pat[1 << bs], mt, 0.3)
+    else this.set(q, 0, mt, 0, 0, 0, 0)
+  }
+
+  /** ASCII、擴充字元：細分的格子挑形狀最像的字 */
+  private paintChar(f: Field, q: number, base: number, mt: number): void {
+    if (f.glyph[q] !== 0 && this.fixed(f, q, base, mt)) return
+    const { SW, sv, sm } = f
+    const { t, v, m, pal, inkCurve, shapeD } = this
+    // 2 × 4 個取樣點排成的形狀：每個區域該有多少墨水（照亮度字的表；最濃的亮度字 = 1）
+    let M = 0
+    for (let s = 0; s < SN; s++) {
+      const k = base + (s >> 1) * SW + (s & 1)
+      v[s] = sv[k]
+      m[s] = sm[k] & 0x7f
+      t[s] = inkCurve[Math.min(RES, Math.max(0, Math.trunc((v[s] * RES) / VMAX)))]
+      if (t[s] > M) M = t[s]
+    }
+    if (M <= 0) {
+      this.set(q, 0, mt, 0, 0, 0, 0)
+      return
+    }
+    for (let s = 0; s < SN; s++) t[s] = M * (t[s] / M) ** CONTRAST
+    const k = this.nearest(t)
+    const g = this.shapeG[k]
+    if (g === 0) {
+      // 沒有字：實心的東西再暗也畫最淡的那個字
+      if (f.solid[q] && f.val[q] > 0) this.tint(q, this.firstInk, mt, 0.3)
+      else this.set(q, 0, mt, 0, 0, 0, 0)
+      return
+    }
+    // 顏色、亮度：字的墨水落在哪幾個取樣點，就用那幾個的；材質（光暈的顏色）是墨水最多、最亮的那個取樣點的
+    const d0 = k * SN
+    let ws = 0
+    let vs = 0
+    let r = 0
+    let gg = 0
+    let b = 0
+    let best = 0
+    let bw = -1
+    for (let s = 0; s < SN; s++) {
+      const w = shapeD[d0 + s] + 1e-3
+      ws += w
+      vs += w * v[s]
+      const ms = m[s]
+      r += w * pal[3 * ms]
+      gg += w * pal[3 * ms + 1]
+      b += w * pal[3 * ms + 2]
+      if (w * v[s] > bw) {
+        bw = w * v[s]
+        best = s
+      }
+    }
+    this.set(q, g, m[best], r / ws, gg / ws, b / ws, edgeTone(vs / ws))
   }
 }

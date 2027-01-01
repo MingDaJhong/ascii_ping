@@ -23,20 +23,18 @@
  * 使用者說畫風差太多。明暗要拉得開（皺摺凹處接近全黑）：字母比點字粗，中間的灰會糊成一片。
  * 一樣是三種光：探照燈照到的布和皮、自己發的光（很暗的一層，關了燈看得到輪廓；眼睛）、聲納掃過去的回波（eyeskin.ts 的 BeastSkin）
  */
-import { type Field, OBJ, SY } from '../field'
+import { type Field, OBJ, SX, SY } from '../field'
 import { MAT } from '../grid'
-import { clamp, hash1, smoothstep, VNoise } from '../noise'
+import { clamp, hash1, mix, smoothstep, TAU, VNoise } from '../noise'
 import type { World } from '../world'
 import { BeastSkin, type Bounds } from './eyeskin'
-import { FEUD, fallX, fallY, gulped, loosed } from './feud'
+import { FEUD, fallX, fallY, gulped } from './feud'
 import { GEM, type Gem, SOB_T } from './gem'
 import { ACT, LIES, LORD, type Lord, RING_N } from './lord'
 import { ARMS, girth, KNOTS, knotAt } from './lordarm'
 import { FC, FOLD, FR, HC, HEM_S, HOOD0, HR, LIP, type LordCloth, NVERT, REST, UNDER, WARP } from './lordcloth'
 import { BODY_MID } from './plan'
 
-const TAU = Math.PI * 2
-const mix = (a: number, b: number, k: number): number => a + (b - a) * k
 
 /** 一條幾個點：斗篷裡面的、露在外面的 */
 const NIN = 10
@@ -332,7 +330,7 @@ export class LordPose implements Bounds {
     // 媽媽圍過來了幾秒：認出牠，從墜子開始一顆一顆睜開；斷掉幾秒了、整條鬆開幾成
     const know = L.foe ? t - L.feudT - FEUD.RING - 0.2 : -Infinity
     const fell = Number.isNaN(L.dropX) ? 0 : t - L.dropT
-    const off = loosed(fell)
+    const off = smoothstep(0, 0.35, fell)
     for (let k = 0; k < 2 * CHAIN; k++) {
       // 掛在兜帽外面，從脖子兩邊垂下來
       const n = CHAIN - 1 - (k % CHAIN) // 離墜子第幾顆
@@ -489,13 +487,23 @@ export class LordPose implements Bounds {
    * 鑽出下襬以後照 lordarm.ts 算好的樣子（在水裡拖的繩子）。吸盤在裡面、底下那一面，伸向船的那兩條朝著船
    */
   private tentacle(L: Lord, C: LordCloth, n: number, fade: number, fresh: boolean): void {
-    const { px, py, pz, pk, pr, wx, wy, wz, v } = this
-    const [, w0, , far] = ARMS[n]
-    // ── 斗篷裡面 ──
-    const { guide: G, guideN: N, core, arms: S } = C
-    let x = 0
-    let y = 0
-    let z = 0
+    const { px, py, pz, pr, v } = this
+    this.tuck(C, n)
+    this.trail(L, C, n)
+    if (fresh) for (let q = 0; q < NP - 1; q++) C.drape(px[q], py[q], pz[q], pr[q], px[q + 1], py[q + 1], pz[q + 1], pr[q + 1], q < NIN)
+    for (let q = 0; q < NP; q++) {
+      pr[q] *= C.see(px[q], py[q], pz[q], v)
+      px[q] = v[0]
+      py[q] = v[1]
+    }
+    this.put(NP, hash1(n, 531) * TAU, fade)
+  }
+
+  /** 第 n 條在斗篷裡面的那一段（前 NIN 個點） */
+  private tuck(C: LordCloth, n: number): void {
+    const { px, py, pz, pk, pr, wx, wy, wz } = this
+    const { guide: G, guideN: N, core } = C
+    const w0 = ARMS[n][1]
     for (let q = 0; q < NIN; q++) {
       const s = ARM_TOP + ((1 - ARM_TOP) * q) / (NIN - 1)
       const a = s * (FR - 1)
@@ -516,20 +524,26 @@ export class LordPose implements Bounds {
       const r = w0 * (1.08 - 0.08 * s)
       const k = smoothstep(0.3, 1, s)
       const h = (1 - k) * Math.min(1, TRUNK / (Math.hypot(gx, gy, gz) || 1)) + k
-      x = mx + gx * h - nx * (r + UNDER) * k
-      y = my + gy * h - ny * (r + UNDER) * k
-      z = mz + gz * h - nz * (r + UNDER) * k
-      px[q] = x
-      py[q] = y
-      pz[q] = z
+      px[q] = mx + gx * h - nx * (r + UNDER) * k
+      py[q] = my + gy * h - ny * (r + UNDER) * k
+      pz[q] = mz + gz * h - nz * (r + UNDER) * k
       pr[q] = r
       pk[q] = 0.12 + 0.88 * smoothstep(0.62, 1, s)
       wx[q] = -nx
       wy[q] = -ny
       wz[q] = -nz
     }
-    // ── 露在外面 ──
+  }
+
+  /** 第 n 條露在外面的那一段（後面的點），從裡面那一段的最後一點接下去 */
+  private trail(L: Lord, C: LordCloth, n: number): void {
+    const { px, py, pz, pk, pr, wx, wy, wz } = this
+    const { arms: S } = C
+    const [, w0, , far] = ARMS[n]
     const at = n * KNOTS
+    let x = px[NIN - 1]
+    let y = py[NIN - 1]
+    let z = pz[NIN - 1]
     // 根部跟裡面那一段差一點點（那邊照細的網子算）：往末端慢慢消掉，接起來才沒有折角
     const ex = x - S.x[at]
     const ey = y - S.y[at]
@@ -590,13 +604,6 @@ export class LordPose implements Bounds {
       wy[q] = sy
       wz[q] = sz
     }
-    if (fresh) for (let q = 0; q < NP - 1; q++) C.drape(px[q], py[q], pz[q], pr[q], px[q + 1], py[q + 1], pz[q + 1], pr[q + 1], q < NIN)
-    for (let q = 0; q < NP; q++) {
-      pr[q] *= C.see(px[q], py[q], pz[q], v)
-      px[q] = v[0]
-      py[q] = v[1]
-    }
-    this.put(NP, hash1(n, 531) * TAU, fade)
   }
 
   /**
@@ -675,31 +682,54 @@ export class LordPose implements Bounds {
     this.put(N, 1.6 * n, smoothstep(0.02, 0.1, L.arm))
   }
 
-  /** 解夢：從畫面外面伸進來的觸手，尾端指著船，越伸越近（press）；超過 1 就是合起來把船拍碎 */
+  /**
+   * 解夢：從畫面外面伸進來的觸手，尾端指著船，越激烈（blaze）甩得越兇、越伸越近（press），有時候往船殼戳一下。
+   * 沒解開：往後仰、舉起來（COCK），再整條掄下去，前面那一段平平地砸在船上（SLAM）。根部先動、末端最後到，像鞭子一樣越甩越快；
+   * 打中的時候壓扁一點、一陣波往末端跑
+   */
   private stalk(L: Lord, t: number, n: number): void {
     const { px, py, pz, pk, pr, wx, wy, wz } = this
     const N = STALK[1]
     // 從哪裡伸進來：每一條都斜斜的，四條看起來像繞著船轉
     const [rx, ry] = ROOTS[n]
     const g = smoothstep(0, 1, L.grip)
-    const near = Math.min(1, L.press)
-    const shut = Math.max(0, L.press - 1)
-    const dx = mix(HOVER[n][0], HULL[n][0], near) * (1 - shut) - rx
-    const dy = mix(HOVER[n][1], HULL[n][1], near) * (1 - shut) - ry
+    const { blaze, writhe: T, rear } = L
+    // 輪流往船殼戳過去：大部分的時間是 0，一下子伸過去又縮回來
+    const near = Math.min(1, L.press + JAB * blaze * Math.max(0, Math.sin(1.15 * T + 1.7 * n)) ** 8)
+    const dx = mix(HOVER[n][0], HULL[n][0], near) - rx
+    const dy = mix(HOVER[n][1], HULL[n][1], near) - ry
     const d = Math.hypot(dx, dy)
     const side = hash1(n, 535) < 0.5 ? -1 : 1
-    // 合起來的時候整條繃直
-    const slack = 1 - 0.7 * shut
+    const cock = COCK[n]
+    const slam = SLAM[n]
+    const h = L.slam
+    // 還沒砸過的話 crushT 是負無限大：sin 會算出 NaN，整條不見
+    const b = Math.min(9, t - L.crushT)
+    const hit = h === 1 ? Math.exp(-9 * b) : 0
+    const face = Math.min(1, rear)
     for (let q = 0; q < N; q++) {
       const s = q / (N - 1)
-      const bow = slack * (Math.sin(Math.PI * s) * (6 + 3 * Math.sin(t * 0.8 + 1.7 * n)) + 5 * s * (1 - s) * Math.sin(s * 9 - t * 1.6 + n))
-      px[q] = L.tx + rx + dx * s * g - (dy / d) * bow * g
-      py[q] = L.ty + ry + dy * s * g + (dx / d) * bow * g
+      const bow = Math.sin(Math.PI * s) * (6 + (3 + 2.5 * blaze) * Math.sin(T * 0.8 + 1.7 * n)) + (5 + 9 * blaze) * s * (1 - s) * Math.sin(s * 9 - T * 1.6 + n) +
+        LASH * blaze * s * s * Math.sin(2.7 * T - 4.5 * s + 2.1 * n)
+      let x = rx + dx * s - (dy / d) * bow
+      let y = ry + dy * s + (dx / d) * bow
+      if (rear > 0) {
+        // 舉著的時候繃得微微發抖
+        x = mix(x, bezier(cock, 0, s), rear) + 0.35 * rear * (1 - h) * s * Math.sin(41 * t + 3 * n)
+        y = mix(y, bezier(cock, 1, s), rear)
+        const k = clamp((1 + WHIP) * h - WHIP * s, 0, 1) ** 2.4
+        x = mix(x, bezier(slam, 0, s), k)
+        y = mix(y, bezier(slam, 1, s) + L.dip, k) + 3 * hit * s * Math.sin(34 * b - 7 * s)
+      }
+      px[q] = L.tx + rx + (x - rx) * g
+      py[q] = L.ty + ry + (y - ry) * g
       pz[q] = Z_STALK
       pk[q] = 0.9
-      pr[q] = 3.1 - 1.7 * s
-      wx[q] = (-side * dy) / d
-      wy[q] = (side * dx) / d
+      pr[q] = girth(STALK_R, s) * (1 + 0.5 * hit * smoothstep(0.4, 0.6, s))
+      // 吸盤：平常朝著自己的那一邊，要砸下去的時候朝著船
+      const l = 1 / (Math.hypot(x, y) || 1)
+      wx[q] = mix((-side * dy) / d, -x * l, face)
+      wy[q] = mix((side * dx) / d, -y * l, face)
       wz[q] = 0.4
     }
     this.put(N, 1.6 * n, L.grip > 0.02 ? 1 : 0)
@@ -709,7 +739,35 @@ export class LordPose implements Bounds {
 /** 解夢的觸手從離船哪裡伸進來（公尺；在畫面外面）；尾端一開始停在哪裡（眼睛的邊上）、碰到船殼是哪裡 */
 const ROOTS = [[74, -28], [-36, 46], [-74, 28], [36, -46]] as const
 const HOVER = [[38, -5], [-6, 27], [-38, 5], [6, -27]] as const
-const HULL = [[19.5, 0], [0, 9.5], [-19.5, 0], [0, -9.5]] as const
+const HULL = [[20.5, 0], [0, 10.5], [-20.5, 0], [0, -10.5]] as const
+/** 根部多粗（公尺）：使用者要粗一點，可是尾段要跟井主自己的觸手一樣收成細細的尖端（同一條公式：lordarm.ts 的 girth） */
+const STALK_R = 6
+/** 最激烈的時候往船戳多深（跟 press 加在一起）、尾端左右甩幾公尺 */
+const JAB = 0.3
+const LASH = 5.5
+/** 砸下去的時候末端比根部晚多少（跟整個動作比） */
+const WHIP = 0.4
+/**
+ * 舉起來、砸在船上的樣子：三次貝茲曲線的四個點（離船的中間幾公尺；第一個是根部，跟 ROOTS 一樣）。
+ * 舉起來是往後仰、尾端翹高；砸下去以後粗的那一段平平地壓在船上，細的尾端甩過船的另一頭，不是拿尖端去戳
+ */
+const COCK = [
+  [74, -28, 50, 22, 40, 10, 17, 27],
+  [-36, 46, -44, 24, -34, 8, -15, 27],
+  [-74, 28, -52, 30, -50, 2, -33, 15],
+  [36, -46, 44, -20, 30, -8, 22, -25],
+] as const
+const SLAM = [
+  [74, -28, 46, 24, 10, 8, -24, 0],
+  [-36, 46, -40, 13, -10, 3, 25, 2],
+  [-74, 28, -46, 14, -18, -3, 20, -5],
+  [36, -46, 34, -13, 8, -5, -24, -6],
+] as const
+/** 三次貝茲曲線的第 s 成在哪裡（c = 0 左右、1 上下） */
+const bezier = (p: readonly number[], c: number, s: number): number => {
+  const o = 1 - s
+  return o * o * o * p[c] + 3 * o * o * s * p[c + 2] + 3 * o * s * s * p[c + 4] + s * s * s * p[c + 6]
+}
 
 /** 畫面裡看得到的井主、千眼的小孩（姿勢算到現在）。y1 是上面 */
 export function lordIn(w: World, pose: LordPose, x0: number, x1: number, y0: number, y1: number): boolean {
@@ -815,13 +873,14 @@ export class LordSkin extends BeastSkin {
   private readonly qx = new Float64Array(NVERT)
   private readonly qy = new Float64Array(NVERT)
 
-  draw(f: Field, w: World, x0: number, y0: number, mps: number, beam: Float32Array): void {
+  /** bare：解夢，外面全黑了，除了船都是海水 */
+  draw(f: Field, w: World, x0: number, y0: number, mps: number, beam: Float32Array, bare = false): void {
     const P = this.pose
     if (!lordIn(w, P, x0, x0 + f.SW * mps, y0 - f.H * SY * mps, y0)) return
     this.begin(f, w, x0, y0, mps, beam)
     this.lum = P.lum
     this.near(w, P)
-    this.depths(P)
+    this.depths(P, bare)
     // 大概由前往後畫：畫過的地方後面的就不用再算顏色
     for (let i = NFRONT - 1; i >= 0; i--) this.eye(P, i)
     for (let i = NSEG - 1; i >= NBACK; i--) this.seg(P, i)
@@ -836,13 +895,26 @@ export class LordSkin extends BeastSkin {
   }
 
   /** 牠可能碰到的地方：海水、千眼（從牠的斗篷後面竄出來）是無限遠，船在 Z_SHIP，別的東西（岩石）擋在前面 */
-  private depths(P: LordPose): void {
+  private depths(P: LordPose, bare: boolean): void {
     const { f } = this
     const n = f.SW * f.H * SY
     if (this.zb.length !== n) this.zb = new Float32Array(n)
     if (!this.box(P.x0 - 1, P.x1 + 1, P.y0 - 1, P.y1 + 1)) return
     const { zb } = this
-    const { so, SW } = f
+    const { so, SW, W, H, solid } = f
+    if (bare) {
+      // 觸手從四個角落伸進來，框框就是整個畫面：先整片填，只看有船的那幾格
+      zb.fill(-ROCK_Z)
+      for (let q = 0; q < W * H; q++) {
+        if (solid[q] === 0) continue
+        const at = SY * SW * Math.floor(q / W) + SX * (q % W)
+        for (let s = 0; s < SX * SY; s++) {
+          const k = at + (s >> 1) * SW + (s & 1)
+          if (so[k] === OBJ.SUB) zb[k] = Z_SHIP
+        }
+      }
+      return
+    }
     for (let j = this.j0; j <= this.j1; j++) {
       for (let q = j * SW + this.i0, e = j * SW + this.i1; q <= e; q++) zb[q] = so[q] === OBJ.WATER || so[q] === OBJ.BEAST ? -ROCK_Z : so[q] === OBJ.SUB ? Z_SHIP : ROCK_Z
     }

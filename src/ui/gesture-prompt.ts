@@ -28,8 +28,7 @@
 import { BOOT_H, BOOT_N, BOOT_ROUNDS, BOOT_W, CRACK_HL, FAULT, type Faults, NEED_ICE, SEQ_KEYS, SPOTS } from '../core/fault'
 import { toWorld } from '../core/sub'
 import type { World } from '../core/world'
-import { anchorAbove, belowOf } from './keys'
-import { toScreen, type Box } from './marks'
+import { type Box, Pin, toScreen } from './marks'
 import { h, setText } from './stage'
 import { crackRubs, holeTurns, type TouchRepair } from './touch-repair'
 
@@ -247,20 +246,11 @@ export class GesturePrompt {
   private litDir = 0
   /** 焊道的點現在排成什麼樣子：NaN 還沒排、負的是洞的一圈（-半徑，像素）、正的是裂縫的一條（一半多長，像素） */
   private ringMode = NaN
-  private px = NaN
-  private py = NaN
-  private rx = NaN
-  private ry = NaN
-  /**
-   * 整組多高（像素）：放不下的時候往下移，不要超出畫面的上緣。
-   * 演哪一種（update 的 shape）或畫面的大小（卡片照 vmin 縮放）變了才重量
-   */
-  private hPx = 0
+  readonly pin: Pin
+  private readonly ringPin: Pin
+  /** 上一次演哪一種（update 的 shape）、畫面多大（卡片照 vmin 縮放）：變了才重量多高 */
   private shown = -1
   private shownSize = -1
-  /** 不能蓋到的東西（信標那一行，sonar-scene.ts 設定）、它的下緣（跟 hPx 一起量） */
-  avoid: HTMLElement | null = null
-  private topPx = -Infinity
 
   constructor() {
     const line = h('div', { class: 'line' })
@@ -278,6 +268,8 @@ export class GesturePrompt {
     this.row = { el, how, cells, bar, fill, rest, prog: -1 }
     this.el = h('div', { class: 'keys gest empty', 'aria-hidden': 'true' }, h('div', { class: 'in' }, el))
     this.ring = h('div', { class: 'weld empty', 'aria-hidden': 'true' })
+    this.pin = new Pin(this.el)
+    this.ringPin = new Pin(this.ring)
     for (let j = 0; j < RING_N; j++) {
       const d = h('b', {}, '·')
       this.ring.append(d)
@@ -334,17 +326,9 @@ export class GesturePrompt {
     if (shape !== this.shown || size !== this.shownSize) {
       this.shown = shape
       this.shownSize = size
-      this.hPx = (this.el.firstElementChild as HTMLElement).offsetHeight
-      this.topPx = belowOf(this.avoid, this.el)
+      this.pin.measure(this.el.firstElementChild as HTMLElement)
     }
-    anchorAbove(w, box, scr)
-    // 矮的畫面、船翹起來的時候船上面放不下：往下移，貼著畫面的上緣、信標那一行的下面（不要跑出去、不要疊在一起）
-    scr.y = Math.max(scr.y, Math.max(box.y, this.topPx) + this.hPx + 4)
-    if (scr.x !== this.px || scr.y !== this.py) {
-      this.px = scr.x
-      this.py = scr.y
-      this.el.style.transform = `translate(${scr.x}px, ${scr.y}px)`
-    }
+    this.pin.above(w, box)
     return true
   }
 
@@ -438,11 +422,7 @@ export class GesturePrompt {
     }
     toWorld(w.pose(), F.spotU[i], F.spotV[i], tmp)
     toScreen(w, box, tmp.x, tmp.y, scr)
-    if (scr.x !== this.rx || scr.y !== this.ry) {
-      this.rx = scr.x
-      this.ry = scr.y
-      this.ring.style.transform = `translate(${scr.x}px, ${scr.y}px)`
-    }
+    this.ringPin.to(scr.x, scr.y)
     const lit = Math.min(RING_N, Math.floor(weldFrac(w, R) * RING_N))
     const dir = crack || R.turn >= 0 ? 1 : -1
     if (lit === this.lit && dir === this.litDir) return
