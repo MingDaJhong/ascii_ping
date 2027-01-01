@@ -1,4 +1,4 @@
-# 推到 main 就自動 build、放上 GitHub Pages（https://<帳號>.github.io/ascii_ping/）。
+# 推到 main 就自動 build、放上 GitHub Pages（https://<帳號>.github.io/ascii_ping/）。別的分支（dev）推了不會部署。
 # 第一次用要先到 repo 的 Settings → Pages，把 Source 改成「GitHub Actions」。
 # vite.config.ts 的 base 是相對路徑（'./'），放在哪個 repo 名稱底下都能用，這裡不用另外設定。
 name: 部署到 GitHub Pages
@@ -6,7 +6,7 @@ name: 部署到 GitHub Pages
 on:
   push:
     branches: [main]
-  # 也可以在 Actions 頁面手動按一次重新部署
+  # 也可以在 Actions 頁面手動按一次重新部署（一樣只認 main，見下面 build 的 if）
   workflow_dispatch:
 
 # 部署到 Pages 要的權限（只讀程式碼、寫 Pages）
@@ -22,6 +22,8 @@ concurrency:
 
 jobs:
   build:
+    # 只有 main 會上線：手動跑的時候選到別的分支就整個跳過（deploy 等 build，會跟著跳過）
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

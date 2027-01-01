@@ -1036,7 +1036,14 @@ GPU 版的 shader 常數都填進去了、傳完的 ping 留在 `pastPings` 給�
 
 ## 放上 GitHub Pages
 
-推到 `main` 就會自動 build、部署到 <https://mingdajhong.github.io/ascii_ping/>（`.github/workflows/pages.yml`；也可以在 Actions 頁面手動跑）。
+推到 `main` 就會自動 build、部署到 <https://mingdajhong.github.io/ascii_ping/>（`.github/workflows/pages.yml`；也可以在 Actions 頁面手動跑，一樣只認 `main`）。
+
+平常的提交放在 `dev`，推上去不會部署。要上線的時候把 `dev` 併進 `main` 再推：
+
+```bash
+git switch main && git merge --ff-only dev && git push origin main && git switch dev
+```
+
 第一次要先到 repo 的 Settings → Pages，把 Source 改成「GitHub Actions」。`vite.config.ts` 的 `base` 是相對路徑，放在哪個 repo 名稱底下都能用。
 部署只跑 `pnpm build`（含型別檢查），完整的 `pnpm test` 要一分鐘左右（M1 Pro，八核心全開），提交前在本機跑。
 
