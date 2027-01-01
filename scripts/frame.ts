@@ -6,7 +6,7 @@
  *   LEVEL=7 關卡（種子 7）：照路線開的自動駕駛（RouteBot）開到第幾秒；AT=400 直接放到路線上 400 公尺的地方；HOLD=1 停在原地
  *   EYES=1 直接放到第 1 隻千眼的地盤前面（同一關有兩隻的話 EYES=2 是第二隻）
  *   YIWEN=1 直接放到異文的大廳前面；2 話說完了、3 三件遺物都帶在船上、4 都還牠了等著開砲、5 洞打開了（船放在牠面前）、6 千眼追進來被牠消滅
- *   LORD=1 井主（還沒放進關卡，寫了才有；2、6、7、8、13、22、27、32 關有合適的井）：直接放到牠的井口；2 牠已經在旁邊、3 快瘋了、4 解夢、5 帶著千眼的小孩遇到牠，送船、
+ *   LORD=1 井主（2、6、7、8、13、22、27、32 關有）：直接放到牠的井口；2 牠已經在旁邊、3 快瘋了、4 解夢、5 帶著千眼的小孩遇到牠，送船、
  *     7 沒解開，夢沒有醒、8 沒解開，船被拍碎、9 解開了，放你走、10 千眼的育嬰房的洞口、11 帶著小孩到井口、12 千眼的媽媽趕走牠、13 夢沒有醒，在井的出口前面（10、12 只有 7、13、22、53、77、86 關有）
  *   FACE=-1 船頭朝左（配 HOLD=1：停在原地看朝左的樣子）
  *   YAW=60 把潛水艇轉到某個偏航角（度：0 朝右、90 船頭正對鏡頭、180 朝左、-90 船尾正對鏡頭），看轉身轉到一半的樣子
@@ -20,13 +20,13 @@ import { OBJ, SX, SY } from '../src/core/field'
 import { Renderer } from '../src/core/render'
 import { World } from '../src/core/world'
 import { RouteBot } from '../src/core/level/level'
-import { LEVEL_1, type LevelPlan, planLevel } from '../src/core/level/plan'
+import { type LevelPlan, planLevel } from '../src/core/level/plan'
 
 const t = Number(process.argv[2] ?? 2)
 const W = Number(process.argv[3] ?? 160)
 const H = Number(process.argv[4] ?? 48)
 const lv = process.env.LEVEL ? Number(process.env.LEVEL) : NaN
-const plan = (): LevelPlan => planLevel(lv, LEVEL_1, !!process.env.LORD || undefined)
+const plan = (): LevelPlan => planLevel(lv)
 const world = Number.isNaN(lv)
   ? new World(Number(process.env.SEED ?? 1), Number(process.env.X ?? 0), undefined, false, process.env.LITE === '1')
   : new World(lv, 0, process.env.NOORE ? { ...plan(), ores: [] } : plan(), false, process.env.LITE === '1')

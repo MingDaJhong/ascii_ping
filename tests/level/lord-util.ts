@@ -1,20 +1,20 @@
-/** 井主的測試共用的工具（lord、gem、curse 三個檔）：叫牠出來、從千眼的窩裡偷小孩。牠還沒放進關卡（well.ts 的 LORD_ON），要叫才有 */
+/** 井主的測試共用的工具（lord、gem、curse 三個檔）：直接遇到牠、從千眼的窩裡偷小孩 */
 import { expect } from 'vitest'
 import type { Eyes } from '../../src/core/level/eyes'
 import { GEM, type Gem } from '../../src/core/level/gem'
 import type { Lord } from '../../src/core/level/lord'
-import { BODY_MID, LEVEL_1, type LevelPlan, planLevel } from '../../src/core/level/plan'
+import { BODY_MID, type LevelPlan, planLevel } from '../../src/core/level/plan'
 import type { World } from '../../src/core/world'
 import { reuse, run, until } from './util'
 
-/** 有合適的井的關卡 */
+/** 有牠的關卡（項鍊是完整的） */
 export const WELLS = [2, 6, 8, 22, 27, 32]
 /** 井前面有一條夠深的死路，千眼睡在裡面守著牠的小孩的關卡（22 直的、77 橫的） */
 export const GEMS = [7, 13, 22, 53, 77, 86]
 
 const plans = new Map<number, LevelPlan>()
 export const withLord = (seed: number): LevelPlan => {
-  if (!plans.has(seed)) plans.set(seed, planLevel(seed, LEVEL_1, true))
+  if (!plans.has(seed)) plans.set(seed, planLevel(seed))
   return plans.get(seed)!
 }
 

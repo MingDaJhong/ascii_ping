@@ -49,16 +49,16 @@ describe('存檔', () => {
     expect(loadSave()).toBeNull()
   })
 
-  it('井主那一項（只有叫牠出來的關卡有）：有就要完整，壞掉的整份當成沒有', () => {
+  it('井主那一項（有牠的關卡才有）：有就要完整，壞掉的整份當成沒有', () => {
     // 撞中幾次、項鍊缺的眼睛（6：媽媽趕走井主，回到牠身邊了）：舊的存檔沒有
-    const old = { san: 0.4, booze: 1, grudge: 1, over: false }
+    const old = { san: 0.4, grudge: 1, over: false }
     const lord = { ...old, hits: 1, gem: 6 }
     for (const v of [old, lord]) {
       putSave({ seed: 2, p: { ...P, lord: v } })
       expect(loadSave()!.p.lord).toEqual(v)
     }
-    // 以前有「項鍊變成的千眼睡在哪裡」：多出來的不管，一樣讀得進來
-    putSave({ seed: 2, p: { ...P, lord: { ...lord, nest: [310, -420] } as typeof lord } })
+    // 以前有「項鍊變成的千眼睡在哪裡」、還有多少酒：多出來的不管，一樣讀得進來
+    putSave({ seed: 2, p: { ...P, lord: { ...lord, nest: [310, -420], booze: 1 } as typeof lord } })
     expect(loadSave()!.p.lord!.gem).toBe(6)
     putSave({ seed: 2, p: { ...P, lord: { ...lord, gem: 9 } } })
     expect(loadSave()).toBeNull()

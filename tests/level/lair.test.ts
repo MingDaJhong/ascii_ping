@@ -91,7 +91,7 @@ describe('千眼的窩：放在哪裡', () => {
     }
   })
 
-  it('睡著的時候不擋路：照路線開過去，船身碰不到牠；大部分的窩經過的時候看得到（窩在轉角後面的偶爾看不到，聲納掃得到）', () => {
+  it('睡著的時候不擋路：照路線開過去，船身碰不到牠；大部分的窩經過的時候看得到（窩在轉角後面的偶爾看不到，聲納掃得到；守著小孩的那隻睡在死路裡，看得到的是綠光）', () => {
     let all = 0
     let shown = 0
     for (let seed = 1; seed <= 24; seed++) {
@@ -109,6 +109,7 @@ describe('千眼的窩：放在哪裡', () => {
           if (e.bx.some((x, b) => Math.abs(x - q.x) < 48 && Math.abs(e.by[b] - q.y) < 28)) seen += 2
         }
         expect(near, m).toBeGreaterThan(5)
+        if (l.gem) return
         all++
         if (seen >= 20) shown++
       })

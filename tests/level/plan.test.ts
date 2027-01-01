@@ -83,7 +83,8 @@ describe('關卡：產生', () => {
   })
 
   it('長度差不多（3.7 公里左右，有超大的井再多七百公尺上下）；每一關五種環境都有，火山大多三格以上、冰層至少三格、地熱至少四格，地熱是一整片連著噴的', () => {
-    // 千眼的地盤裡、終點附近沒有特殊地形（使用者要求的），剛好圍在地熱、濁水、火山上的關就少一點：下面這幾樣不是每一關都有
+    // 千眼的地盤、井主的井裡、終點附近沒有特殊地形（使用者要求的），剛好圍在地熱、濁水、火山上的關就少一點：下面這幾樣不是每一關都有
+    let vents = 0
     let chained = 0
     let veiled = 0
     let hot = 0
@@ -104,7 +105,9 @@ describe('關卡：產生', () => {
       const chains = new Map<number, number>()
       for (const v of p.vents) if (v.ev !== undefined) chains.set(v.ev, (chains.get(v.ev) ?? 0) + 1)
       if (Math.max(0, ...chains.values()) >= 4) chained++
-      expect(p.vents.filter((v) => v.dir > 0).length, m).toBeGreaterThanOrEqual(7)
+      const up = p.vents.filter((v) => v.dir > 0).length
+      expect(up, m).toBeGreaterThan(0)
+      if (up >= 7) vents++
       if (p.vents.some((v) => v.dir < 0)) cold++
       expect(p.zones.some((z) => z.fog >= 0.45), m).toBe(true)
       expect(p.zones.some((z) => z.cold > 0), m).toBe(true)
@@ -115,6 +118,7 @@ describe('關卡：產生', () => {
       // 中途一定有窄縫（或蛇行）
       expect(p.segs.some((s) => s.kind === 'squeeze') || p.legs.some((l) => l.act === 'slalom'), m).toBe(true)
     }
+    expect(vents).toBeGreaterThanOrEqual(28)
     expect(hot).toBeGreaterThanOrEqual(20)
     expect(cold).toBeGreaterThanOrEqual(28)
     expect(chained).toBeGreaterThanOrEqual(27)
@@ -204,14 +208,17 @@ describe('關卡：產生', () => {
     }
   })
 
-  it('支線：每一關至少 3 條死路／假路（盡頭是放寶藏的小房間）、一條分岔（兩頭都接回路線）', () => {
+  it('支線：每一關至少 3 條死路／假路（盡頭是放寶藏的小房間；有千眼的小孩的那一條，寶藏就是小孩）、一條分岔（兩頭都接回路線）', () => {
     const onRoute = (p: LevelPlan, x: number, y: number): boolean => p.route.some((r) => Math.hypot(r.x - x, r.y - y) < 0.01)
     for (let seed = 1; seed <= 30; seed++) {
       const p = planLevel(seed)
       const m = `種子 ${seed}`
       const dead = p.spurs.filter((s) => s.kind === 'dead' || s.kind === 'decoy')
       expect(dead.length, m).toBeGreaterThanOrEqual(3)
-      for (const d of dead) expect(p.caches.some((c) => Math.hypot(c.x - d.end.x, c.y - d.end.y) < 0.01), m).toBe(true)
+      const kid = p.lairs.find((l) => l.gem)
+      const empty = dead.filter((d) => !p.caches.some((c) => Math.hypot(c.x - d.end.x, c.y - d.end.y) < 0.01))
+      expect(empty.length, m).toBe(kid ? 1 : 0)
+      for (const d of empty) expect(Math.hypot(kid!.x - d.end.x, kid!.y - d.end.y), m).toBeLessThan(40)
       const loops = p.spurs.filter((s) => s.kind === 'loop')
       expect(loops.length, m).toBeGreaterThanOrEqual(1)
       for (const l of loops) {
@@ -428,8 +435,8 @@ describe('關卡：海中斷崖', () => {
       }
       expect(hazardAt(p, p.start.x, p.start.y, 0, 0, 0, H).cliff, `種子 ${seed}`).toBe(0)
     }
-    // 剛好在千眼的地盤裡、終點附近的拿掉了
-    expect(none).toBeLessThanOrEqual(6)
+    // 剛好在千眼的地盤、井主的井裡、終點附近的拿掉了
+    expect(none).toBeLessThanOrEqual(8)
   })
 
   it('濁水區少放、又濁海流又強的地方更少（開進去分不出是被海流推還是在掉），但偶爾還是會碰到', () => {

@@ -53,6 +53,11 @@ interface Icon extends Tip {
   tone: string
 }
 
+/** 海怪：牠的圖標放在牠的右邊，不跟船的圖標排在一起：先知道牠是什麼，才看得懂量的是什麼 */
+interface Beast extends Place {
+  icon: Icon
+}
+
 /** 最常用的四個放大，其他的小小一排 */
 const MAIN_KB: readonly (readonly [string, string])[] = [
   ['WASD／方向鍵', '開船'],
@@ -101,19 +106,51 @@ const PLACES: readonly Place[] = [
 ]
 
 /**
- * 海怪。千眼（core/level/eyes.ts）：醒著的、咬過一口以後剩一隻小眼睛的各一張，要做的事一樣（停下來、關燈、不發聲納）。
- * 異文（core/level/yiwen.ts）：互助的，不咬人；怎麼說話遊戲裡一步一步都有提示，這裡只說幫牠做什麼、有什麼好處、不想幫怎麼辦
+ * 海怪，照遇得到的機會排。千眼（core/level/eyes.ts）：醒著的、咬過一口以後剩一隻小眼睛的各一張，要做的事一樣（停下來、關燈、不發聲納）。
+ * 異文（core/level/yiwen.ts）：互助的，不咬人；怎麼說話遊戲裡一步一步都有提示，這裡只說幫牠做什麼、有什麼好處、不想幫怎麼辦。
+ * 井主（core/level/lord.ts）：跟千眼相反，停著就會被抓，還要反過來撞牠，所以重點寫這兩件；
+ * 千眼的小孩（core/level/gem.ts）：不看說明想不到要帶去給井主
  */
-const BEASTS: readonly Place[] = [
+const BEASTS: readonly Beast[] = [
   {
     name: '千眼', pic: [['eyes', '聽到你了'], ['eyes-tail', '咬過以後']],
     key: ['按〔P〕關自動聲納、〔L〕關燈，停下來', '點〔自動〕〔燈〕都關掉，停下來'],
     note: '聲納會吵醒牠。眼睛一張開就來找你，也看得到燈。被咬了一樣停下來、關燈、不要發聲納，小眼睛就會跟丟；咬滿三口船就壞了',
+    icon: {
+      sign: ['◎', '━━━', '┃────'], tone: 'eyes', name: '船旁邊的眼睛', key: '不要超過 ┃，牠會聽到',
+      note: '━ 是你現在多吵，多出 ▬◗ 是牠看到你的燈了。眼睛綠的在睡，黃的在找，紅的來了',
+    },
   },
   {
     name: '異文', pic: [['yiwen', '跟你說話'], ['yiwen-fire', '幫你打洞']],
     key: '聽懂牠的話，幫牠找回三件東西',
     note: '牠不咬人，看到你的燈就把船拉過去。千眼追進來，牠會幫你消滅。找齊了給你一塊鋼板，還會打穿岩石開路。不想幫：關燈溜過去，或硬闖兩次就放你走',
+    // 東西怎麼找：跟左上「遺物」那一行一樣（ui/yiwen-mark.ts）
+    icon: {
+      sign: ['●))　▬◗　▬◗≡'], tone: 'alien', name: '左上的「遺物」', key: '發聲納、關燈、開燈才看得到',
+      note: '在哪裡：看海圖。用對了才看得到，開到旁邊就撈起來，帶回去給牠',
+    },
+  },
+  {
+    name: '井主', pic: [['lord', '要抓你了'], ['lord-dream', '被拖進夢裡']],
+    key: '紅眼睛圍過來就變向；牠撲空、兜帽全黑，馬上全速撞過去',
+    note: [
+      '住在很深的井裡。停著、直直開都會被抓；撞中三次，牠就逃走。被拖進夢裡：短刃掃到亮的那段就按〔空白鍵〕，觸手碰到船以前把蠟燭全部點亮',
+      '住在很深的井裡。停著、直直開都會被抓；撞中三次，牠就逃走。被拖進夢裡：短刃掃到亮的那段就點一下，觸手碰到船以前把蠟燭全部點亮',
+    ],
+    icon: {
+      sign: ['Ψ', '━━━━', '──────'], tone: 'mad', name: '船旁邊的 Ψ', key: '滿了就被拖進夢裡',
+      note: '牠在畫面裡就一直漲，撞開牠才退。變成橘色是夢沒有醒：燒起來的岩壁是假的，離開那口井才會慢慢燒完',
+    },
+  },
+  {
+    name: '千眼的小孩', pic: [['kid', '睡在媽媽前面'], ['kid-tow', '帶去給井主']],
+    key: ['〔P〕〔L〕都關掉，慢慢靠近就帶得走', '〔自動〕〔燈〕都關掉，慢慢靠近就帶得走'],
+    note: '在發綠光的死路最裡面，有的關卡才有。十幾秒以後媽媽會醒來，找遍整張地圖。帶進井裡，井主就不抓你，還送你一程；媽媽追在附近的話，會把井主趕走',
+    icon: {
+      sign: ['((◉))'], tone: 'kid', name: '綠色的波', key: '不要撞到岩壁，小孩會叫',
+      note: '傳遍整張地圖，岩石擋不住，媽媽馬上衝過來。被咬滿三口，小孩就被搶回去',
+    },
   },
 ]
 
@@ -128,10 +165,10 @@ const TROUBLES: readonly Trouble[] = [
     fix: [
       ['大洞：電弧掃到亮的焊點就按〔空白鍵〕', '大洞：一直畫圈'],
       ['兩條裂縫：一樣的按法', '兩條裂縫：左右來回滑'],
-      ['被千眼咬壞的再轉手輪：指針到亮的那段按〔空白鍵〕', '被千眼咬壞的再轉手輪：指針到亮的那段點一下'],
+      ['被怪物打壞的再轉手輪：指針到亮的那段按〔空白鍵〕', '被怪物打壞的再轉手輪：指針到亮的那段點一下'],
       ['斷電了：照順序按方向鍵，再按住〔空白鍵〕到亮的那段放開', '斷電了：照圖一筆畫完，再按住船、變綠色放開'],
     ],
-    why: '船殼 ▤ 扣光：撞太多次、被火山彈打到。被超級火山正面噴到、被千眼咬滿三口也會',
+    why: '船殼 ▤ 扣光：撞太多次、被火山彈打到。被超級火山正面噴到、被千眼咬滿三口、被井主砸碎也會',
   },
   {
     name: '船底裂開', clip: 'belly',
@@ -164,18 +201,6 @@ const ICONS: readonly Icon[] = [
   { sign: ['▼▼'], tone: 'flow', name: '往下掉', key: ['按住〔↑〕撐住', '搖桿往上推住'], note: '水變輕了，不是船壞了' },
   { sign: ['●'], tone: 'loot', name: '打撈箱', key: '地圖上的黃點', note: '開到旁邊就撈起來' },
 ]
-
-/** 千眼的圖標放在牠的旁邊，不跟上面的排在一起：先知道牠是什麼，才看得懂量的是什麼 */
-const EAR: Icon = {
-  sign: ['◎', '━━━', '┃────'], tone: 'eyes', name: '船旁邊的眼睛', key: '不要超過 ┃，牠會聽到',
-  note: '━ 是你現在多吵，多出 ▬◗ 是牠看到你的燈了。眼睛綠的在睡，黃的在找，紅的來了',
-}
-
-/** 異文的東西怎麼找：圖標跟左上「遺物」那一行一樣（ui/yiwen-mark.ts） */
-const RELIC_ROW: Icon = {
-  sign: ['●))　▬◗　▬◗≡'], tone: 'alien', name: '左上的「遺物」', key: '發聲納、關燈、開燈才看得到',
-  note: '在哪裡：看海圖。用對了才看得到，開到旁邊就撈起來，帶回去給牠',
-}
 
 const SCORE: readonly Icon[] = [
   { sign: ['★'], tone: 'loot', name: '準時', key: '在時間內抵達', note: '時間照這一關有多長算' },
@@ -309,8 +334,7 @@ export class Manual {
       keys('mn-main only-kb', MAIN_KB), keys('mn-more only-kb', MORE_KB),
       keys('mn-main only-touch', MAIN_TOUCH), keys('mn-more only-touch', MORE_TOUCH))
     sec('地形', h('div', { class: 'mn-grid' }, ...PLACES.map(place)))
-    const [eyes, yiwen] = BEASTS
-    sec('海怪', h('div', { class: 'mn-grid' }, place(eyes), tile(EAR, EAR), place(yiwen), tile(RELIC_ROW, RELIC_ROW)))
+    sec('海怪', h('div', { class: 'mn-grid' }, ...BEASTS.flatMap((b) => [place(b), tile(b.icon, b.icon)])))
     sec('修船',
       h('div', { class: 'mn-grid mn-fixes' }, ...TROUBLES.map(trouble)),
       h('div', { class: 'mn-tiles mn-three' }, ...OTHERS.map((t) => tile(t))))

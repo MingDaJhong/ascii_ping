@@ -77,7 +77,7 @@ export class Level {
   readonly eyes: Eyes[]
   /** 異文（大部分的關卡沒有） */
   readonly yiwen: Yiwen | null
-  /** 井主（還沒放進關卡，well.ts 的 LORD_ON） */
+  /** 井主（這一關沒有合適的井的話是 null） */
   readonly lord: Lord | null
 
   readonly plan: LevelPlan

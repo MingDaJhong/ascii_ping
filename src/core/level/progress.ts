@@ -39,7 +39,7 @@ export interface Progress {
   dead?: number[]
   /** 異文（這一關沒有、舊的存檔沒有這一項） */
   yiwen?: YiwenSave
-  /** 井主：san、酒、撞過牠幾次、解過夢了沒、項鍊缺的眼睛在哪裡（這一關沒有、舊的存檔沒有這一項；夢沒有醒的不記，接著開就醒了） */
+  /** 井主：san、撞過牠幾次、解過夢了沒、項鍊缺的眼睛在哪裡（這一關沒有、舊的存檔沒有這一項；夢沒有醒的不記，接著開就醒了） */
   lord?: LordSave
   light: boolean
   autoPing: boolean
@@ -71,6 +71,8 @@ export function resume(w: World, p: Progress): boolean {
   const lv = w.level
   const m = lv?.plan.marks[p.k]
   if (!lv || !m || Math.hypot(m.x - p.x, m.y - p.y) > GOAL_R) return false
+  // 井主放進關卡以前存的：有千眼的小孩的關卡，千眼換了地方住、少一個打撈箱，第幾隻、第幾箱都對不起來
+  if (lv.lord?.gem && !p.lord) return false
   w.teleport(m.x, m.y, lv.faceAt(m.s), true)
   w.t = p.t
   w.nextPing = p.t + 0.8

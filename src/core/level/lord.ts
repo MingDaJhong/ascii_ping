@@ -1,5 +1,5 @@
 /**
- * 井主：住在很深的井裡（well.ts；還沒放進關卡，那裡的 LORD_ON），靠「讀心」找船。船上的人越瘋（san，0～1，越高越糟），牠越找得到船、靠得越近。
+ * 井主：住在很深的井裡（well.ts），靠「讀心」找船。船上的人越瘋（san，0～1，越高越糟），牠越找得到船、靠得越近。
  *
  * 規則（使用者決定的）：
  *   追         進井幾秒就從黑暗裡衝出來，一來就抓。船跑的話牠越追越快（CHASE_V），全速開也甩不掉；抓完一輪不會自己走
@@ -15,7 +15,6 @@
  *   san 會退   看不到牠就自己慢慢退；退到 0 牠就跟丟了，要一陣子才會再來
  *   燈、聲納   不會直接讓 san 漲，可是牠靠這些找船：開著的話一次多抓一下、來得更勤
  *   san 滿了   被拖進解夢（DREAM，30 秒，見下面）
- *   酒         先拔掉了（WINE_ON）：開局一瓶、san 不漲就自己喝、滿了硬灌、倒半瓶給牠直接解夢，都沒有了
  *   解夢       船擺到畫面正中間，一顆燒著的大眼睛在船後面張開（dreamskin.ts），一圈金色的羅盤和符文圍著船（ui/dream-dial.ts）：
  *              指針（一把祭祀短刃）順時針一直轉，轉到燒得最旺的那一段按空白鍵加進度，按錯倒扣一大截；越後面轉越快、那一段越窄。時間越少瞳孔縮得越小、
  *              畫面晃得越大（轉盤不晃）；時間越少、越接近解開，火都越大，觸手越躁動、離船越近（blaze）。DREAM_T 秒以內加滿就贏。結束的時候船還在原地，直接接下去：
@@ -48,20 +47,12 @@ import { LordCloth } from './lordcloth'
 import { BODY_MID } from './plan'
 import type { Well } from './well'
 
-/** 越來越快：u 從 0 走到 1，k 越大越慢熱、最後衝得越猛 */
-
 /** 不在、跟著船、被撞退、解夢、拍下來、送船、離開、這一關不再出現、抓到船往回拖、鬆開船可是夢沒有醒、被千眼的媽媽圍攻 */
 export const LORD = { AWAY: 0, STALK: 1, BACK: 2, DREAM: 3, CRUSH: 4, CARRY: 5, LEAVE: 6, DONE: 7, GRAB: 8, CURSE: 9, FRAY: 10 } as const
 /** 跟著船的時候出手抓到哪一段：還沒、盯著（圈開了）、觸手射出去了、撲空（破綻） */
 export const ACT = { NONE: 0, AIM: 1, SHOOT: 2, OPEN: 3 } as const
 
-/**
- * 酒先拔掉（使用者試玩以後決定的：太強，san 一下子就被喝掉，永遠瘋不起來）：開局沒有、打撈撈不到、不能倒給牠，畫面上也都不出現。
- * 要放回來改成 true
- */
-export const WINE_ON: boolean = false
-
-// ── san、酒（1 = 100%，每秒）──
+// ── san（1 = 100%，每秒）──
 /**
  * 牠在畫面裡的時候一秒漲多少（還要乘下面的 RAMP）。使用者嫌慢過四次：漲得慢的話躲一躲就過去了，沒有理由冒險去撞牠。
  * 現在都不撞的話，躲得再好也是二十秒左右就滿；撞開牠的那幾秒才退得下來
@@ -79,14 +70,8 @@ const RAMP_OFF = 1.5
  * （帽子往船那邊 -2～27、底下的袍子 -20～26），只露出一條邊的時候不算（玩家還沒注意到）
  */
 const SPOTS = [[20, 14], [8, 17], [18, 0], [5, 3], [18, -14], [2, -12], [18, -26], [-10, -16]] as const
-/** san 停了幾秒開始退（有酒就是開始喝）；喝的時候 san 每秒降多少、一份酒抵幾份 san */
+/** san 停了幾秒開始退；在井裡、離開井以後每秒自己退多少 */
 const CALM_WAIT = 1.2
-const DRINK = 0.2
-export const BOOZE_K = 2
-export const BOOZE_MAX = 2
-/** 一次硬灌多少、倒給牠多少 */
-export const GULP = 0.5
-/** 沒酒的時候在井裡、離開井以後 san 每秒自己降多少 */
 const EASE_IN = 0.03
 const EASE_OUT = 0.05
 
@@ -122,13 +107,12 @@ const CHASE_T = 1.5
 const LAG = 4
 /** 挑哪一邊出現的時候往旁邊看幾公尺：中間有岩石的話，看得到牠卻撞不到 */
 const ROOM = 60
-/** 讀不到了（san 退到 0、剛硬灌完）：退開多久不來看 */
+/** 讀不到了（san 退到 0）：退開多久不來看 */
 const REST_T = 8
 /** 這一輪瘋到幾成以上，退下來才算甩掉牠（不然只瞄到牠一眼、退完就換到十幾秒的安全） */
 const READ = 0.4
 /** 聽到一聲聲納，提早幾秒靠過來 */
 const LURE = 3
-const GULP_REST = 10
 
 // ── 出手抓 ──
 /**
@@ -286,8 +270,6 @@ const SHOWN = [0.2, 0.5] as const
 const ROLL = [0.014, 0.03] as const
 const HEAVE = [0.03, 0.065] as const
 const KNOCK = [0.02, 0.09] as const
-/** 按住倒酒幾秒才倒（P 旁邊的鍵，不要一碰就倒掉半瓶） */
-const POUR_T = 0.7
 
 /**
  * 兜帽裡平常是黑的：出手抓、瘋到第一個數字以上、或撞了牠以後，紅眼睛才睜開；降到第二個數字以下才閉上（在邊緣才不會一直開開關關）。
@@ -332,7 +314,6 @@ const LIE_FROM = 0.5
 
 export interface LordSave {
   san: number
-  booze: number
   grudge: number
   over: boolean
   /** 抓準破綻撞中幾次（舊的存檔沒有） */
@@ -345,9 +326,8 @@ export class Lord {
   readonly well: Well
   state: number = LORD.AWAY
   since = 0
-  /** 瘋狂值、酒 */
+  /** 瘋狂值 */
   san = 0
-  booze = WINE_ON ? 1 : 0
   /** 撞過牠幾次；其中抓準破綻的幾次；這一關牠不會再來了（解過夢、被打跑） */
   grudge = 0
   hits = 0
@@ -356,16 +336,11 @@ export class Lord {
   gem: Gem | null
   /** 夢沒有醒：假的地形（跟牠在哪裡、在做什麼沒有關係，牠走了還會繼續） */
   readonly curse: Curse
-  /** 正在喝酒；上一次硬灌、撞牠、倒酒、按對、按得剛剛好、按錯的時間（聲音、圖標） */
-  drinking = false
-  gulpT = -Infinity
+  /** 上一次撞牠、按對、按得剛剛好、按錯的時間（聲音、圖標） */
   ramT = -Infinity
-  pourT = -Infinity
   okT = -Infinity
   greatT = -Infinity
   wrongT = -Infinity
-  /** 倒酒按住幾成 */
-  pouring = 0
   /** 解夢花掉的時間（評分不算） */
   heldT = 0
 
@@ -468,7 +443,7 @@ export class Lord {
   readonly lo = new Float32Array(LIES)
   private readonly ox = new Float32Array(LIES)
   private readonly oy = new Float32Array(LIES)
-  /** 露出多少眼睛（跟著 san，但是慢慢變：喝酒的時候 san 一下子掉下來） */
+  /** 露出多少眼睛（跟著 san，但是慢慢變：撞開牠的時候 san 一下子掉下來） */
   eyes = 0
   /** 兜帽裡的紅眼睛睜開幾成（0 = 兜帽裡全黑） */
   wake = 0
@@ -499,7 +474,6 @@ export class Lord {
   private top = 0
   private peekT = Infinity
   private peeks = 0
-  private pour_ = false
   private outT = 0
   private turnT = 0
   /** 要走之前多站幾秒（把眼睛收回去） */
@@ -547,10 +521,6 @@ export class Lord {
   /** 船在井裡，牠也還會出手：這裡的王是牠，千眼吵不醒（level.ts 的 hushed） */
   hosts(w: World): boolean {
     return !this.over && this.inside(w, 0)
-  }
-  /** 現在可以倒酒：牠看得到、還有半瓶 */
-  get canPour(): boolean {
-    return this.state === LORD.STALK && this.booze >= GULP && this.show > 0.6
   }
   /** 畫面上要不要顯示 san */
   get here(): boolean {
@@ -687,7 +657,7 @@ export class Lord {
 
   /** 眼睛睜不睜開 */
   private waken(t: number, dt: number): void {
-    // 撞過牠、快瘋了：一來就睜著眼。出手的時候、放出千眼的時候一定睜開，撲空了一定閉上
+    // 撞過牠、快瘋了：一來就睜著眼。出手的時候、等媽媽趕來的時候一定睜開，撲空了一定閉上
     const limp = this.state === LORD.STALK && this.act === ACT.OPEN
     this.woke = !limp && (t - this.ramT < GLARE_T || this.act !== ACT.NONE || this.state === LORD.GRAB || this.state === LORD.FRAY || this.waiting(t) || (this.state === LORD.STALK && this.grudge > 0) || this.san > WAKE[this.woke ? 1 : 0])
     this.wake = this.woke ? Math.min(1, this.wake + dt / WAKE_T[0]) : Math.max(0, this.wake - dt / (limp ? SHUT_T : WAKE_T[1]))
@@ -743,7 +713,7 @@ export class Lord {
         // 抓到的那一下 san 滿了：拖一小段，直接拖進夢裡
         if (this.san >= 1 && t - this.since > 1) {
           this.tow = null
-          this.sleep(w, false)
+          this.sleep(w)
         }
         break
       case LORD.FRAY:
@@ -897,14 +867,6 @@ export class Lord {
       return
     }
     if (!back && !this.ram(w, cx, cy)) this.hunt(w, cx, cy)
-    // 倒酒：按住才倒
-    this.pouring = this.pour_ && this.canPour ? this.pouring + dt / POUR_T : 0
-    if (this.pouring >= 1) {
-      this.pouring = 0
-      this.booze -= GULP
-      this.pourT = t
-      this.sleep(w, true)
-    }
   }
 
   /** 燈關著、好一陣子沒發聲納：牠找不太到船 */
@@ -991,7 +953,7 @@ export class Lord {
     this.show += (((back ? t - this.since > 0.6 : !open) ? 0 : 1) - this.show) * Math.min(1, (back ? 1.2 : 3) * dt)
   }
 
-  /** san 漲跌、喝酒 */
+  /** san 漲跌；滿了就被拖進夢裡 */
   private feel(w: World, dt: number): void {
     const { t } = w
     if (Math.floor(t * 8) !== Math.floor((t - dt) * 8)) this.seen = this.shown(w)
@@ -1002,22 +964,16 @@ export class Lord {
       this.san = Math.min(1, this.san + SEEN * (1 + GRUDGE * this.grudge) * (RAMP[0] + RAMP[1] * this.hold * this.hold) * dt)
       this.top = Math.max(this.top, this.san)
     }
-    this.drinking = false
     // 船壞著、在修的時候停著不退：不然撞到船破反而是最好的休息
     if (t - this.lastUp > CALM_WAIT && this.san > 0 && !this.broken(w)) {
-      if (this.booze > 0) {
-        const v = Math.min(this.san, DRINK * dt, this.booze * BOOZE_K)
-        this.san -= v
-        this.booze = Math.max(0, this.booze - v / BOOZE_K)
-        this.drinking = true
-      } else this.san -= EASE_IN * dt
+      this.san -= EASE_IN * dt
       // 退到 0：牠跟丟了（剛被撞開的時候不算，那一段本來就不會來）
       if (this.san <= 1e-6) {
-        if (this.top > READ && this.state === LORD.STALK) this.lose(t, REST_T)
+        if (this.top > READ && this.state === LORD.STALK) this.lose(t)
         this.san = this.top = 0
       }
     }
-    if (this.san >= 1) this.full(w)
+    if (this.san >= 1) this.sleep(w)
   }
 
   /** 抓到放手了、一直沒機會出手：退到黑暗裡，過一下子再來；很瘋的時候不走，馬上再來一輪 */
@@ -1027,24 +983,10 @@ export class Lord {
   }
 
   /** 讀不到船了：退開一陣子 */
-  private lose(t: number, len: number): void {
+  private lose(t: number): void {
     this.san = this.top = 0
-    this.restT = t + len
+    this.restT = t + REST_T
     this.peekT = this.restT + 3 * this.rnd(++this.peeks, 2)
-  }
-
-  /** san 滿了：還有酒就硬灌，沒有就被拖進夢裡 */
-  private full(w: World): void {
-    if (this.booze <= 0) {
-      this.sleep(w, false)
-      return
-    }
-    const v = Math.min(GULP, this.booze)
-    this.booze -= v
-    this.san = 1 - v * BOOZE_K
-    this.gulpT = w.t
-    this.lastUp = w.t
-    if (this.san <= 0) this.lose(w.t, GULP_REST)
   }
 
   /** 牠露在畫面裡：身上有一個點在鏡頭拍得到的範圍裡，也沒被岩石擋住 */
@@ -1266,18 +1208,17 @@ export class Lord {
   }
 
   // ── 解夢 ─────────────────────────────────────────────────────────
-  /** 被拖進夢裡；gift：主動倒酒給牠（少按一次） */
-  private sleep(w: World, gift: boolean): void {
+  /** 被拖進夢裡 */
+  private sleep(w: World): void {
     this.act = ACT.NONE
     this.go(LORD.DREAM, w.t)
-    this.need = NEED + SPITE * Math.min(HARDER, this.grudge) - (gift ? 1 : 0)
+    this.need = NEED + SPITE * Math.min(HARDER, this.grudge)
     this.turnT = w.t + LEAD_IN
     this.end = this.turnT + DREAM_T
     this.prog = this.needle = this.flow = this.rage = this.press = this.used = this.blaze = this.rear = this.slam = 0
     this.zoom = 1
     this.fullT = Infinity
     this.pupil = PUPIL[0]
-    this.drinking = false
     w.held = true
     w.jolt = Math.max(w.jolt, 1)
     this.place()
@@ -1617,32 +1558,19 @@ export class Lord {
     }
   }
 
-  // ── 玩家按的 ─────────────────────────────────────────────────────
-  /** 按住、放開倒酒 */
-  pour(on: boolean): void {
-    this.pour_ = on
-  }
-
-  /** 撈到一瓶酒 */
-  bottle(): void {
-    this.booze = Math.min(BOOZE_MAX, this.booze + 1)
-  }
-
   // ── 存檔、除錯 ───────────────────────────────────────────────────
   save(): LordSave {
     const G = this.gem?.state ?? GEM.HOME
     // 正飛回墜子、媽媽正在趕走牠：當成已經做完了
     const gem = this.state === LORD.FRAY ? GEM.KIN : G === GEM.FLY ? GEM.BACK : G === GEM.TAKEN ? GEM.HOME : G
     return {
-      san: this.san, booze: this.booze, grudge: this.grudge, over: this.over, hits: this.hits,
+      san: this.san, grudge: this.grudge, over: this.over, hits: this.hits,
       ...(gem !== GEM.HOME ? { gem } : {}),
     }
   }
 
   load(p: LordSave): void {
     this.san = Math.max(0, Math.min(0.9, p.san))
-    // 拔掉酒以前存的還有酒：不要帶回來
-    this.booze = WINE_ON ? Math.max(0, Math.min(BOOZE_MAX, p.booze)) : 0
     this.grudge = p.grudge
     this.hits = p.hits ?? 0
     this.met = p.grudge > 0
@@ -1674,11 +1602,10 @@ export class Lord {
     this.x = s.x + this.side * this.gap(w, true)
     this.peekT = w.t
     this.show = 1
-    if (k === 3) this.booze = 0
     if (k === 6) this.grudge = this.hits = 2
-    if (k === 4) this.sleep(w, false)
+    if (k === 4) this.sleep(w)
     if (!(k >= 7)) return
-    this.sleep(w, false)
+    this.sleep(w)
     this.show = 0
     this.veil = this.grip = this.mid = 1
     this.end = w.t + 2

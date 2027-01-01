@@ -68,6 +68,7 @@ export const PAGE = `(() => {
     async pic(go, ratio) {
       go(H)
       await frames()
+      await frames() // 解夢的轉盤，火分三格才畫完
       const b = S.stage.box
       const k = b.w / w.viewW
       const full = Math.min(b.w, b.h / ratio)
@@ -213,6 +214,12 @@ export const PICS = {
   // 異文：抓著船說話（talk.ts 的 TALK.SAY，牠正亮著：身上浮出牠的字）；三件都還了，打穿岩石
   yiwen: { q: 'level=3', size: 1440, lum: 1.3, go: (H) => { const Y = H.lv.yiwen; const { talk } = Y.den; H.light(true); H.to(talk.ax, talk.ay, Math.sign(talk.x - talk.ax)); H.stay(() => Y.talk?.phase === 1 && Y.look.lit > 0.95 && Y.look.runeK > 0.9); H.run(0.1); H.frame((H.w.sub.x + talk.x) / 2, talk.y - 2, 92) } },
   'yiwen-fire': { q: 'level=7&yiwen=4', size: 1440, lum: 1.2, go: (H) => { const Y = H.lv.yiwen; const { beam, dust } = Y.look; H.stay(() => Y.grab?.there); Y.lamp(true, H.w.t); H.run(2.4); Y.lamp(false, H.w.t); H.run(1.4); H.frame((beam.x + dust.x) / 2, (beam.y + dust.y) / 2, 100) } },
+  // 井主：紅眼睛把船圍起來、觸手要抓下來了（act 1 是 lord.ts 的 ACT.AIM）；被拖進夢裡，解到一半
+  lord: { q: 'level=2&lord=2', size: 1440, lum: 1.3, go: (H) => { const L = H.lv.lord; H.stay(() => L.act === 1 && H.w.t - L.actT > 0.8 * L.lead); H.frame((H.w.sub.x + L.x) / 2, (H.w.sub.y + 3 + L.y) / 2, 100) } },
+  'lord-dream': { q: 'level=2&lord=4', lum: 1, show: '.dial', go: (H) => { const L = H.lv.lord; document.querySelector('.dial .dn').style.display = 'none'; H.stay(() => { const { past, zone, wide, prog } = L; if (past > 0.02 && past < wide - 0.01) L.tap(H.w); return prog > 0.4 && Math.abs((zone % 1) - 0.5) > 0.25 && past > -0.1 && past < -0.05 }) } },
+  // 千眼的小孩：睡在媽媽前面，整條死路發綠光；浮在船頭上面，帶去給井主（牠一認出來就不出手）
+  kid: { q: 'level=77&lord=10', size: 1440, lum: 1.5, go: (H) => { const G = H.lv.lord.gem; H.light(false); H.to(G.x - 24, G.y - 2, 1); H.run(1); H.frame(G.x - 5, G.y + 1, 80) } },
+  'kid-tow': { q: 'level=2&lord=5', size: 1440, lum: 1.3, go: (H) => { const L = H.lv.lord; H.until(3.2); H.frame((H.w.sub.x + L.x) / 2, (H.w.sub.y + 3 + L.y) / 2, 92) } },
   charge: { q: 'train', show: '.volt', mark: 2.6, size: 1760, go: (H) => { H.at(1015); H.w.debugFault('volt=0.5'); H.run(1); H.sweep(1); H.frame(H.w.sub.x - 4, H.w.sub.y, 72) } },
 }
 

@@ -1,7 +1,7 @@
 /**
- * 井主（core/level/lord.ts、well.ts，樣子在 lordcloth.ts、lordskin.ts、dreamskin.ts）。牠還沒放進關卡（well.ts 的 LORD_ON：
- * 使用者還要調很多），所以這裡只守住使用者定案的規則；san 漲多快、牠多快、圈多大這些數字會一直調，不測：
- *   關卡裡沒有牠；叫得出來的時候，同一時間只有一個王
+ * 井主（core/level/lord.ts、well.ts，樣子在 lordcloth.ts、lordskin.ts、dreamskin.ts）。只守住使用者定案的規則；
+ * san 漲多快、牠多快、圈多大這些數字會一直調，不測：
+ *   少見（大約五關一關），新手關沒有；同一時間只有一個王
  *   一來就抓，抓完不走；破綻沒被撞的話下一輪多抓一下（使用者：光靠閃躲就過得去，沒有理由撞牠）
  *   不會卡死：san 滿了進解夢，解開、沒解開都放你走，這一關不再出手；照路線走一定過得去
  *   撞牠要付代價（不然大家都用撞的）：睜著眼的時候撞就是自己送上門
@@ -16,7 +16,6 @@ import { MAT } from '../../src/core/grid'
 import { GEM } from '../../src/core/level/gem'
 import { APART } from '../../src/core/level/lair'
 import { RouteBot } from '../../src/core/level/level'
-import { LOOT, Salvage } from '../../src/core/level/loot'
 import { ACT, BEATEN, DREAM_T, LORD, type Lord, SMASH } from '../../src/core/level/lord'
 import { CAM, FC, FR, HOOD0, NVERT } from '../../src/core/level/lordcloth'
 import { LORD_TEX, LordPose, NBACK, NSEG, packLord } from '../../src/core/level/lordskin'
@@ -26,14 +25,21 @@ import type { World } from '../../src/core/world'
 import { GEMS, meet, WELLS, withLord } from './lord-util'
 import { run, until } from './util'
 
-describe('井主還沒放進關卡', () => {
-  it('關卡裡沒有牠；叫牠出來的時候，沒有合適的井的關卡、新手關一個字都不變', () => {
-    for (const seed of WELLS) expect(planLevel(seed).well, `第 ${seed} 關`).toBeNull()
-    for (const seed of [1, 3]) expect(withLord(seed)).toEqual(planLevel(seed))
-    expect(planLevel(TRAIN_SEED, TRAINING, true)).toEqual(planLevel(TRAIN_SEED, TRAINING))
+describe('有井主的關卡', () => {
+  it('不是每一關都有（大約五關一關），項鍊缺一顆眼睛的更少；新手關沒有', () => {
+    const plans = Array.from({ length: 60 }, (_, i) => withLord(i + 1))
+    const has = plans.filter((p) => p.well)
+    expect(has.length).toBeGreaterThanOrEqual(7)
+    expect(has.length).toBeLessThanOrEqual(20)
+    const kid = has.filter((p) => p.lairs.some((l) => l.gem)).length
+    expect(kid).toBeGreaterThan(0)
+    expect(kid).toBeLessThan(has.length / 2)
+    // 小孩只有井主要：沒有牠的關卡不會有
+    for (const p of plans) if (!p.well) expect(p.lairs.some((l) => l.gem)).toBe(false)
+    expect(planLevel(TRAIN_SEED, TRAINING).well).toBeNull()
   })
 
-  it('叫牠出來的時候：井裡沒有火山、熱泉，離千眼的地盤、異文的大廳 400 公尺以上；酒先拔掉了，打撈不到', () => {
+  it('井裡沒有火山、熱泉，離千眼的地盤、異文的大廳 400 公尺以上', () => {
     for (const seed of new Set([...WELLS, ...GEMS])) {
       const p = withLord(seed)
       const W = p.well!
@@ -41,7 +47,6 @@ describe('井主還沒放進關卡', () => {
       const inside = (x: number, y: number): boolean => x > W.box.x0 && x < W.box.x1 && y > W.box.y0 && y < W.box.y1
       expect(p.volcanoes.some((v) => inside(v.x, v.y)) || p.vents.some((v) => inside(v.x, v.y)), `第 ${seed} 關`).toBe(false)
       for (const o of [...p.lairs, ...(p.den ? [p.den] : [])]) expect(Math.max(o.s0 - W.s1, W.s0 - o.s1), `第 ${seed} 關`).toBeGreaterThanOrEqual(APART)
-      expect(new Salvage(p).items.some((l) => l.kind === LOOT.WINE), `第 ${seed} 關`).toBe(false)
     }
   })
 })
@@ -172,7 +177,7 @@ describe('井主的規則', () => {
     expect(until(w, 15, () => L.state === LORD.DONE)).toBe(true)
   })
 
-  it('san、撞過幾次、眼睛帶在船上存得起來；解過夢的接著開也不會再出現；舊的存檔沒有眼睛、還有酒也讀得進來', () => {
+  it('san、撞過幾次、眼睛帶在船上存得起來；解過夢的接著開也不會再出現；舊的存檔沒有眼睛也讀得進來', () => {
     const { L } = meet(22, 1)
     Object.assign(L, { san: 0.4, grudge: 2, hits: 1 })
     L.gem!.give()
@@ -184,8 +189,8 @@ describe('井主的規則', () => {
     b.load({ ...L.save(), over: true })
     expect([b.gem!.state, b.state]).toEqual([GEM.BACK, LORD.DONE])
     const c = meet(22, 1).L
-    c.load({ san: 0.3, booze: 1.5, grudge: 1, over: false })
-    expect([c.booze, c.grudge, c.hits, c.gem!.state]).toEqual([0, 1, 0, GEM.HOME])
+    c.load({ san: 0.3, grudge: 1, over: false })
+    expect([c.san, c.grudge, c.hits, c.gem!.state]).toEqual([0.3, 1, 0, GEM.HOME])
     // 夢還沒醒的時候存的：接著開就醒了
     const d = meet(2, 7)
     expect(until(d.w, 8, () => d.L.curse.on)).toBe(true)

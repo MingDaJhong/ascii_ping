@@ -2115,21 +2115,6 @@ html[data-input="touch"] .scene {
   font-size: 0.9em;
 }
 
-/* 倒酒給井主：可以倒的時候才出現（「燈」「自動」中間的斜上方） */
-.tbtn.pour {
-  right: calc(var(--B) * 0.86 + 12px);
-  bottom: calc(var(--B) * 0.86 + 12px);
-  width: var(--b);
-  height: var(--b);
-  border-color: rgba(236, 222, 96, 0.7);
-  color: #ecde60;
-  font-size: 0.9em;
-}
-
-.tbtn.pour.off {
-  display: none;
-}
-
 /* 聲納發不出去（電壓干擾、過載斷電）：PING 鍵暗下來 */
 .tbtn.ping.dead {
   opacity: 0.3;
@@ -3167,6 +3152,8 @@ html[data-input="touch"] .perf {
 .mn-t-charge { color: #8498ff; }
 .mn-t-eyes { color: #ecde60; }
 .mn-t-alien { color: #b78bff; }
+.mn-t-mad { color: #f0d592; }
+.mn-t-kid { color: #8fe05a; }
 .mn-t-warm { color: var(--warm); }
 
 .manual kbd {

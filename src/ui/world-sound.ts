@@ -336,7 +336,6 @@ export class WorldSound {
     if (this.fresh(L.shootT)) S.lash()
     if (this.fresh(L.missT)) S.distant()
     if (this.fresh(L.beatT)) S.cry(near)
-    if (this.fresh(Math.max(L.gulpT, L.pourT))) S.stir(0)
     if (this.fresh(L.okT)) S.good()
     if (this.fresh(L.wrongT)) S.bad()
     // 跟畫面四周的暗角同一下（ui/lord-mark.ts 的 MadView）

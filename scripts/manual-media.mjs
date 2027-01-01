@@ -84,9 +84,9 @@ async function shot(b, [x, y, width], ratio, cssW, format, quality) {
 const PIC = { width: 960, height: 540, deviceScaleFactor: 2 }
 /** 存成多寬（像素） */
 const PIC_W = 960
-/** 圖片：儀表都藏起來（show 指定的圖標留著），整個打亮一點（說明頁上是小圖，照遊戲的亮度看不清楚） */
+/** 圖片：儀表都藏起來（show 指定的圖標、轉盤留著），整個打亮一點（說明頁上是小圖，照遊戲的亮度看不清楚） */
 const picCss = (p) => `.topbar,.hud>*,.touch,.result{visibility:hidden!important}*{animation:none!important}.stage canvas{filter:brightness(${p.lum ?? 1.7})}` +
-  (p.show ? `.hud>${p.show}{visibility:visible!important;font-size:${p.mark ?? 1.6}em}` : '')
+  (p.show ? `.hud>${p.show}{visibility:visible!important;font-size:${p.mark ?? 1.6}em}.hud>${p.show} canvas{filter:brightness(1.7)}` : '')
 
 async function pic(b, base, id) {
   const p = PICS[id]

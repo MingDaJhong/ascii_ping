@@ -38,7 +38,8 @@ describe('關卡：開得過去', () => {
         steep = Math.max(steep, Math.abs(w.tilt))
         worst = Math.min(worst, now(w))
         ice = Math.max(ice, w.icing)
-        if (bot.s > lastS + 2 || bot.waiting) {
+        // 被井主抓著往回拖、拖進夢裡（種子 2 有牠）不算卡住
+        if (bot.s > lastS + 2 || bot.waiting || w.held) {
           lastS = Math.max(lastS, bot.s)
           lastT = w.t
         }

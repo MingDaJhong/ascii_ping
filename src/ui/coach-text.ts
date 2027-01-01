@@ -58,15 +58,11 @@ export const SEEK_TOUCH = `牠弄丟了三件東西，都在這個大洞裡：�
 export const STAY = '牠不讓你走：牠弄丟的東西還沒找齊'
 
 /**
- * 有井主的關卡（core/level/lord.ts）：第一次遇到牠教兩件事，看到圈要變向、撲空了才撞；第一次解夢教轉盤。
- * 有酒的時候（WINE_ON，現在拔掉了）進關卡多一行（不然不知道左上的「酒」是做什麼的），快撐不住的時候也教倒酒
+ * 有井主的關卡（core/level/lord.ts）：第一次遇到牠教兩件事，看到圈要變向、撲空了才撞；第一次解夢教轉盤
  */
-export const WINE_LINE = '船上有一瓶酒：這一關的深井裡用得到'
 export const DODGE_LINE = '井主要抓你：紅眼睛圍起來的地方，馬上變向離開'
 export const RAM_LINE = '撲空了牠會閉上眼睛：趁兜帽全黑，全速撞過去\n不撞開牠，牠會一直抓；撞中三次牠就逃走'
 export const DREAM_LINE = '短刃掃到燒得最旺的火就按\n按錯會熄掉一大截\n觸手碰到船以前全部點亮'
-export const POUR_KEYS = '撐不住的話：按住 O 倒半瓶酒給牠，解開牠的夢\n全速撞牠也會退，可是牠會記仇'
-export const POUR_TOUCH = '撐不住的話：按住「倒酒」分牠半瓶，解開牠的夢\n全速撞牠也會退，可是牠會記仇'
 /** 撿到千眼的小孩（core/level/gem.ts）：是誰的、代價是什麼、要帶去哪裡，只教一次 */
 export const GEM_LINE = '千眼的小孩：撞到岩壁牠會叫，媽媽再遠都聽得到\n帶去井裡：井主的項鍊就缺這一顆'
 /** 帶著小孩遇到井主：牠要送船、快到井底了只收下 */

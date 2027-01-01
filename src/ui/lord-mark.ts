@@ -8,11 +8,10 @@
  *                         以前寫幾成、這一次漲多少、漲得多快、降了多少，下面還有一條粗的方塊條：使用者覺得資訊太多、
  *                         跟別的量表差太遠。漲還是退看線變長變短就知道，要看幾成左上的船況有。
  *                         夢沒有醒的時候（core/level/curse.ts）換成火的橘色：在井裡是滿的，出了井一路變短，線燒完就醒了
- *                         有酒的話（lord.ts 的 WINE_ON，現在拔掉了）後面寫在喝、倒了幾成
  *
  *   MadView    瘋狂的時候畫面四周的暗角
  *
- * 解夢的轉盤在 dream-dial.ts，左上船況的「瘋狂」「酒」兩行在 sonar-scene.ts。跟別的儀表一樣是 DOM，值變了才碰
+ * 解夢的轉盤在 dream-dial.ts，左上船況的「瘋狂」那一行在 sonar-scene.ts。跟別的儀表一樣是 DOM，值變了才碰
  */
 import { BEAT, LORD } from '../core/level/lord'
 import type { World } from '../core/world'
@@ -30,13 +29,11 @@ const REST = runs('─', BAR_N)
 /** class：瘋到哪一段（最後一個是被抓著拖）× 是不是剛撞開牠（先排好，每一格不組字串） */
 const LV = ['l1', 'l2', 'l3', 'over']
 const CLS = [...LV, ...LV.map((l) => `${l} hit`)]
-const POUR = Array.from({ length: 6 }, (_, k) => ` 倒酒${'▮'.repeat(k)}${'▯'.repeat(5 - k)}`)
 
 export class LordMark {
   private readonly fill = h('i')
   private readonly rest = h('i', { class: 'r' })
-  private readonly wine = h('i')
-  private readonly body = h('b', {}, h('i', {}, 'Ψ'), this.fill, this.rest, this.wine)
+  private readonly body = h('b', {}, h('i', {}, 'Ψ'), this.fill, this.rest)
   readonly el = h('div', { class: 'san off', 'aria-hidden': 'true' }, this.body)
   private readonly st = new State(this.el, 'san', 'off')
   private readonly pin = new Pin(this.el)
@@ -55,7 +52,6 @@ export class LordMark {
     const q = Math.min(BAR_N, Math.round(san * BAR_N))
     setText(this.fill, FILL[q])
     setText(this.rest, REST[BAR_N - q])
-    setText(this.wine, L.pouring > 0 ? POUR[Math.min(5, Math.floor(L.pouring * 6))] : L.drinking ? ' 酒' : '')
     if (below !== this.low) {
       this.low = below
       this.body.classList.toggle('low', below)

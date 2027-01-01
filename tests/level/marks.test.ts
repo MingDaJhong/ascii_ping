@@ -85,6 +85,20 @@ describe('信標', () => {
     expect(o.sub.x).toBe(x)
     expect(o.level!.mark).toBe(-1)
   }, 30_000)
+
+  it('井主放進關卡以前存的：有千眼的小孩的關卡，千眼換了地方、少一個箱子，對不起來就從頭開；別的關卡照樣接得上', () => {
+    for (const [seed, ok] of [[22, false], [2, true]] as const) {
+      const w = level(seed)
+      const m = w.level!.plan.marks[0]
+      w.teleport(m.x, m.y)
+      run(w, 0.1)
+      const { lord, ...old } = snapshot(w)!
+      expect(lord, `種子 ${seed}`).toBeDefined()
+      const v = level(seed)
+      expect(resume(v, old), `種子 ${seed}`).toBe(ok)
+      expect(v.level!.mark, `種子 ${seed}`).toBe(ok ? 0 : -1)
+    }
+  }, 30_000)
 })
 
 describe('終點附近', () => {
