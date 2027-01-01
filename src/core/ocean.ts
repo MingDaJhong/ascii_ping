@@ -30,6 +30,16 @@ export const SNOW_LAYERS: SnowLayer[] = [
 export const TILE = 10
 
 /**
+ * 衝得很快的時候（井主送船，World.rushX）一顆海雪拉成一條線：頭在現在的地方，尾巴在剛剛的地方，越後面越暗。
+ * GLOW：線拉到 LONG 公尺以上的時候亮幾倍（再多；平常的亮度拉長了看不到）；FADE：尾巴暗掉幾成；MAX：一條最多幾個取樣點
+ */
+export const STREAK = { GLOW: 1.3, LONG: 3, FADE: 0.85, MAX: 256 } as const
+/** 這一層的線要畫幾個取樣點（(rx, ry) 是多長，mps 是一個取樣點多大）；1 = 不用拉長 */
+export const streakN = (rx: number, ry: number, mps: number): number => Math.max(1, Math.min(STREAK.MAX, Math.ceil(Math.max(Math.abs(rx), Math.abs(ry)) / mps)))
+/** 線的頭比平常亮幾倍 */
+export const streakK = (rx: number, ry: number): number => 1 + STREAK.GLOW * Math.min(1, Math.hypot(rx, ry) / STREAK.LONG)
+
+/**
  * 這一層在畫面範圍（世界座標 x0～x1、y0～y1）裡的每一顆海雪：cb(x, y, 亮度, 發光的強度)。
  * densK：密度乘幾倍（畫質越細，顆粒越多、越小）。每一格都會叫好幾次：cb 要先做好重複用，不要每次寫一個新的函式
  */

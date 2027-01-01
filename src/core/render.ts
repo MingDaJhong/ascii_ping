@@ -28,7 +28,7 @@ import { CHG_EDGE, GOAL_R } from './level/plan'
 import { GATE_IN, gateLeaf, HOME, homeAt } from './level/home'
 import { type Field, makeField, OBJ, resolve, SX, SY } from './field'
 import { clamp, hashInt, smoothstep, VNoise, vnoise2 } from './noise'
-import { eachSnow, SNOW_LAYERS } from './ocean'
+import { eachSnow, SNOW_LAYERS, STREAK, streakK, streakN } from './ocean'
 import { ATTEN, blipDecay, echoDecayFast, ORE_FADE, RANGE, RING_TAIL, ringAmp, ringProfile, SPEED, type Ping } from './sonar'
 import { HIT, LAMP_U, LAMP_V, SubSprite, subBounds, toWorld } from './sub'
 import { CHUNK, CHUNK_M, STRIDE, TEX, CHUNK_H, TMAT, Y0 } from './terrain'
@@ -1202,8 +1202,35 @@ export class Renderer {
     const x1 = this.x0 + f.SW * this.mps
     const yb = this.y0 - f.H * SY * this.mps
     this.snowW = w
-    this.snowFront = SNOW_LAYERS[layer].front
-    eachSnow(SNOW_LAYERS[layer], w.cam.x, w.cam.y, this.x0, yb, x1, this.y0, w.t, densK, this.flake)
+    const L = SNOW_LAYERS[layer]
+    this.snowFront = L.front
+    const rx = w.rushX * L.par
+    const ry = w.rushY * L.par
+    const n = streakN(rx, ry, this.mps)
+    if (n === 1) {
+      eachSnow(L, w.cam.x, w.cam.y, this.x0, yb, x1, this.y0, w.t, densK, this.flake)
+      return
+    }
+    // 頭在畫面外面、尾巴還在畫面裡的也要畫
+    this.tailN = n
+    this.tailX = rx / n
+    this.tailY = ry / n
+    this.tailK = streakK(rx, ry)
+    eachSnow(L, w.cam.x, w.cam.y, this.x0 - Math.max(0, rx), yb - Math.max(0, ry), x1 - Math.min(0, rx), this.y0 - Math.min(0, ry), w.t, densK, this.comet)
+  }
+
+  /** 拉成線的海雪：幾個取樣點、一個點隔多遠、頭多亮 */
+  private tailN = 1
+  private tailX = 0
+  private tailY = 0
+  private tailK = 1
+  /** 畫一顆拉成線的海雪：從頭到尾一個點一個點畫，越後面越暗 */
+  private readonly comet = (x: number, y: number, b: number, bio: number): void => {
+    const { tailN: n, tailX, tailY, tailK } = this
+    for (let j = 0; j < n; j++) {
+      const k = 1 - (STREAK.FADE * j) / n
+      this.flake(x + tailX * j, y + tailY * j, b * tailK * k, bio * k)
+    }
   }
 
   /** flake 用：現在畫的是哪個世界、這一層是不是在潛水艇前面 */

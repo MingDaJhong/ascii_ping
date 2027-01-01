@@ -9,7 +9,8 @@
  *   解夢：時間越少、越接近解開都越激烈；沒解開是四條觸手一起砸下來，不是一條一條打；沒走 GPU 的時候轉盤優先，背後的火省著算
  *   帶著千眼的小孩遇到牠：直接互助、送船，不用解夢（媽媽趕來的在 gem.test.ts；沒解開、夢沒有醒的在 curse.test.ts）
  *   存起來接得回來
- *   轉身、往上往下衝的時候斗篷不會壞掉，觸手不會從布中間穿出來（使用者回報過）
+ *   轉身、往上往下衝、奮力划水的時候斗篷不會壞掉，觸手不會從布中間穿出來（使用者回報過）
+ * 送船、打跑的那一划怎麼游在 ride.test.ts
  */
 import { describe, expect, it } from 'vitest'
 import { MAUL_ROUNDS } from '../../src/core/fault'
@@ -350,21 +351,23 @@ describe('井主的樣子', () => {
     }
   })
 
-  it('被打跑的那幾秒（仰頭、轉身、捲起觸手、衝出去）也一樣', () => {
-    for (const seed of [2, 22]) {
-      const { w, L } = meet(seed, 14)
+  it('奮力划水的時候（被打跑 14、送船 5：捲起來、甩直、衝出去）也一樣', () => {
+    // 2 往上送、22 往下送
+    for (const [seed, k] of [[2, 14], [22, 14], [2, 5], [22, 5]]) {
+      const { w, L } = meet(seed, k)
       const C = L.cloth
       const P = new LordPose()
       let [hits, frames, n] = [0, 0, 0]
-      expect(until(w, 10, () => L.state === LORD.DONE, () => {
-        if (n++ % 6 || L.show < 0.05) return
+      expect(until(w, 40, () => L.state === LORD.DONE, () => {
+        // 求交點很慢：送船二十秒，隔久一點看一次（每一下都落在不一樣的地方）
+        if (n++ % (k === 5 ? 15 : 6) || L.show < 0.05) return
         P.update(L, w)
         frames++
         hits += pierced(P, L)
-        for (let k = 0; k < NVERT; k++) if (!(Math.hypot(C.px[k] - C.bx, C.py[k] - C.by) < 95)) throw new Error(`第 ${seed} 關：布的第 ${k} 個點跑掉了`)
+        for (let i = 0; i < NVERT; i++) if (!(Math.hypot(C.px[i] - C.bx, C.py[i] - C.by) < 95)) throw new Error(`第 ${seed} 關 lord=${k}：布的第 ${i} 個點跑掉了`)
       })).toBe(true)
       expect(frames).toBeGreaterThan(20)
-      expect(hits / frames, `第 ${seed} 關`).toBeLessThan(0.4)
+      expect(hits / frames, `第 ${seed} 關 lord=${k}`).toBeLessThan(0.4)
     }
   })
 

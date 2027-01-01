@@ -38,7 +38,7 @@ import { iceTable, SHEET_N, type WallMap } from '../../core/level/icewall'
 import { relief, RELIEF_N } from '../../core/level/relief'
 import { CLUMP_F } from '../../core/level/smoke'
 import { blipDecay, BINS, type Ping } from '../../core/sonar'
-import { FISH_MAX, SNOW_LAYERS, TILE, Blips, Bubbles } from '../../core/ocean'
+import { FISH_MAX, SNOW_LAYERS, streakK, streakN, TILE, Blips, Bubbles } from '../../core/ocean'
 import { CRACKS, SubSprite, ZAP_HZ } from '../../core/sub'
 import { CHUNK, CHUNK_H, CHUNK_HM, CHUNK_M, type Chunk, FLAT, STRIDE, TEX, VSTRIDE, Y0 } from '../../core/terrain'
 import { vnoise2 } from '../../core/noise'
@@ -1219,15 +1219,20 @@ export class GpuRenderer {
     const L = SNOW_LAYERS[layer]
     const sx = w.cam.x * (1 - L.par)
     const sy = w.cam.y * (1 - L.par)
-    const tx0 = Math.floor((x0 - sx) / TILE)
-    const tx1 = Math.floor((x0 + viewW - sx) / TILE)
-    const ty0 = Math.floor((y0 - viewH - sy) / TILE)
-    const ty1 = Math.floor((y0 - sy) / TILE)
+    // 衝得很快的時候拉成線：頭在畫面外面、尾巴還在畫面裡的也要畫（跟 render.ts 的 snow 一樣）
+    const rx = w.rushX * L.par
+    const ry = w.rushY * L.par
+    const tailN = streakN(rx, ry, this.view.mps)
+    const tx0 = Math.floor((x0 - Math.max(0, rx) - sx) / TILE)
+    const tx1 = Math.floor((x0 + viewW - Math.min(0, rx) - sx) / TILE)
+    const ty0 = Math.floor((y0 - viewH - Math.max(0, ry) - sy) / TILE)
+    const ty1 = Math.floor((y0 - Math.min(0, ry) - sy) / TILE)
     const per = L.dens * TILE * TILE * snowK
     const maxPer = Math.floor(per) + 1
     const ntx = tx1 - tx0 + 1
-    const n = ntx * (ty1 - ty0 + 1) * maxPer
+    const n = ntx * (ty1 - ty0 + 1) * maxPer * tailN
     p.i('u_quads', 0).i('u_kind', 0)
+    p.i('u_tailN', tailN).f3('u_tail', rx / tailN, ry / tailN, tailN > 1 ? streakK(rx, ry) : 1)
     p.i2('u_tile0', tx0, ty0).i('u_ntx', ntx).i('u_maxPer', maxPer).f('u_per', per).i('u_seed', L.seed)
     p.f2('u_snowOff', tx0 * TILE + sx - x0, ty0 * TILE + sy)
     p.f('u_bright', L.bright).i('u_front', L.front ? 1 : 0)

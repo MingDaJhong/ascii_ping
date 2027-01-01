@@ -14,7 +14,7 @@
  * yaw 繞著直的軸轉：0 朝右、π / 2 正對鏡頭、π 朝左。遠近是很弱的透視（CAM）：靠鏡頭的大一點。
  * 全部是決定性的，每一步、每一格都不配置記憶體
  */
-import { clamp, smoothstep, TAU, vnoise1 } from '../noise'
+import { clamp, mix, smoothstep, TAU, vnoise1 } from '../noise'
 import { LordArms } from './lordarm'
 
 
@@ -58,6 +58,10 @@ const SINK = 1.6
 const PIVOT = -20
 /** 仰頭大叫（flee.ts）的時候頭抬多高、身體往後仰多少（弧度） */
 const HOWL = [1, 0.16] as const
+/** 送船（ride.ts）：往上、往下游的時候頭看著要去的地方抬多高；身體本來往前彎多少、往前游的時候多彎、往上游的時候往後仰、捲起來蓄力的時候縮回去多少（弧度） */
+const SWIM = [0.42, 0.1, 0.14, 0.2, 0.16] as const
+/** 送船的時候水最多往後沖多快（公尺／秒）：照真的速度沖的話，一下快一下慢，整件斗篷會甩到頭上，觸手也跟著從布裡穿出來 */
+const STREAM = 14
 
 const RF = new Float64Array(NC * NR)
 const RY = new Float64Array(NC * NR)
@@ -334,6 +338,13 @@ export class LordCloth {
   lean = 0
   /** 仰頭大叫幾成（lord.ts 被打跑的時候設） */
   howl = 0
+  /** 送船：看著前面游幾成、往前（牠面向的那一邊）和往上各幾成、蓄力縮起來幾成（甩出去的時候是負的；lord.ts 送船的時候設） */
+  swim = 0
+  swimF = 0
+  swimV = 0
+  crouch = 0
+  /** 被打跑、衝走的時候：布、觸手跟著身體一起搬（lord.ts 設；送船的時候一定是） */
+  bolt = false
   private yawV = 0
   private headV = 0
   /** 帽尾面向哪邊（慢半拍、會甩過頭）；垂下來的布被水帶到哪裡（公尺） */
@@ -378,9 +389,10 @@ export class LordCloth {
     const turn = clamp((tx - x) / 26, -1, 1)
     const want = Math.PI / 2 - turn * (Math.PI / 2 - REST) + 0.1 * Math.sin(t * 0.37)
     const look = Math.PI / 2 - turn * (Math.PI / 2 - REST - TURN) + 0.12 * Math.sin(t * 0.53 + 1)
-    const { howl } = this
-    const nod = clamp(Math.atan2(ty - y + DOWN - HEAD[1], Math.max(18, Math.abs(tx - x))), -0.5, 0.35) * 0.55 * (1 - howl) + HOWL[0] * howl + 0.04 * Math.sin(t * 0.61)
-    const lean = (0.05 + 0.13 * mad) * (1 - howl) - HOWL[1] * howl + 0.03 * Math.sin(t * 0.29)
+    const { howl, swim } = this
+    const nod = mix(clamp(Math.atan2(ty - y + DOWN - HEAD[1], Math.max(18, Math.abs(tx - x))), -0.5, 0.35) * 0.55, SWIM[0] * this.swimV, swim) * (1 - howl) + HOWL[0] * howl + 0.04 * Math.sin(t * 0.61)
+    const bow = SWIM[1] + SWIM[2] * this.swimF - SWIM[3] * this.swimV - SWIM[4] * this.crouch
+    const lean = mix(0.05 + 0.13 * mad, bow, swim) * (1 - howl) - HOWL[1] * howl + 0.03 * Math.sin(t * 0.29)
     const n = Math.max(1, Math.ceil(dt * 60 - 1e-6))
     const h = dt / n
     if (!this.on) {
@@ -421,6 +433,9 @@ export class LordCloth {
     const y0 = this.by
     this.rise += ((wy - y0) / dt - this.rise) * Math.min(1, 6 * dt)
     this.run += ((wx - x0) / dt - this.run) * Math.min(1, 6 * dt)
+    // 送船、衝走：布跟著牠一起搬，只留 STREAM 那麼快的水。一半照這一步真的走多快：只照慢慢跟上的算，每一下衝出去布都先被猛扯、再整片彈到頭上
+    const v = (Math.sqrt(this.rise * this.rise + this.run * this.run) + Math.sqrt((wx - x0) ** 2 + (wy - y0) ** 2) / dt) / 2
+    const along = hold || this.bolt ? 1 - STREAM / Math.max(STREAM, v) : 0
     for (let k = 1; k <= n; k++) {
       // 轉身：有慣性，會稍微轉過頭再回來；頭先轉
       this.yawV += (7 * (want - this.yaw) - 4.4 * this.yawV) * h
@@ -432,9 +447,15 @@ export class LordCloth {
       this.hang(t - dt + k * h, h)
       // 平常慢慢點頭；大叫是一下子往後仰
       this.nod += (nod - this.nod) * Math.min(1, (2 + 7 * howl) * h)
-      this.lean += (lean - this.lean) * Math.min(1, (2 + 5 * howl) * h)
+      this.lean += (lean - this.lean) * Math.min(1, (2 + 5 * howl + 4 * swim) * h)
       this.bx = x0 + ((wx - x0) * k) / n
       this.by = y0 + ((wy - y0) * k) / n
+      if (along > 0) {
+        for (let i = 0; i < this.x.length; i++) {
+          this.x[i] += (along * (wx - x0)) / n
+          this.y[i] += (along * (wy - y0)) / n
+        }
+      }
       this.sub(t - dt + k * h, h)
       this.arms.step(this, t - dt + k * h, h, tx, ty, reach, hold, false)
     }

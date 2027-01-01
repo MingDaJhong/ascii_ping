@@ -20,7 +20,7 @@
  */
 import { EDGE_REL, EDGE_T, OBJ, SX, SY } from '../../core/field'
 import { MAT, MAT_COUNT } from '../../core/grid'
-import { TILE } from '../../core/ocean'
+import { STREAK, TILE } from '../../core/ocean'
 import { BAYER, CONTRAST, DOT_GAIN, DOT_ROUND, DOTS, DUO_BG, DUO_BG_MAX, PATTERN_GAIN, RES, RUNES, VMAX } from '../../core/hifi'
 import {
   BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
@@ -3066,6 +3066,8 @@ uniform int u_seed;
 uniform vec2 u_snowOff;    // 第一塊的左下角 + 這一層的視差位移（x 離畫面左邊幾公尺）
 uniform float u_bright;
 uniform bool u_front;
+uniform int u_tailN;       // 拉成線（ocean.ts 的 STREAK）：一條幾個取樣點（1 = 不拉長）
+uniform vec3 u_tail;       // 一個點隔多遠、頭多亮
 uniform float u_t;
 
 flat out float v_v;
@@ -3128,7 +3130,10 @@ bool sprite(int id, out ivec2 k, out int n) {
   v_r0 = v_r1 = v_r2 = v_r3 = vec4(0.0);
   v_rn = 0;
   if (u_kind == 0) {
-    // 海雪（ocean.ts 的 eachSnow）
+    // 海雪（ocean.ts 的 eachSnow）：拉成線的時候一顆畫 u_tailN 個點（render.ts 的 comet）
+    float tj = float(id % u_tailN);
+    float tk = 1.0 - ${f(STREAK.FADE)} * tj / float(u_tailN);
+    id /= u_tailN;
     int kk = id % u_maxPer;
     int tile = id / u_maxPer;
     int dtx = tile % u_ntx;
@@ -3143,8 +3148,8 @@ bool sprite(int id, out ivec2 k, out int n) {
     float t = u_t;
     float drift = -0.12 * t + 0.5 * sin(t * (0.2 + 0.2 * hash2(a, b + 3, sd)) + hash2(a, b + 4, sd) * 6.28);
     float sink = (0.05 + 0.12 * hash2(a, b + 5, sd)) * t;
-    float x = float(dtx) * TILE + u_snowOff.x + mod(hash2(a, b + 1, sd) * TILE + drift, TILE);
-    float y = float(dty) * TILE + u_snowOff.y + mod(hash2(a, b + 2, sd) * TILE - sink, TILE);
+    float x = float(dtx) * TILE + u_snowOff.x + mod(hash2(a, b + 1, sd) * TILE + drift, TILE) + u_tail.x * tj;
+    float y = float(dty) * TILE + u_snowOff.y + mod(hash2(a, b + 2, sd) * TILE - sink, TILE) + u_tail.y * tj;
     float x1 = float(u_sN.x) * u_mps;
     float yb = u_y0 - float(u_sN.y) * u_mps;
     if (x < 0.0 || x > x1 || y < yb || y > u_y0) return false;
@@ -3152,7 +3157,8 @@ bool sprite(int id, out ivec2 k, out int n) {
     if (k.x < 0) return false;
     if (!u_front && objAt(k) != OBJ_WATER) return false;
     float bio = hash2(a, b + 6, sd) < 0.045 ? pow(max(0.0, sin(t * (0.5 + hash2(a, b + 7, sd)) + hash2(a, b + 8, sd) * 6.28)), 10.0) : 0.0;
-    float br = u_bright * (0.55 + 0.45 * hash2(a, b + 9, sd));
+    bio *= tk;
+    float br = u_bright * (0.55 + 0.45 * hash2(a, b + 9, sd)) * u_tail.z * tk;
     float lit = beamAt(k) * 2.6;
     float flash = 0.0;
     for (int p = 0; p < NP; p++) {

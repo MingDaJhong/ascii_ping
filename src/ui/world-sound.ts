@@ -173,7 +173,7 @@ export class WorldSound {
 
   private beds(w: World, depth: number): void {
     const S = this.sound
-    const { plan } = w.level!
+    const { plan, lord } = w.level!
     const { x } = w.sub
     const y = w.sub.y + BODY_MID
     // 火山：在噴的隆隆聲最大，快要噴的地震小一點，平常一直冒煙的只有很近才聽得到。只留最大聲的那一座（一群一起噴不會爆音）
@@ -196,8 +196,10 @@ export class WorldSound {
         far = d
       }
     }
-    // 被火山灰、水擋住的震動：畫面在晃就聽得到
-    S.bed(BED.RUMBLE, Math.max(loud, 0.35 * Math.min(1, w.shake.x * w.shake.x + w.shake.y * w.shake.y)), 110 + 420 * Math.exp(-far / 60))
+    // 被火山灰、水擋住的震動：畫面在晃就聽得到。井主划水的那種晃不算（送船、被打跑；不是震動，是船被頂出去）
+    const qx = w.shake.x + (lord?.tugX ?? 0)
+    const qy = w.shake.y + (lord?.tugY ?? 0)
+    S.bed(BED.RUMBLE, Math.max(loud, 0.35 * Math.min(1, qx * qx + qy * qy)), 110 + 420 * Math.exp(-far / 60))
     let steam = 0
     far = VENT_FAR
     for (let i = 0; i < plan.vents.length; i++) {

@@ -37,7 +37,7 @@
 | 千眼 | `?level=5&eyes=1`、`?level=9&eyes=1` |
 | 異文和遺物 | `?level=3&yiwen=2&t=1.5`、`?level=3&yiwen=3&t=1.5`、`?level=3&yiwen=4&t=2` |
 | 異文消滅千眼（剛抓住、點全亮、捏扁、爆開） | `?level=55&yiwen=6`，`t=` 2.9、5、7.5、8.3 |
-| 井主（站著、快瘋了、解夢、裝回眼睛送船、拍碎船） | `?level=2&lord=2&t=3&dark&noping`、`?level=2&lord=3&t=3&dark&noping`、`?level=2&lord=4&t=4&dark&noping`、`?level=2&lord=5&dark&noping` 的 `t=` 1.6、2.7、4.2、`?level=2&lord=8&t=3.8&dark&noping`；轉身：不加 `pause`，按一下讓船調頭的方向鍵，第 10～11 秒按 Enter 停住再比 |
+| 井主（站著、快瘋了、解夢、裝回眼睛送船、拍碎船） | `?level=2&lord=2&t=3&dark&noping`、`?level=2&lord=3&t=3&dark&noping`、`?level=2&lord=4&t=4&dark&noping`、`?level=2&lord=5&dark&noping` 的 `t=` 1.6、2.7、4.2、8.2（最後這個在送船途中，顆粒拉成線）、`?level=2&lord=8&t=3.8&dark&noping`；轉身：不加 `pause`，按一下讓船調頭的方向鍵，第 10～11 秒按 Enter 停住再比 |
 | 千眼的育嬰房（綠光、觸鬚；媽媽和小孩睡在裡面；帶在船上） | `?level=22&lord=10&t=1`，在 console 設 `w = __sonar.world; G = w.level.lord.gem; w.teleport(G.x - 2, G.y + 10, 1)` 再 `w.step(1/60)` 幾次；`?level=22&lord=11&t=2` |
 | 小孩叫（兩圈綠色的波） | `?level=22&lord=11&t=2`，在 console 設 `w = __sonar.world; G = w.level.lord.gem; G.cryT = w.t; G.cx = w.sub.x; G.cy = w.sub.y` 再 `w.step(1/60)` 二、三十次 |
 | 千眼的媽媽趕走井主（炸開、圍著咬、項鍊斷掉、吸收） | `?level=22&lord=12&dark&noping`，不加 `pause`，看到炸開以後按 Enter 停住比，再繼續、再停 |

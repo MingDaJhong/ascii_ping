@@ -9,7 +9,7 @@
  *         游起來就把整條往後面收，稍微散開一點，不會十條疊成一條
  *   硬度  不會折成一個角，也不會繞成一圈：一段的頭尾不能靠得太近，游得越快越直
  *   布    碰到下襬就讓開，不會穿過斗篷
- *   逃走  只有被打跑的那一下像章魚一樣捲起來蓄力，再一下子往後甩直（coil、lash；使用者要的）
+ *   奮力划  被打跑、送船的時候像章魚一樣捲起來蓄力，再一下子往後甩直（coil、lash；使用者要的，只有這兩個時候可以捲）
  * 全部是決定性的，每一步都不配置記憶體（開根號用 Math.sqrt：Math.hypot 每叫一次就配置一次）
  */
 import { clamp, hash1, smoothstep, vnoise1 } from '../noise'
@@ -57,6 +57,8 @@ const HELD = [-6, -6.5] as const
  * 照真的速度沖的話，往下的時候十條全部豎在頭上、擋住項鍊，往上的時候全部垂到畫面外面
  */
 const FLOW = [6, 1.5, 3] as const
+/** 送船的時候水最多往後沖多快（公尺／秒）：照真的速度（一秒幾十公尺）沖的話，一慢下來觸手就往前甩到斗篷上 */
+const STREAM = 6
 /** 露在外面的離下襬至少多遠（公尺，再加上自己的粗細）：畫出來的線比這些點稍微切過彎的裡面，要多留一點 */
 const CLEAR = 3
 /** 從下襬鑽出來的時候往外撇多少（跟布的方向比）：直直往下的話一下子就掉出畫面 */
@@ -90,11 +92,16 @@ const SPAN = Float64Array.from(U, (u, i) => (i > 1 ? Math.sqrt(LINK[i] ** 2 + LI
 
 /**
  * 捲起來蓄力：根部到這幾成先往外伸、後面才一路捲（捲的地方離斗篷遠一點，不會撞到布）、一共捲幾弧度；
- * 這時候相鄰兩截可以彎得更多、一段的頭尾可以靠得更近（都是平常的幾成）；捲、甩的時候肌肉再加多有力
+ * 這時候相鄰兩截可以彎得更多、一段的頭尾可以靠得更近（都是平常的幾成）；捲的時候肌肉再加多有力
  */
 const COIL = [0.22, 1.05, 4.6] as const
 const SOFT = [0.9, 0.28] as const
-const HEAVE = [9, 16] as const
+const HEAVE = 9
+/**
+ * 甩出去的時候肌肉再加多有力；往上甩的時候從下襬鑽出來往外撇多少（不然一半的長度都花在轉彎）；
+ * 甩直以後水阻多多少（每秒），末端跟著水慢慢波動多大
+ */
+const STROKE = [28, 0.9, 55, 0.3] as const
 
 /** 露在外面的每一點要離下襬多遠 */
 const ROOM = Float64Array.from({ length: ARMS.length * KNOTS }, (_, k) => girth(ARMS[Math.floor(k / KNOTS)][1], U[k % KNOTS]) + CLEAR)
@@ -117,10 +124,14 @@ export class LordArms {
   /** 上一步身體在哪裡 */
   private bx = 0
   private by = 0
-  /** 捲起來幾成、往 lashX 那一邊（-1、1）甩直幾成（lord.ts 被打跑的時候設） */
+  /** 捲起來幾成；往 (lashX, lashY) 甩直幾成、十條往外散開多少（lord.ts 被打跑、送船的時候設） */
   coil = 0
   lash = 0
   lashX = 0
+  lashY = 0
+  fan = 0
+  /** 送船：甩直以後穩穩地拖在後面幾成（甩出去的那一下是 0，才甩得像鞭子） */
+  trail = 0
 
   /** 整隻一下子換到很遠的地方：跟著搬 */
   move(dx: number, dy: number): void {
@@ -133,27 +144,36 @@ export class LordArms {
   }
 
   /**
-   * 走一步。(sx, sy) 船在哪裡、reach 伸向船幾成、hold 正在用觸手送船（兩條都從底下托著，水不把它沖走）；
+   * 走一步。(sx, sy) 船在哪裡、reach 伸向船幾成、hold 正在用觸手送船（前面兩條從底下托著，水不把它沖走；其他的在划水）；
    * put：直接擺成想要的樣子（剛出現的時候）
    */
   step(C: LordCloth, t: number, h: number, sx: number, sy: number, reach: number, hold: boolean, put: boolean): void {
-    const { x, y, z, vx, vy, vz, ox: wasX, oy: wasY, oz: wasZ, root: R, coil, lash } = this
-    // 送船的時候水整個跟著牠走（照這一步真的走多少，不照慢慢跟上的 run、rise：不然一煞車觸手就往前甩到斗篷上）；其他時候水不動
-    const wx = hold && !put ? (C.bx - this.bx) / h : 0
-    const wy = hold && !put ? (C.by - this.by) / h : 0
+    const { x, y, z, vx, vy, vz, ox: wasX, oy: wasY, oz: wasZ, root: R } = this
+    // 送船、衝走的時候水跟著牠走（照這一步真的走多少，不照慢慢跟上的 run、rise），只留一點往後沖（STREAM）；其他時候水不動
+    const swept = (hold || C.bolt) && !put
+    const bodyX = swept ? (C.bx - this.bx) / h : 0
+    const bodyY = swept ? (C.by - this.by) / h : 0
     this.bx = C.bx
     this.by = C.by
-    const run = hold ? 0 : C.run
-    const rise = hold ? 0 : C.rise
+    const slow = hold || C.bolt ? STREAM / Math.max(STREAM, Math.sqrt(C.run * C.run + C.rise * C.rise)) : 1
     const fan = FAN[0] + FAN[1] * Math.sin(t * FAN[2])
     // 水自己也在慢慢流
     const flowX = 1.3 * Math.sin(t * 0.23) + 0.7 * Math.sin(t * 0.61 + 2)
     const flowZ = 1.2 * Math.sin(t * 0.19 + 4)
-    const q0 = 1 - Math.exp(-DRAG * h)
     const q1 = 1 - Math.exp(-GLIDE * h)
     for (let n = 0; n < ARMS.length; n++) {
       const [length, w0, el, far] = ARMS[n]
       C.hem(n, w0, R)
+      // 托著船的不划、不跟著水飄
+      const own = hold && far > 0
+      const run = own ? 0 : C.run * slow
+      const rise = own ? 0 : C.rise * slow
+      const coil = own ? 0 : this.coil
+      const lash = own ? 0 : this.lash
+      const trail = own ? 0 : this.trail
+      const q0 = 1 - Math.exp(-(DRAG + STROKE[2] * trail) * h)
+      const wx = swept ? bodyX - run : 0
+      const wy = swept ? bodyY - rise : 0
       const f1 = hash1(n, 531) * 6.283
       const f2 = hash1(n, 532) * 6.283
       // 往外的方向壓扁一點、往左右偏：正對鏡頭的話只看得到一根柱子
@@ -196,7 +216,7 @@ export class LordArms {
       z[at] = R[2]
       // 順著布鑽出來，稍微往外撇；游起來水把它往斗篷裡面壓的話就先轉過去（往外壓不動，外面是布）
       const turn = fast * smoothstep(0, 0.6, run * back * ox)
-      const splay = SPLAY * (1 - turn)
+      const splay = SPLAY * (1 - turn) + STROKE[1] * lash * Math.max(0, this.lashY)
       const dx = R[3] - run * back * turn + ox * splay
       const dy = R[4] - up * back * turn
       const dz = R[5] + oz * splay
@@ -205,6 +225,10 @@ export class LordArms {
       y[at + 1] = R[1] + dy * l1
       z[at + 1] = R[2] + dz * l1
       if (fast > 0 && !put) this.sweep(at, h * fast, -run * back, -up * back - 0.5)
+      // 甩直以後這一節該在哪裡
+      let tx = x[at + 1]
+      let ty = y[at + 1]
+      let tz = z[at + 1]
       // ── 肌肉、水 ──
       for (let i = 2; i < KNOTS; i++) {
         const k = at + i
@@ -237,9 +261,9 @@ export class LordArms {
           ez += (Math.cos(q) * Math.sin(A) - ez) * coil
         }
         if (lash > 0) {
-          ex += (this.lashX + 0.35 * Math.cos(A) - ex) * lash
-          ey += (0.12 * Math.sin(f1) - 0.15 - ey) * lash
-          ez += (0.35 * Math.sin(A) - ez) * lash
+          ex += (this.lashX + this.fan * Math.cos(A) - ex) * lash
+          ey += (0.12 * Math.sin(f1) + this.lashY - ey) * lash
+          ez += (this.fan * Math.sin(A) - ez) * lash
         }
         // 跟上一截的方向折衷：整條才順
         const b = 0.5 / (length * LINK[i - 1])
@@ -247,9 +271,22 @@ export class LordArms {
         ey += b * (y[p] - y[p - 1])
         ez += b * (z[p] - z[p - 1])
         const e = L / (Math.sqrt(ex * ex + ey * ey + ez * ez) || 1)
-        const px = x[p] + ex * e
-        const py = y[p] + ey * e
-        const pz = z[p] + ez * e
+        let px = x[p] + ex * e
+        let py = y[p] + ey * e
+        let pz = z[p] + ez * e
+        if (trail > 0) {
+          // 每一節各自靠到該在的地方，不跟著前一節走：跟著走的話一點點抖動一節一節放大，整條一直彈、皺成一團
+          const qx = this.lashX + this.fan * Math.cos(A) + STROKE[3] * u * Math.sin(2.3 * t - 5 * u + f1)
+          const qy = this.lashY + 0.12 * Math.sin(f1)
+          const qz = this.fan * Math.sin(A) + STROKE[3] * u * Math.sin(1.9 * t - 4 * u + f2)
+          const m = L / (Math.sqrt(qx * qx + qy * qy + qz * qz) || 1)
+          tx += qx * m
+          ty += qy * m
+          tz += qz * m
+          px += (tx - px) * trail
+          py += (ty - py) * trail
+          pz += (tz - pz) * trail
+        }
         if (put) {
           x[k] = px
           y[k] = py
@@ -257,7 +294,7 @@ export class LordArms {
           vx[k] = vy[k] = vz[k] = 0
           continue
         }
-        const K = FORCE[0] + (FORCE[1] - FORCE[0]) * u + GRAB * g + HEAVE[0] * coil + HEAVE[1] * lash
+        const K = FORCE[0] + (FORCE[1] - FORCE[0]) * u + GRAB * g + HEAVE * coil + STROKE[0] * lash
         vx[k] += (wx + flowX * u + K * (px - wasX[i]) - vx[k]) * q0
         vy[k] += (flowY + K * (py - wasY[i]) - vy[k]) * q0
         vz[k] += (flowZ * u + K * (pz - wasZ[i]) - vz[k]) * q0
@@ -265,7 +302,8 @@ export class LordArms {
         y[k] = wasY[i] + vy[k] * h
         z[k] = wasZ[i] + vz[k] * h
       }
-      this.relax(C, at, length, fast, (OPEN_V * h) / PULLS)
+      // 送船的時候水沖得不快，甩出去的那一下要自己拉直
+      this.relax(C, at, length, Math.max(fast, lash), coil, (OPEN_V * h) / PULLS)
       if (put) continue
       for (let i = 2; i < KNOTS; i++) {
         const k = at + i
@@ -278,10 +316,10 @@ export class LordArms {
 
   /**
    * 第 at 個點開始的那一條（全長 length）：不會拉長，也不會折成一個角；碰到布就讓開。
-   * fast：游得多快（0～1）；wide：一次最多撐開幾公尺
+   * fast：游得多快（0～1）；coil：捲起來幾成；wide：一次最多撐開幾公尺
    */
-  private relax(C: LordCloth, at: number, length: number, fast: number, wide: number): void {
-    const { x, y, z, rest, coil } = this
+  private relax(C: LordCloth, at: number, length: number, fast: number, coil: number, wide: number): void {
+    const { x, y, z, rest } = this
     const taut = TAUT * fast
     const bend = 1 - (1 - SOFT[0]) * coil
     const near = 1 - (1 - SOFT[1]) * coil

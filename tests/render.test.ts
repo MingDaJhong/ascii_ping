@@ -291,4 +291,31 @@ describe('畫面', () => {
     b.render(w, 275, 75, 2.5)
     expect(b.mps).toBeLessThan(a.mps / 2)
   })
+
+  it('衝得很快的時候（井主送船）海雪拉成線，方向跟著船；停下來就是原本的一點一點', () => {
+    const w = new World(3, 0)
+    w.sub.light = false
+    /** 海雪的取樣點有幾個；左右、上下隔壁也是海雪的各有幾成 */
+    const look = (rx: number, ry: number): { n: number; h: number; v: number } => {
+      w.rushX = rx
+      w.rushY = ry
+      const f = new Renderer().render(w, 150, 42, 1)
+      const snow = (k: number): boolean => f.sm[k] === MAT.SNOW || f.sm[k] === MAT.BIO
+      let [n, h, v] = [0, 0, 0]
+      for (let k = 0; k < f.sm.length - f.SW; k++) {
+        if (!snow(k)) continue
+        n++
+        if (snow(k + 1)) h++
+        if (snow(k + f.SW)) v++
+      }
+      return { n, h: h / n, v: v / n }
+    }
+    const still = look(0, 0)
+    const side = look(9, 0)
+    const up = look(0, 9)
+    expect(still.n).toBeGreaterThan(20)
+    expect([side.n > 4 * still.n, up.n > 4 * still.n]).toEqual([true, true])
+    expect([side.h > 0.7, side.v < 0.3, up.v > 0.7, up.h < 0.3]).toEqual([true, true, true, true])
+    expect(look(0, 0)).toEqual(still)
+  })
 })

@@ -428,6 +428,9 @@ export class World {
   washX = 0
   washY = 0
   safeT = -Infinity
+  /** 井主送船、被牠那一划轟開：衝得太快，海裡的顆粒拉成一條一條的線，往哪邊、多長（公尺；level/ride.ts、ocean.ts 的 STREAK）。0 = 平常的一點一點 */
+  rushX = 0
+  rushY = 0
   /** 被井主拖進夢裡、用觸手送著走（level/lord.ts）：聲納發不出去、燈不亮，放開以後照玩家原來的設定 */
   get muffled(): boolean {
     return this.level?.lord?.busy ?? false
@@ -873,6 +876,7 @@ export class World {
     this.blowK = this.blowAcc = 0
     this.hullIce = 0
     this.jolt = 0
+    this.rushX = this.rushY = 0
     this.kickT = -Infinity
     this.dent = 0
     this.belly = 0
@@ -1270,6 +1274,11 @@ export class World {
     // 井主：越瘋畫面越站不穩，慢慢晃（好幾秒一趟，不是抖）。解夢的時候只晃一點點：船在轉盤中間，晃出去就撞到刻度了。
     // 用慢慢變的 eyes，不用 san：夢一結束 san 直接歸零，船會跳一下
     const lord = this.level?.lord
+    if (lord) {
+      // 井主送船每划一下、被打跑那一划把船轟開：船先頂出去，鏡頭慢半拍才跟上
+      this.shake.x -= lord.tugX
+      this.shake.y -= lord.tugY
+    }
     if (lord && lord.eyes > 0.1) {
       const mad = lord.eyes * lord.eyes * (1 - 0.65 * lord.veil)
       this.shake.x += 2.6 * mad * Math.sin(t * 0.83)

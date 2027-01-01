@@ -27,7 +27,7 @@
  *                  一下是燒著的假地形、一下是真的。在井裡火只燒到畫面邊上，出了井才整片燒，再 40 秒才醒。以前是項鍊斷掉變成千眼：牠要船幫牠找齊項鍊，不應該留下來（使用者決定的）
  *              不管哪一種，牠都轉身離開，這一關不再出手（不會卡死）
  *   互助       船上帶著項鍊缺的眼睛（千眼的小孩，gem.ts）：牠一來就認出來，不抓你、不用解夢，san 也不漲。眼睛飛回墜子、整條項鍊亮起來，
- *              牠用觸手把船送到井的另一頭（CARRY）。以前要先解夢、又沒撞過牠才送，使用者改成直接互助
+ *              牠用觸手把船送到井的另一頭（CARRY，一下一下奮力地划：ride.ts）。以前要先解夢、又沒撞過牠才送，使用者改成直接互助
  *   媽媽來了   帶著小孩、牠的媽媽又追在附近的話不送船：小孩嚇得叫媽媽，井主站在那裡等，媽媽一到就把牠趕走（FRAY，feud.ts）：
  *              炸開成一堆眼睛圍著牠咬，項鍊斷掉，牠逃走，這一關不再來（使用者決定的：這樣去偷小孩才合理）
  *
@@ -36,7 +36,7 @@
  * 牠在岩石後面游（不算碰撞，岩石擋住牠：lordskin.ts 只畫在水裡），所以不會卡住；整隻被岩石擋住就等於不在畫面裡。
  * 全部決定性（雜湊），每一步不配置記憶體
  */
-import { clamp, hash1, hash2, smoothstep } from '../noise'
+import { clamp, hash1, hash2, mix, smoothstep } from '../noise'
 import type { Blips } from '../ocean'
 import { type Ping, ringAmp, SPEED } from '../sonar'
 import type { World } from '../world'
@@ -46,8 +46,10 @@ import { expo, FEUD, FEUD_NEAR, FEUD_R, FEUD_WAIT, fallX, fallY } from './feud'
 import { coiling, draining, FLEE, howling, lashing, turning, WASH } from './flee'
 import { GEM, Gem } from './gem'
 import type { Level } from './level'
+import { KNOTS } from './lordarm'
 import { LordCloth } from './lordcloth'
 import { BODY_MID } from './plan'
+import { bracing, curling, gone, rattle, RIDE, shove, strokes, whipping } from './ride'
 import type { Well } from './well'
 
 /** 不在、跟著船、被撞退、解夢、拍下來、送船、離開、這一關不再出現、抓到船往回拖、鬆開船可是夢沒有醒、被千眼的媽媽圍攻、被船打跑 */
@@ -197,14 +199,20 @@ const MEET = 18
 /**
  * 被打跑（flee.ts）。站的地方：撞到以後退到離船 FAR 公尺（太近的話斗篷壓在船頭上；畫面窄、水不夠寬的時候近一點，最近 NEAR，整段都看得到牠），
  * 轉過去的時候往回補 TURN 公尺（面向哪邊，身體就往哪邊偏：補回來才像在原地轉），背對著船以後最多用 V 公尺／秒跟著船（倒退著追很怪）。
- * 再來是：大叫的時候畫面震多大、鏡頭往牠那邊移幾公尺；一划以後衝多快（公尺／秒；再快的話斗篷被水沖得太後面，觸手會穿出來）；
+ * 再來是：大叫的時候畫面震多大、鏡頭往牠那邊移幾公尺；一划以後衝多快（公尺／秒）、幾秒衝到最快；
  * 一秒冒幾顆氣泡：大叫的時候從帽口、一划的時候往船那邊噴
  */
 const STAND = { FAR: 44, NEAR: 30, TURN: 20, V: 14 } as const
 const ROAR = 1.5
 const PEEK = 8
-const BOLT_V = 60
-const SPRAY = [45, 300] as const
+const BOLT_V = 180
+const BOLT_T = 0.4
+const SPRAY = [45, 900] as const
+/**
+ * 一划的那一下（跟送船一樣的做法，更重）。LURCH：鏡頭跟不上，船在畫面上被轟開幾公尺（畫面窄的時候最多 WIDE 成）；THUD：重重震幾公尺；
+ * HUM：捲到底繃著的時候微微抖幾公尺；SMEAR：船被轟開的時候，海裡的顆粒拉成幾秒的路那麼長的線
+ */
+const BLAST = { LURCH: 14, WIDE: 0.14, THUD: 3, HUM: 0.5, SMEAR: 0.2 } as const
 
 // ── 解夢 ──
 /** 幾秒以內要加滿（使用者要的：20 秒太短，再久一點） */
@@ -299,9 +307,23 @@ const WAKE_T = [0.3, 1.6] as const
 /** san 多少以上聽得到心跳 */
 export const BEAT = 0.08
 
-/** 送船：每秒幾公尺、頭尾各幾秒慢下來 */
-const TOW_V = 50
-const TOW_R = 2.2
+/**
+ * 送船（ride.ts 是時間表）。海裡的顆粒拉成幾秒的路那麼長的線；每划一下船往前頂出去幾公尺（蓄力的時候先往回縮幾公尺）、牠自己多往前竄幾公尺；
+ * 畫面：划出去那一下震幾公尺，衝得快的時候、捲到底繃著的時候微微抖幾公尺；鏡頭往牠那邊移幾公尺（看得到整隻在游）；
+ * 一秒冒幾顆氣泡：觸手甩出去的時候從觸手上、平常從船身旁邊刮過去
+ */
+const SMEAR = 0.09
+const LURCH = [7, 1.8] as const
+const SPRINT = 5
+const THUD = 2
+const HUM = [0.1, 0.32] as const
+const ASIDE = 11
+const WAKE_N = [330, 34] as const
+/**
+ * 觸手甩出去的時候往後甩、往外散開各多少：往左右游、往上游、往下游。根部在斗篷底下，往下游的時候要整條翻上去，
+ * 直直往上甩的話一半的長度都花在轉彎：往外多一點，像傘撐開一樣
+ */
+const SPREAD = [[1, 0.35], [1, 0.55], [0.5, 1]] as const
 /** 送之前先把眼睛裝回去：牠靠過來幾秒、眼睛飛幾秒、項鍊亮起來幾秒 */
 const GIVE = [1.4, 0.9, 1.3] as const
 /** 快到井底了（剩不到 NIGH 公尺）不用送：幾秒開始飛、飛幾秒，牠多站幾秒才走 */
@@ -505,7 +527,18 @@ export class Lord {
   private round = 0
   /** 沒解開的時候一定要哪一種結局（除錯用；0 = 看雜湊） */
   private fate = 0
-  private tow: { t: number; T: number; R: number; s0: number; s1: number; ox: number; oy: number } | null = null
+  /** 沿著路線從 s0 搬到 s1：t 開始、一共 T 秒；ox、oy 是船本來離路線多遠。送船：beat 幾秒划一下、第 n 下是最後一下（t 是第一下，之前在蓄力）；往回拖：beat 是 0，等速拖 */
+  private tow: { t: number; T: number; beat: number; n: number; s0: number; s1: number; ox: number; oy: number } | null = null
+  /** 送船：往哪邊走（單位向量，慢慢轉）、多快（公尺／秒）；鏡頭被甩在後面幾公尺（world.ts） */
+  private wayX = 0
+  private wayY = 0
+  private pace = 0
+  private dashed = 0
+  /** 被打跑的那一划：水往哪裡沖、多強（0～1） */
+  private blastX = 0
+  private blastY = 0
+  tugX = 0
+  tugY = 0
   /** 互助：眼睛裝回去、項鍊亮起來以後，什麼時候開始送 */
   private towT = Infinity
   private readonly pt = { x: 0, y: 0 }
@@ -569,22 +602,26 @@ export class Lord {
     const q = this.tow
     if (!q) return false
     const s = w.sub
-    const u = Math.max(0, w.t - q.t)
-    const { R } = q
-    const v = (q.s1 - q.s0) / (q.T - R)
+    const u = w.t - q.t
+    const { beat, n } = q
+    const v = (q.s1 - q.s0) / (q.T - DRAG_R)
     const left = q.T - u
-    const S = u >= q.T ? q.s1 : u < R ? q.s0 + (v * u * u) / (2 * R) : left < R ? q.s1 - (v * left * left) / (2 * R) : q.s0 + v * (u - R / 2)
-    // 轉角抹圓
+    // 送船一下一下地划（ride.ts）；往回拖的時候等速，頭尾各 DRAG_R 秒加速、慢下來
+    const S = u >= q.T ? q.s1
+      : beat > 0 ? q.s0 + ((q.s1 - q.s0) * gone(Math.max(0, u), beat, n)) / gone(q.T, beat, n)
+      : u < DRAG_R ? q.s0 + (v * u * u) / (2 * DRAG_R) : left < DRAG_R ? q.s1 - (v * left * left) / (2 * DRAG_R) : q.s0 + v * (u - DRAG_R / 2)
+    // 轉角抹圓；送船很快，抹得細一點，不然看得出一折一折地轉
     const r = Math.min(26, Math.abs(S - q.s0), Math.abs(q.s1 - S))
+    const m = beat > 0 ? 5 : 2
     let x = 0
     let y = 0
-    for (let k = -2; k <= 2; k++) {
-      this.level.pointAt(S + (k * r) / 2, this.pt)
-      x += this.pt.x / 5
-      y += this.pt.y / 5
+    for (let k = -m; k <= m; k++) {
+      this.level.pointAt(S + (k * r) / m, this.pt)
+      x += this.pt.x / (2 * m + 1)
+      y += this.pt.y / (2 * m + 1)
     }
-    // 船不在路線上：送走的時候一開始就靠過去，往回拖的時候一路慢慢靠過去（只有兩秒多，不然會橫著飛過去）
-    const k = 1 - smoothstep(0, this.state === LORD.GRAB ? q.T : R, u)
+    // 船不在路線上：送船的時候趁蓄力先托到路線上（衝出去以後才靠過去的話，旁邊有凸出來的岩石就穿過去了），往回拖的時候一路慢慢靠過去
+    const k = 1 - (beat > 0 ? smoothstep(-RIDE.WIND, -0.1, u) : smoothstep(0, q.T, u))
     x += q.ox * k
     y += q.oy * k
     s.vx = dt > 0 ? (x - s.x) / dt : 0
@@ -664,7 +701,7 @@ export class Lord {
     else this.show = Math.max(this.show, smoothstep(SHOWN[0], SHOWN[1], t - this.since))
     this.san = Math.max(0, this.san - 0.3 * dt)
     if (u > 3) {
-      this.show = 0
+      this.show = this.lean = 0
       this.go(LORD.DONE, t)
     }
   }
@@ -686,9 +723,14 @@ export class Lord {
     const { side, cloth } = this
     const u = w.t - this.since
     cloth.howl = howling(u)
-    cloth.arms.coil = coiling(u)
-    cloth.arms.lash = lashing(u)
-    cloth.arms.lashX = -side
+    const { arms } = cloth
+    arms.coil = coiling(u)
+    arms.lash = lashing(u)
+    arms.trail = arms.lash * smoothstep(FLEE.DASH + 0.03, FLEE.DASH + 0.15, u)
+    arms.lashX = -side
+    arms.lashY = -0.15
+    arms.fan = 0.35
+    cloth.bolt = u > FLEE.DASH
     this.san = this.had * draining(u)
     w.jolt = Math.max(w.jolt, ROAR * cloth.howl)
     this.lean = side * PEEK * smoothstep(0, 0.8, u) * (1 - smoothstep(FLEE.DASH + 0.4, FLEE.END, u))
@@ -702,25 +744,51 @@ export class Lord {
       this.y += (this.ty + 2 - this.y) * Math.min(1, 1.5 * dt)
       this.show = Math.min(1, this.show + 3 * dt)
       this.vx = 0
+      // 水是在這裡被推開的：划出去以後牠衝得再遠，沖到船這邊的水也不會變弱
+      const dx = this.tx - this.x
+      const dy = this.ty - this.y
+      const far = Math.hypot(dx, dy) || 1
+      const k = (1 - smoothstep(WASH.NEAR, WASH.FAR, far)) / far
+      this.blastX = k * dx
+      this.blastY = 0.5 * k * dy
     } else {
-      this.vx += (side * BOLT_V - this.vx) * Math.min(1, 8 * dt)
+      // 觸手先甩開，牠才被自己推開的水衝出去：一開始就最快的話，那一划還沒看到就出畫面了
+      this.vx = side * BOLT_V * smoothstep(0, BOLT_T, dash)
       this.x += this.vx * dt
       this.y += 6 * dt
       if (dash > 0.4) this.show = Math.max(0, this.show - dt / 0.7)
     }
-    // 水壓：船旁邊的水往反方向沖一下（world.ts 照船的阻力推）
-    const dx = this.tx - this.x
-    const dy = this.ty - this.y
-    const far = Math.hypot(dx, dy) || 1
-    const v = dash >= 0 && dash < WASH.T ? WASH.V * (1 - smoothstep(WASH.NEAR, WASH.FAR, far)) : 0
-    w.washX = (v * dx) / far
-    w.washY = (0.5 * v * dy) / far
-    w.safeT = dash >= 0 && dash < WASH.SAFE ? w.t : w.safeT
+    this.blast(w, dash)
     this.spray(w, u, dt)
     if (u < FLEE.END) return
-    cloth.howl = cloth.arms.coil = cloth.arms.lash = 0
-    this.lean = this.show = w.washX = w.washY = 0
+    cloth.howl = arms.coil = arms.lash = arms.trail = 0
+    cloth.bolt = false
+    this.lean = this.show = w.washX = w.washY = this.tugX = this.tugY = w.rushX = w.rushY = 0
     this.go(LORD.DONE, w.t)
+  }
+
+  /** 一划的水壓（p 秒以前划出去的；負的 = 還在蓄力）：船旁邊的水往反方向沖一下（world.ts 照船的阻力推），船被轟開、畫面重重一震 */
+  private blast(w: World, p: number): void {
+    const { blastX, blastY } = this
+    const on = p >= 0
+    const v = on && p < WASH.T ? WASH.V : 0
+    w.washX = v * blastX
+    w.washY = v * blastY
+    if (on) w.safeT = Math.max(w.safeT, this.since + FLEE.DASH + WASH.SAFE)
+    const fade = 1 - smoothstep(0.9, FLEE.END - FLEE.DASH, p)
+    const hit = on ? Math.min(BLAST.LURCH, BLAST.WIDE * w.viewW) * shove(p) * fade : 0
+    const k = Math.hypot(blastX, 2 * blastY)
+    this.quake(w.t, Math.max(0, p), k * BLAST.THUD, on ? 0 : k * BLAST.HUM * smoothstep(-0.7, 0, p), hit * blastX, hit * blastY)
+    const smear = on ? BLAST.SMEAR * smoothstep(0, 0.1, p) * (1 - smoothstep(0.6, 1.3, p)) : 0
+    w.rushX = smear * w.sub.vx
+    w.rushY = smear * w.sub.vy
+  }
+
+  /** 鏡頭：p 秒以前划出去的那一下重重地震 thud 公尺，還微微抖 hum 公尺；跟不上船，船在畫面上頂出去 (x, y) 公尺 */
+  private quake(t: number, p: number, thud: number, hum: number, x: number, y: number): void {
+    const a = thud * rattle(p)
+    this.tugX = x + a * Math.sin(27 * p) + hum * Math.sin(43 * t)
+    this.tugY = y + 0.8 * (a * Math.sin(23 * p + 1) + hum * Math.sin(37 * t + 1))
   }
 
   /** 氣泡：大叫的時候從帽口噴出來，一划的時候順著水壓往船那邊沖 */
@@ -734,7 +802,7 @@ export class Lord {
       const b = this.rnd(k, 62)
       const r = 0.12 + 0.35 * this.rnd(k, 63)
       if (push) {
-        w.bubbles.spawn(this.x - side * (8 + 20 * a), this.y - 17 + 22 * b, -side * (16 + 18 * this.rnd(k, 64)), 4 * (a - 0.5), r, 1.1 + 1.2 * b)
+        w.bubbles.spawn(this.x - side * (8 + 20 * a), this.y - 20 + 28 * b, -side * (36 + 44 * this.rnd(k, 64)), 12 * (b - 0.5), r, 1.1 + 1.2 * b)
         continue
       }
       const p = C.headTo(7, 5 * (a - 0.5), 9 * (b - 0.5))
@@ -791,9 +859,10 @@ export class Lord {
         if (this.towT < Infinity) {
           s.vx *= Math.exp(-2.5 * dt)
           s.vy *= Math.exp(-2.5 * dt)
-          if (t > this.towT) this.haul(w)
+          if (t > this.towT - RIDE.WIND) this.haul(w)
         }
         this.escort(w, dt, cx, cy)
+        this.stroke(w, dt)
         break
       case LORD.GRAB:
         this.escort(w, dt, cx, cy)
@@ -808,6 +877,7 @@ export class Lord {
         break
       case LORD.LEAVE:
         this.leave(t, dt)
+        this.settle(w, dt)
         break
       case LORD.FLEE:
         this.flee(w, dt)
@@ -862,6 +932,91 @@ export class Lord {
     this.y += s.vy * dt + (cy + 2 - this.y) * q
     this.show += (1 - this.show) * q
     this.reach += (1 - this.reach) * q
+  }
+
+  /** 送船：一下一下地划（時間表在 ride.ts）。船往哪裡走、走多快已經在 carry 算好了，這裡是牠怎麼游、海裡的顆粒、氣泡、鏡頭 */
+  private stroke(w: World, dt: number): void {
+    const { tow: q, side, cloth: C } = this
+    const s = w.sub
+    const { arms } = C
+    // 第一下之前 u 是負的：先捲起來蓄力。最後一下划完一路滑到停，不再捲
+    const u = w.t - (q ? q.t : this.towT)
+    const on = q !== null && u > 0
+    const P = on ? q.beat : RIDE.BEAT
+    const n = on ? Math.min(Math.floor(u / P), q.n) : 0
+    const p = u - n * P
+    const more = on && n < q.n
+    arms.coil = !on ? smoothstep(-RIDE.WIND, -0.2, u) : more ? curling(p, P) : 1 - smoothstep(0, 0.08, p)
+    arms.lash = whipping(p)
+    arms.trail = arms.lash * smoothstep(0.2, 0.45, p)
+    const brace = !on ? smoothstep(-0.9, 0, u) : more ? bracing(p, P) : 0
+    const v = on ? Math.sqrt(s.vx * s.vx + s.vy * s.vy) : 0
+    const k = 1 - Math.exp(-10 * dt)
+    if (v > 1) {
+      this.wayX += (s.vx / v - this.wayX) * k
+      this.wayY += (s.vy / v - this.wayY) * k
+    }
+    this.pace += (v - this.pace) * k
+    const { wayX, wayY } = this
+    const go = this.pace / RIDE.V
+    const [back, out] = SPREAD[wayY < 0 ? 2 : 1]
+    arms.lashX = -wayX
+    arms.lashY = -wayY * back
+    arms.fan = mix(SPREAD[0][1], out, Math.abs(wayY))
+    // 身體：看著要去的地方，捲的時候縮起來、甩出去的時候整個人往前竄
+    C.swim += ((q || arms.coil > 0 ? 1 : 0) - C.swim) * (1 - Math.exp(-3 * dt))
+    C.swimF = -side * wayX
+    C.swimV = wayY
+    const hit = on ? shove(p) * smoothstep(0, 0.25, go) : 0
+    C.crouch = arms.coil - 1.4 * hit
+    const dash = SPRINT * (hit - 0.5 * arms.coil)
+    this.x += wayX * (dash - this.dashed)
+    this.y += wayY * (dash - this.dashed)
+    this.dashed = dash
+    this.lean += (side * ASIDE - this.lean) * (1 - Math.exp(-1.1 * dt))
+    // 鏡頭：蓄力的時候船往回縮一點，划出去就跟不上、被甩在後面一大截；那一下重重地震，繃著的時候、衝得快的時候微微地抖
+    const push = LURCH[0] * hit - LURCH[1] * arms.coil
+    this.quake(w.t, p, THUD, HUM[0] * go * go + HUM[1] * brace, wayX * push, wayY * push)
+    w.rushX = wayX * this.pace * SMEAR
+    w.rushY = wayY * this.pace * SMEAR
+    if (on) this.churn(w, u, p, dt)
+  }
+
+  /** 送船的氣泡：甩出去的那一下從划水的觸手上噴出來，平常從船身旁邊刮過去（馬上就被丟在後面） */
+  private churn(w: World, u: number, p: number, dt: number): void {
+    const { wayX, wayY, cloth } = this
+    const { arms } = cloth
+    const s = w.sub
+    for (let e = 0; e < 2; e++) {
+      if (e === 0 && p > 0.5) continue
+      const rate = e === 0 ? WAKE_N[0] : WAKE_N[1] * Math.min(1, this.pace / RIDE.V)
+      for (let k = Math.floor((u - dt) * rate) + 1; k <= u * rate; k++) {
+        const a = this.rnd(k, 65 + 4 * e)
+        const b = this.rnd(k, 66 + 4 * e)
+        const c = this.rnd(k, 67 + 4 * e)
+        const d = this.rnd(k, 68 + 4 * e)
+        const r = 0.1 + 0.5 * d * d
+        if (e === 0) {
+          // 第 2～9 條的後半段；被觸手往後推，所以比船慢很多，一大串留在後面
+          const i = KNOTS * (2 + Math.floor(8 * a)) + 3 + Math.floor((KNOTS - 3) * b)
+          w.bubbles.spawn(arms.x[i], arms.y[i], 0.4 * s.vx + 14 * (c - 0.5) - 14 * wayX, 0.4 * s.vy + 14 * (b - 0.5) - 14 * wayY, r, 0.9 + 0.9 * c)
+        } else {
+          const q = 38 * (a - 0.5)
+          const h = BODY_MID + (wayY > 0.5 ? 6 : wayY < -0.5 ? -6 : 12 * (b - 0.5))
+          w.bubbles.spawn(s.x + (Math.abs(wayX) > 0.7 ? 19 * Math.sign(wayX) : q), s.y + h, 0.35 * s.vx + 3 * (b - 0.5), 0.35 * s.vy + 3 * (c - 0.5), 0.7 * r, 0.9 + 0.6 * c)
+        }
+      }
+    }
+  }
+
+  /** 送完了、換別的：鏡頭慢慢移回來，顆粒不再拉成線 */
+  private settle(w: World, dt: number): void {
+    const { cloth: C } = this
+    C.swim *= Math.exp(-3 * dt)
+    C.crouch *= Math.exp(-5 * dt)
+    this.lean *= Math.exp(-1.6 * dt)
+    this.pace = this.dashed = this.tugX = this.tugY = 0
+    w.rushX = w.rushY = 0
   }
 
   /** 觸手伸出去幾成：瞄準的時候伸出來一截、慢慢往回繃，最後 SHOOT 秒越衝越快射到圈的中間；撲空了軟軟地縮回去 */
@@ -1247,7 +1402,7 @@ export class Lord {
     const at = this.level.within(s.x, s.y, s0, s1, Infinity)
     const to = Math.min(at, Math.max(s0 + 6, at - DRAG))
     this.level.pointAt(at, this.pt)
-    this.tow = { t, T: 2 * DRAG_R + (at - to) / DRAG_V, R: DRAG_R, s0: at, s1: to, ox: s.x - this.pt.x, oy: s.y - this.pt.y }
+    this.tow = { t, T: 2 * DRAG_R + (at - to) / DRAG_V, beat: 0, n: 0, s0: at, s1: to, ox: s.x - this.pt.x, oy: s.y - this.pt.y }
     this.go(LORD.GRAB, t)
   }
 
@@ -1544,7 +1699,9 @@ export class Lord {
     const { t } = w
     const { s0, s1 } = this.well
     this.over = true
-    if (s1 - this.level.within(w.sub.x, w.sub.y, s0, s1, Infinity) > NIGH) {
+    const at = this.level.within(w.sub.x, w.sub.y, s0, s1, Infinity)
+    if (s1 - at > NIGH) {
+      this.head(at)
       this.gem!.home(t + GIVE[0], GIVE[1], true)
       this.towT = t + GIVE[0] + GIVE[1] + GIVE[2]
       this.go(LORD.CARRY, t)
@@ -1555,15 +1712,26 @@ export class Lord {
     }
   }
 
-  /** 開始送：從船現在停的地方 */
+  /** 開始送：從船現在停的地方。先蓄力，towT 的時候划第一下 */
   private haul(w: World): void {
-    const { t } = w
     const s = w.sub
     const { s0, s1 } = this.well
     const at = this.level.within(s.x, s.y, s0, s1, Infinity)
-    this.level.pointAt(at, this.pt)
+    this.head(at)
+    const { P, n } = strokes(s1 - at)
+    this.tow = { t: this.towT, T: n * P + RIDE.DOWN, beat: P, n, s0: at, s1, ox: s.x - this.pt.x, oy: s.y - this.pt.y }
     this.towT = Infinity
-    this.tow = { t, T: 2 * TOW_R + (s1 - at) / TOW_V, R: TOW_R, s0: at, s1, ox: s.x - this.pt.x, oy: s.y - this.pt.y }
+  }
+
+  /** 送船要往哪邊游（蓄力的時候身體先轉過去）；順便把路線上的那一點放在 pt */
+  private head(at: number): void {
+    const { pt, level } = this
+    level.pointAt(at + 10, pt)
+    const { x, y } = pt
+    level.pointAt(at, pt)
+    const d = Math.hypot(x - pt.x, y - pt.y) || 1
+    this.wayX = (x - pt.x) / d
+    this.wayY = (y - pt.y) / d
   }
 
   // ── 假的東西 ─────────────────────────────────────────────────────
