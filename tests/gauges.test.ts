@@ -5,10 +5,12 @@
  *   挑出來的只有符號，沒有英文字母和數字（使用者要的 ASCII 風格；邊緣挑到 jgL、TQ 看起來像雜訊），只有鍵帽上的 SPACE 例外
  *   底是黑的、只有字在發光（使用者退回過：每一格都塗滿顏色，像像素風、卡通）
  *   沒有東西在動的時候不碰 canvas：慢的電腦靠這個省時間
+ * 井主的圖標（lord-mark.ts）是 DOM 的字，借同一套假的瀏覽器一起測
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { FAULT, type FaultKey } from '../src/core/fault'
 import { RouteBot } from '../src/core/level/level'
+import { BEATEN, LORD } from '../src/core/level/lord'
 import { planLevel } from '../src/core/level/plan'
 import { World } from '../src/core/world'
 import { meet } from './level/lord-util'
@@ -169,6 +171,43 @@ describe('解夢的轉盤（字元畫的）', () => {
     }
     const third = fire.page.height / 3
     expect([...new Set([...fire.page.rows].map((y) => Math.floor(y / third)))].sort()).toEqual([0, 1, 2])
+  })
+})
+
+describe('井主的圖標（lord-mark.ts）', () => {
+  /** 瘋了幾成的線、亮著的菱形、還沒亮的、現在的樣子（off = 收起來） */
+  const show = async (w: World): Promise<() => [fill: string, done: string, todo: string, look: string]> => {
+    const { LordMark } = await import('../src/ui/lord-mark')
+    const M = new LordMark()
+    const in_ = M as unknown as Record<'fill' | 'done' | 'todo', FakeEl> & { st: { was: string } }
+    return () => {
+      M.update(w, BOX, false)
+      return [in_.fill.textContent, in_.done.textContent, in_.todo.textContent, in_.st.was]
+    }
+  }
+
+  it('線的下面，撞中幾次就亮幾個菱形', async () => {
+    const { w, L } = meet(27, 6)
+    const look = await show(w)
+    for (let k = 0; k <= BEATEN; k++) {
+      L.hits = k
+      expect(look().slice(1, 3)).toEqual(['◆'.repeat(k), '◇'.repeat(BEATEN - k)])
+    }
+  })
+
+  it('打跑牠以後不會馬上不見：線一路退到空，停一下才收起來', async () => {
+    const { w, L } = meet(22, 14)
+    const look = await show(w)
+    let [last, empty] = [look()[0].length, 0]
+    expect(last).toBeGreaterThan(3)
+    expect(until(w, 10, () => L.state === LORD.DONE, () => {
+      const [fill, done, , is] = look()
+      expect([fill.length <= last, done.length, is === 'off']).toEqual([true, BEATEN, false])
+      last = fill.length
+      if (last === 0) empty++
+    })).toBe(true)
+    expect(empty).toBeGreaterThan(15)
+    expect(look()[3]).toBe('off')
   })
 })
 

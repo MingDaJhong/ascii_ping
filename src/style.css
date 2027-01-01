@@ -1532,7 +1532,8 @@ html[data-input="touch"] .menu-btn {
 
 /*
  * san 的圖標（ui/lord-mark.ts 的 LordMark）：船的右邊一個 Ψ 加一條細的量表，跟船溫、電壓同一個樣子、同一套閃法。
- * 顏色是井主的象牙金；五成以上慢慢閃、八成以上快閃、被抓著拖的時候紅色；撞開牠的那一下閃白
+ * 顏色是井主的象牙金；五成以上慢慢閃、八成以上快閃、被抓著拖的時候紅色；撞開牠的那一下閃白。
+ * 線的下面一排小菱形：抓準破綻撞中幾次。放在線的外面，線閃的時候它不閃，才看得清楚還差幾次
  */
 .san {
   position: absolute;
@@ -1572,7 +1573,27 @@ html[data-input="touch"] .menu-btn {
   font-style: normal;
 }
 
-.san i:first-child {
+.san > u {
+  position: absolute;
+  left: 2ch;
+  top: 0.75em;
+  color: #e6cf98;
+  /* 四個剛好跟線一樣寬（10 格） */
+  letter-spacing: 1.5ch;
+  line-height: 1;
+  text-decoration: none;
+  text-shadow: 0 0 6px rgba(240, 210, 140, 0.7), 0 0 3px #000;
+}
+
+.san > b.low + u {
+  translate: 0 1.75em;
+}
+
+.san > u.off {
+  display: none;
+}
+
+.san > b > i:first-child {
   font-size: 1.35em;
   font-weight: bold;
   margin-right: 0.25ch;

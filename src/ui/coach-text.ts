@@ -61,7 +61,7 @@ export const STAY = '牠不讓你走：牠弄丟的東西還沒找齊'
  * 有井主的關卡（core/level/lord.ts）：第一次遇到牠教兩件事，看到圈要變向、撲空了才撞；第一次解夢教轉盤
  */
 export const DODGE_LINE = '井主要抓你：紅眼睛圍起來的地方，馬上變向離開'
-export const RAM_LINE = '撲空了牠會閉上眼睛：趁兜帽全黑，全速撞過去\n不撞開牠，牠會一直抓；撞中三次牠就逃走'
+export const RAM_LINE = '撲空了牠會閉上眼睛：趁兜帽全黑，全速撞過去\n不撞開牠，牠會一直抓；撞中四次牠就逃走'
 export const DREAM_LINE = '短刃掃到燒得最旺的火就按\n按錯會熄掉一大截\n觸手碰到船以前全部點亮'
 /** 撿到千眼的小孩（core/level/gem.ts）：是誰的、代價是什麼、要帶去哪裡，只教一次 */
 export const GEM_LINE = '千眼的小孩：撞到岩壁牠會叫，媽媽再遠都聽得到\n帶去井裡：井主的項鍊就缺這一顆'

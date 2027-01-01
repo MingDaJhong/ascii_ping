@@ -56,6 +56,8 @@ const DRAG_V = 11
 const SINK = 1.6
 /** 往前彎的時候繞著多高的地方彎（公尺） */
 const PIVOT = -20
+/** 仰頭大叫（flee.ts）的時候頭抬多高、身體往後仰多少（弧度） */
+const HOWL = [1, 0.16] as const
 
 const RF = new Float64Array(NC * NR)
 const RY = new Float64Array(NC * NR)
@@ -330,6 +332,8 @@ export class LordCloth {
   head = Math.PI / 2
   nod = 0
   lean = 0
+  /** 仰頭大叫幾成（lord.ts 被打跑的時候設） */
+  howl = 0
   private yawV = 0
   private headV = 0
   /** 帽尾面向哪邊（慢半拍、會甩過頭）；垂下來的布被水帶到哪裡（公尺） */
@@ -374,8 +378,9 @@ export class LordCloth {
     const turn = clamp((tx - x) / 26, -1, 1)
     const want = Math.PI / 2 - turn * (Math.PI / 2 - REST) + 0.1 * Math.sin(t * 0.37)
     const look = Math.PI / 2 - turn * (Math.PI / 2 - REST - TURN) + 0.12 * Math.sin(t * 0.53 + 1)
-    const nod = clamp(Math.atan2(ty - y + DOWN - HEAD[1], Math.max(18, Math.abs(tx - x))), -0.5, 0.35) * 0.55 + 0.04 * Math.sin(t * 0.61)
-    const lean = 0.05 + 0.13 * mad + 0.03 * Math.sin(t * 0.29)
+    const { howl } = this
+    const nod = clamp(Math.atan2(ty - y + DOWN - HEAD[1], Math.max(18, Math.abs(tx - x))), -0.5, 0.35) * 0.55 * (1 - howl) + HOWL[0] * howl + 0.04 * Math.sin(t * 0.61)
+    const lean = (0.05 + 0.13 * mad) * (1 - howl) - HOWL[1] * howl + 0.03 * Math.sin(t * 0.29)
     const n = Math.max(1, Math.ceil(dt * 60 - 1e-6))
     const h = dt / n
     if (!this.on) {
@@ -425,8 +430,9 @@ export class LordCloth {
       this.tailV += (24 * (this.head - this.tail) - 4 * this.tailV) * h
       this.tail += this.tailV * h
       this.hang(t - dt + k * h, h)
-      this.nod += (nod - this.nod) * Math.min(1, 2 * h)
-      this.lean += (lean - this.lean) * Math.min(1, 2 * h)
+      // 平常慢慢點頭；大叫是一下子往後仰
+      this.nod += (nod - this.nod) * Math.min(1, (2 + 7 * howl) * h)
+      this.lean += (lean - this.lean) * Math.min(1, (2 + 5 * howl) * h)
       this.bx = x0 + ((wx - x0) * k) / n
       this.by = y0 + ((wy - y0) * k) / n
       this.sub(t - dt + k * h, h)
@@ -920,6 +926,14 @@ export class LordCloth {
       px[i] = qx + (x - qx) * s
       pz[i] = qz + (z - qz) * s
     }
+  }
+
+  /** 兜帽朝哪裡：在畫面上往右、往上幾成（正對鏡頭都是 0） */
+  get faceX(): number {
+    return Math.cos(this.head) * Math.cos(this.nod - this.lean)
+  }
+  get faceY(): number {
+    return Math.sin(this.nod - this.lean)
   }
 
   /** 頭的座標 → 世界（還沒照透視），放在 to */

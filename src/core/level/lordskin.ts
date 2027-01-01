@@ -30,7 +30,7 @@ import type { World } from '../world'
 import { BeastSkin, type Bounds } from './eyeskin'
 import { FEUD, fallX, fallY, gulped } from './feud'
 import { GEM, type Gem, SOB_T } from './gem'
-import { ACT, LIES, LORD, type Lord, RING_N } from './lord'
+import { ACT, BEATEN, LIES, LORD, type Lord, RING_N } from './lord'
 import { ARMS, girth, KNOTS, knotAt } from './lordarm'
 import { FC, FOLD, FR, HC, HEM_S, HOOD0, HR, LIP, type LordCloth, NVERT, REST, UNDER, WARP } from './lordcloth'
 import { BODY_MID } from './plan'
@@ -64,6 +64,8 @@ const CHAIN = 7
 const CHARM = 7
 /** 眼球（牠的頭）：離頭的中間多前面、多上面、多大一顆（公尺）。改大小要跟帽口一起改（lordcloth.ts 的 HOOD 第 4、6 排）：帽緣蓋住頭頂、下緣托住它 */
 export const BALL = { F: 0.4, V: 1.4, R: 6.4 } as const
+/** 不看船、跟著兜帽看的時候，眼珠最多往左右、上下偏多少：仰頭的時候下半顆被帽緣擋住，要偏得夠高才看得到牠往上看 */
+const ALOOF = [0.5, 1] as const
 /**
  * 眼球的火（除以半徑）：瞳孔一半多高；火苗填滿眼球和帽緣中間的縫（最多多遠；在眼球中間的前面多少：蓋過帽子裡面的布，帽緣還是擋得住它，不會透到帽子外面。
  * 試過讓火舌竄出帽緣，蓋在布上像一塊一塊的紅斑）；雜訊的種子
@@ -316,8 +318,9 @@ export class LordPose implements Bounds {
   private jewel(L: Lord, C: LordCloth, t: number, tx: number, ty: number, show: number): void {
     const { v } = this
     const d = Math.hypot(tx - C.bx, ty - C.by) || 1
-    const gx = (tx - C.bx) / d
-    const gy = (ty - C.by) / d
+    // 要走了的時候跟兜帽裡那顆一起不看船
+    const gx = mix((tx - C.bx) / d, C.faceX, L.aloof)
+    const gy = mix((ty - C.by) / d, C.faceY, L.aloof)
     const on = show > 0.02
     // 墜子：一團千眼，輕輕晃
     if (on) C.onHood(0.5 * Math.sin(t * 0.8), 35, 0.9, v)
@@ -384,7 +387,10 @@ export class LordPose implements Bounds {
     this.bead(L, t, k, x, y, mix(v[2] + 0.4, Z_DROP, off), r * (1 - 0.6 * g), dx / m, dy / m, g < 1 ? mix(show, 1, off) : 0, Math.max(know, 0.5))
   }
 
-  /** 眼球：真的一顆球，跟著頭轉（帽緣擋得住它）。眼珠盯著 (tx, ty)，可是一直往鏡頭這邊偏：照真的方向看的話，側面只剩一條邊。閉著的時候不畫，兜帽裡就是黑的 */
+  /**
+   * 眼球：真的一顆球，跟著頭轉（帽緣擋得住它）。眼珠盯著 (tx, ty)，可是一直往鏡頭這邊偏：照真的方向看的話，側面只剩一條邊。閉著的時候不畫，兜帽裡就是黑的。
+   * 仰頭大叫、轉身離開的時候不看船了，跟著兜帽：兜帽朝哪裡就看哪裡（L.aloof；使用者要的：要走了還一直盯著船很怪）
+   */
   private ball(L: Lord, C: LordCloth, t: number, tx: number, ty: number, show: number): void {
     const { v } = this
     const mad = Math.max(L.eyes, t - L.ramT < 2 ? 1 : 0)
@@ -395,11 +401,11 @@ export class LordPose implements Bounds {
     }
     const d = Math.hypot(tx - v[0], ty - v[1]) || 1
     const o = (this.wake = L.wake)
-    const gx = (0.45 * (tx - v[0])) / d + 0.02 * Math.sin(t * 7.3)
-    const gy = (0.4 * (ty - v[1])) / d + 0.015 * Math.sin(t * 9.1)
+    const gx = mix((0.45 * (tx - v[0])) / d, ALOOF[0] * C.faceX, L.aloof) + 0.02 * Math.sin(t * 7.3)
+    const gy = mix((0.4 * (ty - v[1])) / d, ALOOF[1] * C.faceY, L.aloof) + 0.015 * Math.sin(t * 9.1)
     // 火一直在跳。它是自己燒的，開著燈也一樣亮（put 會乘 lum，先除掉）
-    // 盯上船的那一下燒得特別旺
-    const flare = Math.exp(-4 * Math.max(0, t - L.aimT))
+    // 盯上船的那一下、大叫的時候燒得特別旺
+    const flare = Math.max(Math.exp(-4 * Math.max(0, t - L.aimT)), C.howl)
     const lum = ((0.93 + 0.07 * Math.sin(t * 11.3) * Math.sin(t * 7.1 + 1)) * (1 + 0.25 * flare)) / this.lum
     this.fire = (0.95 + 0.35 * smoothstep(0.4, 0.9, mad) + 0.5 * flare) * lum * o * o
     this.fx = v[0]
@@ -416,8 +422,8 @@ export class LordPose implements Bounds {
   /** 項鍊的一顆（千眼的泡泡）：睡著的時候半閉、發綠；越瘋睜開越多顆、變黃（紅的留給眼球和幻象）。glad：眼睛還回去、輪到這一顆亮起來以後過了幾秒 */
   private bead(L: Lord, t: number, k: number, x: number, y: number, z: number, r: number, gx: number, gy: number, fade: number, glad: number): void {
     const h = hash1(k, 552)
-    // 被撞中一次破綻，三分之一的眼睛就再也睜不開；撲空沒力的時候全部閉上
-    const dead = (k * 5) % 3 < L.hits
+    // 每被撞中一次破綻，就有一份（BEATEN 分之一）的眼睛再也睜不開；撲空沒力的時候全部閉上
+    const dead = k % BEATEN < L.hits
     const hot = !dead && L.eyes > 0.03 + 0.4 * h ? HOT.YELLOW : HOT.GREEN
     const u = t / (4 + 4 * h) + 7 * h
     const blink = 1 - smoothstep(0, 0.02, u - Math.floor(u)) * (1 - smoothstep(0.03, 0.06, u - Math.floor(u)))

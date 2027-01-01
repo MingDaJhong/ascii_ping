@@ -12,6 +12,7 @@
 import { FAULT, NFAULT, WHEEL_N } from '../core/fault'
 import { newVentNow, newVolcNow, ventNow, volcNow } from '../core/level/env'
 import { FEUD } from '../core/level/feud'
+import { FLEE } from '../core/level/flee'
 import { BODY_MID } from '../core/level/plan'
 import { LORD, type Lord, SMASH } from '../core/level/lord'
 import { YW, type Yiwen } from '../core/level/yiwen'
@@ -335,7 +336,9 @@ export class WorldSound {
     if (this.fresh(L.aimT)) S.stir(near)
     if (this.fresh(L.shootT)) S.lash()
     if (this.fresh(L.missT)) S.distant()
-    if (this.fresh(L.beatT)) S.cry(near)
+    // 被打跑：仰頭大叫、觸手一划（都是原本就有的聲音）
+    if (this.fresh(L.beatT + FLEE.HOWL)) S.cry(near)
+    if (this.fresh(L.beatT + FLEE.DASH)) S.lash()
     if (this.fresh(L.okT)) S.good()
     if (this.fresh(L.wrongT)) S.bad()
     // 跟畫面四周的暗角同一下（ui/lord-mark.ts 的 MadView）

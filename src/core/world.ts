@@ -288,8 +288,8 @@ const KICK_D = 4.5
 /** 被井主砸中的時候震多大（其他的都在 1.5 以內） */
 const SMASH_JOLT = 2.8
 const BITE_V = 7
-/** 用船身撞井主一次：船殼少多少（被千眼咬一口的一半多一點）、被彈開多快（公尺／秒）；被牠的觸手抓住一次船殼少多少 */
-const RAM_DENT = 0.18
+/** 用船身撞井主一次：船殼少多少（還沒出手就亂撞、抓準破綻撞中）、被彈開多快（公尺／秒）；被牠的觸手抓住一次船殼少多少 */
+const RAM_DENT = [0.18, 0.08] as const
 const RAM_BACK = 9
 const SEIZE_DENT = 0.15
 /**
@@ -421,6 +421,13 @@ export class World {
   alien: Alien | null = null
   /** 被牠的念力抓著：拖過岩壁不算撞到（不扣船殼、不磨螺旋槳，不是玩家開的） */
   held = false
+  /**
+   * 井主逃走那一划，船旁邊的水往哪裡沖（公尺／秒；level/flee.ts）。跟海流分開：只有一下子，海流的圖標不用亮。
+   * safeT：被牠推著走的時候撞到岩壁不受傷，到這個時間為止
+   */
+  washX = 0
+  washY = 0
+  safeT = -Infinity
   /** 被井主拖進夢裡、用觸手送著走（level/lord.ts）：聲納發不出去、燈不亮，放開以後照玩家原來的設定 */
   get muffled(): boolean {
     return this.level?.lord?.busy ?? false
@@ -1155,8 +1162,8 @@ export class World {
     // 不然放開只是慢慢飄下去（1～2 m/s），感覺不到掉深；要撐住得自己按住 ↑（env.ts 的 CLIFF_ACC）
     brakeY *= 1 - H.cliff
     // 阻力照相對水的速度算（有海流的話放開就被帶著走）
-    const rvx = s.vx - H.ux
-    const rvy = s.vy - H.uy
+    const rvx = s.vx - H.ux - this.washX
+    const rvy = s.vy - H.uy - this.washY
     // 推力照平的推（船身被噴斜是一下子的，照斜的推的話每次經過熱泉都被自己的推力帶上帶下）
     const T = s.throttle * THRUST * this.thrustK
     const ax = T - rvx * (DRAG1 + brakeX + DRAG2 * Math.abs(rvx) + H.drag) + H.ax
@@ -1732,8 +1739,8 @@ export class World {
     if (this.wrecked) this.mauls++
   }
 
-  /** 用船身撞井主（level/lord.ts）：被彈回來，船殼少一截。nx：往哪邊彈；v：撞得多快 */
-  rammed(nx: number, v: number): void {
+  /** 用船身撞井主（level/lord.ts）：被彈回來，船殼少一截。nx：往哪邊彈；v：撞得多快；clean：抓準破綻撞中的，傷得輕一點 */
+  rammed(nx: number, v: number, clean: boolean): void {
     const s = this.sub
     this.kickX = nx * KICK_R * 0.8
     this.kickY = 0
@@ -1742,7 +1749,7 @@ export class World {
     s.throttle = 0
     this.jolt = 1.3
     this.burst(16, 1)
-    this.damage(RAM_DENT, v)
+    this.damage(RAM_DENT[clean ? 1 : 0], v)
   }
 
   /** 被井主的觸手抓住（level/lord.ts）：船殼少一截、整艘震一下，接下來就被往回拖（Lord.carry） */
@@ -1968,7 +1975,7 @@ export class World {
     if (hitV > 0) this.bump = Math.min(1, this.bump + Math.min(1, hitV * 0.5))
     this.knock = Math.min(hitV, Math.hypot(this.ownX, this.ownY))
     // 撞進岩壁累積損傷（關卡才有）
-    if (this.level && !this.held && hitV > DENT_V) this.damage(DENT_K * (hitV - DENT_V) * (hitV - DENT_V), hitV)
+    if (this.level && !this.held && hitV > DENT_V && this.t > this.safeT + 0.1) this.damage(DENT_K * (hitV - DENT_V) * (hitV - DENT_V), hitV)
   }
 
   /** 潛水艇原點在 (x, y)（俯仰、左右照現在的）的時候，碰撞框最多陷進岩石多深（負的 = 離岩石還有多遠） */

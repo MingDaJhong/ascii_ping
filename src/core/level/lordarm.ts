@@ -9,6 +9,7 @@
  *         游起來就把整條往後面收，稍微散開一點，不會十條疊成一條
  *   硬度  不會折成一個角，也不會繞成一圈：一段的頭尾不能靠得太近，游得越快越直
  *   布    碰到下襬就讓開，不會穿過斗篷
+ *   逃走  只有被打跑的那一下像章魚一樣捲起來蓄力，再一下子往後甩直（coil、lash；使用者要的）
  * 全部是決定性的，每一步都不配置記憶體（開根號用 Math.sqrt：Math.hypot 每叫一次就配置一次）
  */
 import { clamp, hash1, smoothstep, vnoise1 } from '../noise'
@@ -87,6 +88,14 @@ const SWEEP = [1.1, 0.5] as const
 const LINK = Float64Array.from(U, (u, i) => (i > 0 ? u - U[i - 1] : 0))
 const SPAN = Float64Array.from(U, (u, i) => (i > 1 ? Math.sqrt(LINK[i] ** 2 + LINK[i - 1] ** 2 + 2 * LINK[i] * LINK[i - 1] * Math.cos(BEND[0] + (BEND[1] - BEND[0]) * u)) : 0))
 
+/**
+ * 捲起來蓄力：根部到這幾成先往外伸、後面才一路捲（捲的地方離斗篷遠一點，不會撞到布）、一共捲幾弧度；
+ * 這時候相鄰兩截可以彎得更多、一段的頭尾可以靠得更近（都是平常的幾成）；捲、甩的時候肌肉再加多有力
+ */
+const COIL = [0.22, 1.05, 4.6] as const
+const SOFT = [0.9, 0.28] as const
+const HEAVE = [9, 16] as const
+
 /** 露在外面的每一點要離下襬多遠 */
 const ROOM = Float64Array.from({ length: ARMS.length * KNOTS }, (_, k) => girth(ARMS[Math.floor(k / KNOTS)][1], U[k % KNOTS]) + CLEAR)
 
@@ -108,6 +117,10 @@ export class LordArms {
   /** 上一步身體在哪裡 */
   private bx = 0
   private by = 0
+  /** 捲起來幾成、往 lashX 那一邊（-1、1）甩直幾成（lord.ts 被打跑的時候設） */
+  coil = 0
+  lash = 0
+  lashX = 0
 
   /** 整隻一下子換到很遠的地方：跟著搬 */
   move(dx: number, dy: number): void {
@@ -124,7 +137,7 @@ export class LordArms {
    * put：直接擺成想要的樣子（剛出現的時候）
    */
   step(C: LordCloth, t: number, h: number, sx: number, sy: number, reach: number, hold: boolean, put: boolean): void {
-    const { x, y, z, vx, vy, vz, ox: wasX, oy: wasY, oz: wasZ, root: R } = this
+    const { x, y, z, vx, vy, vz, ox: wasX, oy: wasY, oz: wasZ, root: R, coil, lash } = this
     // 送船的時候水整個跟著牠走（照這一步真的走多少，不照慢慢跟上的 run、rise：不然一煞車觸手就往前甩到斗篷上）；其他時候水不動
     const wx = hold && !put ? (C.bx - this.bx) / h : 0
     const wy = hold && !put ? (C.by - this.by) / h : 0
@@ -217,6 +230,17 @@ export class LordArms {
           ey += ((qy / d) * (1 - c) - ey) * g
           ez += (-z[p] / d - ez) * g
         }
+        if (coil > 0) {
+          const q = 0.05 + 0.25 * Math.sin(f1) + COIL[2] * smoothstep(COIL[0], COIL[1], u)
+          ex += (Math.cos(q) * Math.cos(A) - ex) * coil
+          ey += (Math.sin(q) - ey) * coil
+          ez += (Math.cos(q) * Math.sin(A) - ez) * coil
+        }
+        if (lash > 0) {
+          ex += (this.lashX + 0.35 * Math.cos(A) - ex) * lash
+          ey += (0.12 * Math.sin(f1) - 0.15 - ey) * lash
+          ez += (0.35 * Math.sin(A) - ez) * lash
+        }
         // 跟上一截的方向折衷：整條才順
         const b = 0.5 / (length * LINK[i - 1])
         ex += b * (x[p] - x[p - 1])
@@ -233,7 +257,7 @@ export class LordArms {
           vx[k] = vy[k] = vz[k] = 0
           continue
         }
-        const K = FORCE[0] + (FORCE[1] - FORCE[0]) * u + GRAB * g
+        const K = FORCE[0] + (FORCE[1] - FORCE[0]) * u + GRAB * g + HEAVE[0] * coil + HEAVE[1] * lash
         vx[k] += (wx + flowX * u + K * (px - wasX[i]) - vx[k]) * q0
         vy[k] += (flowY + K * (py - wasY[i]) - vy[k]) * q0
         vz[k] += (flowZ * u + K * (pz - wasZ[i]) - vz[k]) * q0
@@ -257,15 +281,17 @@ export class LordArms {
    * fast：游得多快（0～1）；wide：一次最多撐開幾公尺
    */
   private relax(C: LordCloth, at: number, length: number, fast: number, wide: number): void {
-    const { x, y, z, rest } = this
+    const { x, y, z, rest, coil } = this
     const taut = TAUT * fast
+    const bend = 1 - (1 - SOFT[0]) * coil
+    const near = 1 - (1 - SOFT[1]) * coil
     for (let i = 2; i < KNOTS; i++) {
       rest[4 * i] = length * LINK[i]
-      rest[4 * i + 1] = length * SPAN[i]
+      rest[4 * i + 1] = length * SPAN[i] * bend
       for (let e = 0; e < OPEN.length; e++) {
         const o = OPEN[e]
         const j = i - o[0]
-        if (j >= 0) rest[4 * i + 2 + e] = length * (U[i] - U[j]) * (o[1] + (o[2] - o[1]) * fast * smoothstep(1, 4, j))
+        if (j >= 0) rest[4 * i + 2 + e] = length * (U[i] - U[j]) * (o[1] + (o[2] - o[1]) * fast * smoothstep(1, 4, j)) * near
       }
     }
     // 這一段一步要跑兩千多次，所以直接寫在這裡：拆成函式的話，每叫一次都要替傳進去的小數配置一次記憶體

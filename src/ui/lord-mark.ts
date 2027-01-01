@@ -8,12 +8,14 @@
  *                         以前寫幾成、這一次漲多少、漲得多快、降了多少，下面還有一條粗的方塊條：使用者覺得資訊太多、
  *                         跟別的量表差太遠。漲還是退看線變長變短就知道，要看幾成左上的船況有。
  *                         夢沒有醒的時候（core/level/curse.ts）換成火的橘色：在井裡是滿的，出了井一路變短，線燒完就醒了
+ *      ◆◆◇◇              線的下面：抓準破綻撞中幾次（BEATEN 次牠就逃走），撞中的那一下多亮一個。使用者要的：次數變多，要看得出還差幾次。
+ *                         被打跑的時候四個全亮，線一路退到空才一起收掉：安全了。帶著千眼的小孩（不用撞牠）、夢沒有醒的時候沒有這一排
  *
  *   MadView    瘋狂的時候畫面四周的暗角
  *
  * 解夢的轉盤在 dream-dial.ts，左上船況的「瘋狂」那一行在 sonar-scene.ts。跟別的儀表一樣是 DOM，值變了才碰
  */
-import { BEAT, LORD } from '../core/level/lord'
+import { BEAT, BEATEN, LORD } from '../core/level/lord'
 import type { World } from '../core/world'
 import { type Box, Pin, runs, SIDE } from './marks'
 import { State } from './rune'
@@ -26,6 +28,9 @@ const HIT_T = 0.35
 /** 量表：瘋了的（粗線）、離滿還差的（細線，暗的）兩段 */
 const FILL = runs('━', BAR_N)
 const REST = runs('─', BAR_N)
+/** 撞中幾次：亮的、還沒的 */
+const DONE = runs('◆', BEATEN)
+const TODO = runs('◇', BEATEN)
 /** class：瘋到哪一段（最後一個是被抓著拖）× 是不是剛撞開牠（先排好，每一格不組字串） */
 const LV = ['l1', 'l2', 'l3', 'over']
 const CLS = [...LV, ...LV.map((l) => `${l} hit`)]
@@ -33,16 +38,20 @@ const CLS = [...LV, ...LV.map((l) => `${l} hit`)]
 export class LordMark {
   private readonly fill = h('i')
   private readonly rest = h('i', { class: 'r' })
+  private readonly done = h('i')
+  private readonly todo = h('i', { class: 'r' })
+  private readonly hits = h('u', {}, this.done, this.todo)
   private readonly body = h('b', {}, h('i', {}, 'Ψ'), this.fill, this.rest)
-  readonly el = h('div', { class: 'san off', 'aria-hidden': 'true' }, this.body)
+  readonly el = h('div', { class: 'san off', 'aria-hidden': 'true' }, this.body, this.hits)
   private readonly st = new State(this.el, 'san', 'off')
   private readonly pin = new Pin(this.el)
   private low = false
+  private bare = false
 
   /** below：船溫的圖標現在有顯示（排到它下面） */
   update(w: World, box: Box, below: boolean): void {
     const L = w.level?.lord
-    if (!L || w.level!.done || box.w <= 0 || !(L.curse.on || L.state === LORD.STALK || L.state === LORD.BACK || L.state === LORD.GRAB)) {
+    if (!L || w.level!.done || box.w <= 0 || !(L.curse.on || L.state === LORD.STALK || L.state === LORD.BACK || L.state === LORD.GRAB || L.state === LORD.FLEE)) {
       this.st.set('off')
       return
     }
@@ -52,6 +61,14 @@ export class LordMark {
     const q = Math.min(BAR_N, Math.round(san * BAR_N))
     setText(this.fill, FILL[q])
     setText(this.rest, REST[BAR_N - q])
+    const n = Math.min(BEATEN, L.hits)
+    setText(this.done, DONE[n])
+    setText(this.todo, TODO[BEATEN - n])
+    const bare = L.curse.on || L.has
+    if (bare !== this.bare) {
+      this.bare = bare
+      this.hits.classList.toggle('off', bare)
+    }
     if (below !== this.low) {
       this.low = below
       this.body.classList.toggle('low', below)

@@ -320,7 +320,7 @@ export class DreamDial {
       p.glow = false
     }
     if (play) this.dagger(x, x - L.zone - Math.floor(x - L.zone) < L.wide)
-    // 要按對幾次有小數（撞過牠會多一次半）：一排畫整數根
+    // 要按對幾次：撞中過牠就少幾根，亂撞過會多一次半（有小數）：一排畫整數根
     const n = Math.round(L.need)
     const on = L.prog * n
     if (on !== this.on) {

@@ -4,7 +4,8 @@
  *   少見（大約五關一關），新手關沒有；同一時間只有一個王
  *   一來就抓，抓完不走；破綻沒被撞的話下一輪多抓一下（使用者：光靠閃躲就過得去，沒有理由撞牠）
  *   不會卡死：san 滿了進解夢，解開、沒解開都放你走，這一關不再出手；照路線走一定過得去
- *   撞牠要付代價（不然大家都用撞的）：睜著眼的時候撞就是自己送上門
+ *   撞牠要付代價（不然大家都用撞的）：睜著眼的時候撞就是自己送上門；可是要比硬闖划算：抓準破綻撞中的不記仇、船傷得輕、夢短一點
+ *   打跑要有交代：仰頭大叫、轉身、一划把船推開、瘋狂值一路退到空；要走了眼睛就不再盯著船（每一種離開都一樣）
  *   解夢：時間越少、越接近解開都越激烈；沒解開是四條觸手一起砸下來，不是一條一條打；沒走 GPU 的時候轉盤優先，背後的火省著算
  *   帶著千眼的小孩遇到牠：直接互助、送船，不用解夢（媽媽趕來的在 gem.test.ts；沒解開、夢沒有醒的在 curse.test.ts）
  *   存起來接得回來
@@ -16,14 +17,15 @@ import { MAT } from '../../src/core/grid'
 import { GEM } from '../../src/core/level/gem'
 import { APART } from '../../src/core/level/lair'
 import { RouteBot } from '../../src/core/level/level'
+import { FLEE } from '../../src/core/level/flee'
 import { ACT, BEATEN, DREAM_T, LORD, type Lord, SMASH } from '../../src/core/level/lord'
 import { CAM, FC, FR, HOOD0, NVERT } from '../../src/core/level/lordcloth'
-import { LORD_TEX, LordPose, NBACK, NSEG, packLord } from '../../src/core/level/lordskin'
+import { LORD_TEX, LordPose, NBACK, NLOOK, NSEG, packLord } from '../../src/core/level/lordskin'
 import { BODY_MID, planLevel, TRAIN_SEED, TRAINING } from '../../src/core/level/plan'
 import { Renderer } from '../../src/core/render'
 import type { World } from '../../src/core/world'
 import { GEMS, meet, WELLS, withLord } from './lord-util'
-import { run, until } from './util'
+import { clearance, run, until } from './util'
 
 describe('有井主的關卡', () => {
   it('不是每一關都有（大約五關一關），項鍊缺一顆眼睛的更少；新手關沒有', () => {
@@ -161,20 +163,91 @@ describe('井主的規則', () => {
     expect(b.w.dent).toBeGreaterThan(0)
   })
 
+  /** 牠撲空了（破綻），全速撞過去 */
+  const punish = (w: World, L: Lord) => (): void => {
+    if (L.state === LORD.STALK && L.act !== ACT.OPEN) {
+      L.act = ACT.OPEN
+      L.actT = w.t
+    }
+    charge(w, L)
+  }
+
+  it('抓準破綻撞中的不記仇，船傷得比亂撞輕；撞中過幾次，夢就短一點', () => {
+    const a = meet(27, 2)
+    expect(until(a.w, 14, () => a.L.hits > 0, punish(a.w, a.L))).toBe(true)
+    expect(a.L.grudge).toBe(0)
+    const b = meet(27, 2)
+    expect(until(b.w, 14, () => b.L.grudge > 0, () => charge(b.w, b.L))).toBe(true)
+    expect(a.w.dent).toBeLessThan(0.7 * b.w.dent)
+    /** 撞中過 hits 次、亂撞過 grudge 次以後進夢，要按對幾次 */
+    const need = (hits: number, grudge: number): number => {
+      const { w, L } = meet(2, 1)
+      Object.assign(L, { hits, grudge })
+      L.debug(w, 4)
+      return L.need
+    }
+    const fresh = need(0, 0)
+    for (let k = 1; k < BEATEN; k++) expect(need(k, 0)).toBeLessThan(need(k - 1, 0))
+    expect(need(0, 1)).toBeGreaterThan(fresh)
+  })
+
   it('抓準撲空的破綻撞中 BEATEN 次：牠逃走，這一關不再來', () => {
     const { w, L } = meet(27, 6)
     expect(L.hits).toBe(BEATEN - 1)
-    const push = (): void => {
-      if (L.state === LORD.STALK && L.act !== ACT.OPEN) {
-        L.act = ACT.OPEN
-        L.actT = w.t
-      }
-      charge(w, L)
-    }
-    expect(until(w, 20, () => L.over, push)).toBe(true)
-    expect([L.hits, w.held]).toEqual([BEATEN, false])
+    expect(until(w, 20, () => L.over, punish(w, L))).toBe(true)
+    expect([L.hits, L.state, w.held]).toEqual([BEATEN, LORD.FLEE, false])
     w.input.x = 0
     expect(until(w, 15, () => L.state === LORD.DONE)).toBe(true)
+  })
+
+  /** 眼珠往船那邊偏多少（負的 = 看另一邊）、往上偏多少 */
+  const gaze = (P: LordPose, w: World, L: Lord): [number, number] => {
+    P.update(L, w)
+    return [Math.sign(w.sub.x - L.x) * P.gx[NLOOK - 1], P.gy[NLOOK - 1]]
+  }
+
+  it('打跑有交代：仰頭大叫（看上面、畫面在震）、轉身（不看船了）、一划把船推開，瘋狂值一路退到空；船一直可以開', () => {
+    const { w, L } = meet(22, 14)
+    const P = new LordPose()
+    const at = (u: number): boolean => until(w, 10, () => w.t - L.since > u)
+    expect(at(0.5 * (FLEE.HOWL + FLEE.TURN))).toBe(true)
+    expect(gaze(P, w, L)[1]).toBeGreaterThan(0.6)
+    expect([w.jolt > 0.5, L.busy, L.san > 0.1]).toEqual([true, false, true])
+    expect(at(FLEE.DASH - 0.1)).toBe(true)
+    expect(gaze(P, w, L)[0]).toBeLessThan(-0.1)
+    const x = w.sub.x
+    const side = Math.sign(L.x - x)
+    let { san } = L
+    expect(until(w, 10, () => L.state === LORD.DONE, () => {
+      expect(L.san).toBeLessThanOrEqual(san)
+      san = L.san
+    })).toBe(true)
+    expect((x - w.sub.x) * side).toBeGreaterThan(3)
+    expect([L.san < 0.01, L.show, w.washX, w.washY, w.dent]).toEqual([true, 0, 0, 0, 0])
+  })
+
+  it('被那一划推去撞到岩壁不受傷：打贏了還扣血很冤枉', () => {
+    const { w, L } = meet(22, 14)
+    expect(until(w, 10, () => w.t - L.since > FLEE.DASH - 0.1)).toBe(true)
+    // 背後兩公尺就是岩壁
+    const s = w.sub
+    const from = s.x
+    const back = Math.sign(s.x - L.x)
+    while (clearance(w, s.x, s.y, 0, s.k) > 0) s.x += 0.25 * back
+    s.x -= 2 * back
+    L.x += s.x - from
+    const { dent } = w
+    let bump = 0
+    expect(until(w, 10, () => L.state === LORD.DONE, () => void (bump = Math.max(bump, w.bump)))).toBe(true)
+    expect(bump).toBeGreaterThan(0.5)
+    expect(w.dent).toBe(dent)
+  })
+
+  it('解開夢放你走的時候也一樣：一轉身眼睛就不看船了', () => {
+    const { w, L } = meet(2, 9)
+    const P = new LordPose()
+    expect(until(w, 15, () => L.state === LORD.LEAVE && L.show > 0.5 && L.aloof > 0.95)).toBe(true)
+    expect(gaze(P, w, L)[0]).toBeLessThan(-0.1)
   })
 
   it('san、撞過幾次、眼睛帶在船上存得起來；解過夢的接著開也不會再出現；舊的存檔沒有眼睛也讀得進來', () => {
@@ -274,6 +347,24 @@ describe('井主的樣子', () => {
       }
       // 以前每一格都有 4～7 次
       expect(hits / frames, name).toBeLessThan(0.4)
+    }
+  })
+
+  it('被打跑的那幾秒（仰頭、轉身、捲起觸手、衝出去）也一樣', () => {
+    for (const seed of [2, 22]) {
+      const { w, L } = meet(seed, 14)
+      const C = L.cloth
+      const P = new LordPose()
+      let [hits, frames, n] = [0, 0, 0]
+      expect(until(w, 10, () => L.state === LORD.DONE, () => {
+        if (n++ % 6 || L.show < 0.05) return
+        P.update(L, w)
+        frames++
+        hits += pierced(P, L)
+        for (let k = 0; k < NVERT; k++) if (!(Math.hypot(C.px[k] - C.bx, C.py[k] - C.by) < 95)) throw new Error(`第 ${seed} 關：布的第 ${k} 個點跑掉了`)
+      })).toBe(true)
+      expect(frames).toBeGreaterThan(20)
+      expect(hits / frames, `第 ${seed} 關`).toBeLessThan(0.4)
     }
   })
 
