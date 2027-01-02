@@ -35,7 +35,10 @@
 | 海中斷崖（聲納掃到邊界的偏藍回波） | `?level=2&at=3810&t=2` |
 | 井 | `?level=2&at=900&t=3` |
 | 千眼 | `?level=5&eyes=1`、`?level=9&eyes=1` |
-| 異文和遺物 | `?level=3&yiwen=2&t=1.5`、`?level=3&yiwen=3&t=1.5`、`?level=3&yiwen=4&t=2` |
+| 千眼處決船（衝過來、圍著咬、船裂開、退開、聚回一整隻） | `?level=7&at=2577&maul&noping&dark`，`t=` 1、3、5.6、6.5、10 |
+| 千眼的小孩把聲納傳出去（聲納圈後面一圈淡綠色） | `?level=22&lord=11&debug`，console 叫 `__sonar.world.ping()`，過 0.6～2 秒按 Enter 停住再比 |
+| 異文和遺物 | `?level=3&yiwen=2&t=1.5`、`?level=3&yiwen=3`（念力抓住、拉走）的 `t=` 1.4、3.1、`?level=3&yiwen=4&t=2` |
+| 異文的密室（浮著牠說過的三個字） | `?level=7&yiwen=7&t=1.5` |
 | 異文消滅千眼（剛抓住、點全亮、捏扁、爆開） | `?level=55&yiwen=6`，`t=` 2.9、5、7.5、8.3 |
 | 井主（站著、快瘋了、解夢、裝回眼睛送船、拍碎船） | `?level=2&lord=2&t=3&dark&noping`、`?level=2&lord=3&t=3&dark&noping`、`?level=2&lord=4&t=4&dark&noping`、`?level=2&lord=5&dark&noping` 的 `t=` 1.6、2.7、4.2、8.2（最後這個在送船途中，顆粒拉成線）、`?level=2&lord=8&t=3.8&dark&noping`；轉身：不加 `pause`，按一下讓船調頭的方向鍵，第 10～11 秒按 Enter 停住再比 |
 | 千眼的育嬰房（綠光、觸鬚；媽媽和小孩睡在裡面；帶在船上） | `?level=22&lord=10&t=1`，在 console 設 `w = __sonar.world; G = w.level.lord.gem; w.teleport(G.x - 2, G.y + 10, 1)` 再 `w.step(1/60)` 幾次；`?level=22&lord=11&t=2` |

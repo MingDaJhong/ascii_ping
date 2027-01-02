@@ -133,7 +133,7 @@ describe('井主的規則', () => {
     expect([L.state, L.show]).toEqual([LORD.DONE, 0])
   })
 
-  it('沒解開：船當場被拍碎（跟千眼咬滿三口一樣，焊完還要轉手輪），或是夢沒有醒；項鍊都不會留下來，牠轉身離開、這一關不再出手', () => {
+  it('沒解開：船當場被拍碎（跟被千眼處決一樣，焊完還要轉手輪），或是夢沒有醒；項鍊都不會留下來，牠轉身離開、這一關不再出手', () => {
     for (const k of [8, 7]) {
       const { w, L } = meet(2, k)
       const n = w.level!.eyes.length

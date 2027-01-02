@@ -12,7 +12,9 @@
  *   帶著     浮在船頭上面，瞳孔看著井主在的地方；媽媽追過來就看著媽媽。媽媽追得更快、更久、更遠（eyes.ts 的 WRATH）
  *   叫       船撞到岩壁牠就叫一聲：畫面上兩圈綠色的波，越傳越快、傳遍整張地圖（cryR），岩石擋不住。媽媽不管在哪裡都聽得到，馬上衝過來；
  *            別隻千眼要在聲納範圍（RANGE）以內（使用者決定的，2026-12-31：以前媽媽也只聽得到 150 公尺，離遠了怎麼撞都沒事，太簡單）
- *   搶回去   帶著的時候被媽媽咬滿三口：小孩飛進牠散開的泡泡裡，船修好、走遠以後跟著牠回到窩裡，要重偷一次。
+ *   傳聲納   船發聲納，牠會跟著傳出去（Ping.kin；畫面上聲納圈的後面多一圈淡綠色）：媽媽在 KIN_R 公尺以內都聽得到一點，
+ *            牆一樣擋得掉一部分（eyes.ts 的 startle）。聲納掃到的、撞到牆的照舊（使用者決定的，2027-01-01）
+ *   搶回去   帶著的時候被千眼處決（maul.ts）：船裂開的那一下叫一聲，被扯走、包進牠聚回來的身體裡。牠回窩裡睡了，小孩才又在窩裡，要重偷一次。
  *            不然偷了就全速衝、船壞了再修，比慢慢躲還快（量過：六關裡挑三關，快 31～75 秒）
  *   遇到井主 牠一認出來就不抓你了（使用者決定的，2026-12-31）。接下來看媽媽在不在附近：
  *              不在   直接互助，不用解夢、撞過牠也沒關係：小孩飛回墜子，整條項鍊跟著亮起來，牠把船送到井的另一頭（Lord.help）
@@ -22,7 +24,7 @@
 import { hash1, smoothstep } from '../noise'
 import { SPEED } from '../sonar'
 import type { World } from '../world'
-import { BITES, EYE, type Eyes } from './eyes'
+import { EYE, type Eyes } from './eyes'
 import type { Lair } from './lair'
 import type { Lord } from './lord'
 import { BODY_MID } from './plan'
@@ -57,8 +59,9 @@ const GAZE = 0.5
 const TURN = 4
 /** 媽媽這麼近（公尺）的時候小孩看著牠 */
 const MOM_R = 120
-/** 被搶回去：幾秒飛進媽媽身體裡；一開始、最後追得多緊（越飛越快） */
-const SNATCH_T = 1.4
+/** 回到媽媽身體裡：從船上飛過去、處決的時候被扯走各幾秒（等牠整隻聚回來才包進去）；一開始、最後追得多緊（越飛越快） */
+const JOIN_T = 1.4
+const TORN_T = 2.2
 const SNATCH = [1, 16] as const
 /** 掉了以後幾秒沉到看不見 */
 const SINK_T = 3
@@ -84,6 +87,8 @@ export class Gem {
   glad = false
   /** 媽媽的窩（?lord=5 直接給的沒有） */
   readonly lair: Lair | null
+  /** 被哪一隻扯走的 */
+  private by: Eyes | null = null
   /** 離船的中間多遠；什麼時候開始飛、飛幾秒 */
   private ox = 0
   private oy = 0
@@ -146,6 +151,20 @@ export class Gem {
     this.since = t
   }
 
+  /** 船被處決、裂開的那一下（eyes.ts 的 tear）：被 by 扯走，叫一聲（整團眼睛裡看得到牠是從哪裡被拿走的） */
+  snatch(by: Eyes, t: number): void {
+    if (this.state !== GEM.CARRY) return
+    this.by = by
+    this.state = GEM.TAKEN
+    this.since = t
+    this.wail(t)
+  }
+
+  /** lair 那一隻的小孩還在（在窩裡、剛搶回來）：牠還會再來 */
+  awaits(lair: Lair): boolean {
+    return lair === this.lair && (this.state === GEM.HOME || this.state === GEM.TAKEN)
+  }
+
   /** 船撞到岩壁：小孩叫一聲，波前掃到媽媽牠就聽到（Eyes.called） */
   private cry(w: World, dt: number): void {
     const { t } = w
@@ -181,7 +200,6 @@ export class Gem {
       case GEM.CARRY:
       case GEM.FLY: {
         const m = this.mom(w)
-        if (this.state === GEM.CARRY && this.snatched(w)) break
         const q = 1 - Math.exp(-(t - this.takeT < PULL_T ? FOLLOW[0] : FOLLOW[1]) * dt)
         this.ox += (HANG[0] * s.k - LAG[0] * s.vx - this.ox) * q
         this.oy += (HANG[1] + 0.5 * Math.sin(t * 1.3) - LAG[1] * s.vy - this.oy) * q
@@ -199,21 +217,19 @@ export class Gem {
       }
       case GEM.TAKEN:
       case GEM.KIN: {
-        const m = this.mother(w)
-        if (!m || this.fade <= 0 && this.state === GEM.KIN) break
-        open = 1
-        const u = Math.min(1, el / SNATCH_T)
-        const q = 1 - Math.exp(-(SNATCH[0] + SNATCH[1] * u * u) * dt)
-        // 飛進牠的頭（搶回去）、身體的正中間（牠剛在那裡聚起來）
         const kin = this.state === GEM.KIN
-        const mx = kin ? m.ox : m.x
-        const my = kin ? m.oy : m.y
-        this.x += (mx - this.x) * q
-        this.y += (my - this.y) * q
-        this.look(mx, my, w, L, dt)
+        const m = (kin ? null : this.by) ?? this.mother(w)
+        if (!m || (kin && this.fade <= 0)) break
+        open = 1
+        const u = Math.min(1, el / (kin ? JOIN_T : TORN_T))
+        const q = 1 - Math.exp(-(SNATCH[0] + SNATCH[1] * u * u) * dt)
+        // 身體的正中間：牠正在那裡聚起來
+        this.x += (m.ox - this.x) * q
+        this.y += (m.oy - this.y) * q
+        this.look(m.ox, m.oy, w, L, dt)
         this.fade = 1 - smoothstep(0.7, 1, u)
-        // 媽媽在窩裡聚起來了：小孩也在
-        if (!kin && u >= 1 && m.state !== EYE.BURST && m.state !== EYE.AWAY) this.state = GEM.HOME
+        // 牠回窩裡睡了（被異文消滅了也算）：小孩又在窩裡
+        if (!kin && u >= 1 && (m.state === EYE.SLEEP || m.state === EYE.BACK || m.state === EYE.DEAD)) this.state = GEM.HOME
         break
       }
       case GEM.LOST:
@@ -231,21 +247,10 @@ export class Gem {
     return null
   }
 
-  /** 媽媽在附近、醒著：小孩一直看著牠 */
+  /** 媽媽在附近、醒著（正圍著船咬的也算）：小孩一直看著牠 */
   private mom(w: World): Eyes | null {
     const m = this.mother(w)
-    return m && m.loose && m.near < MOM_R ? m : null
-  }
-
-  /** 媽媽咬滿三口：把小孩搶回去 */
-  private snatched(w: World): boolean {
-    const m = this.mother(w)
-    if (!m || m.bites < BITES) return false
-    // 不是吃飽了就不再來：船修好、走遠以後帶著小孩在窩裡聚起來
-    m.bites = 0
-    this.state = GEM.TAKEN
-    this.since = w.t
-    return true
+    return m && (m.loose || m.state === EYE.SWARM) && m.near < MOM_R ? m : null
   }
 
   /** 吸到船上：媽媽會動一下 */

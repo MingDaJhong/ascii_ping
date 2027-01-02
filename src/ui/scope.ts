@@ -21,12 +21,14 @@
  */
 import { curseDeep, curseOf } from '../core/level/curseskin'
 import { RELICS } from '../core/level/den'
+import { KIN_R } from '../core/level/eyes'
 import { cryR } from '../core/level/gem'
 import { HOME_MID } from '../core/level/home'
 import type { Level } from '../core/level/level'
 import { BODY_MID } from '../core/level/plan'
 import { REL } from '../core/level/yiwen'
 import { hash2 } from '../core/noise'
+import { RELAY } from '../core/render'
 import { BINS, ORE_FADE, RANGE, SPEED, type Ping } from '../core/sonar'
 import { DOME_U, toWorld } from '../core/sub'
 import type { World } from '../core/world'
@@ -48,6 +50,8 @@ const REDRAW = 0.028
 export const GATE = [-1, -3, 0, -3, 1, -3, -2, -2, 2, -2, -3, -1, 3, -1, -3, 0, 3, 0, -3, 1, 3, 1, -3, 2, 3, 2, -3, 3, 3, 3, 0, -1, 0, 0, 1, 1, 0, 2, 0, 3]
 /** 夢沒有醒：岩壁邊上幾公尺整片都亮、亮幾成，裡面零零落落亮幾成，一秒跳幾次 */
 const FIRE = { SKIN: 8, EDGE: 0.9, DEEP: 0.2, HZ: 8 } as const
+/** 異文的海圖：岔路幾個點才畫一個（guide.ts 一個點 4 公尺，這個螢幕一個點大約 5 公尺） */
+const SPARSE = 4
 /** 每個 ping 畫幾個方向（BINS 太多了，螢幕只有幾十個點寬） */
 const DIRS = 256
 const STEP = BINS / DIRS
@@ -108,10 +112,11 @@ export class Scope {
   private readonly fire = new Layer('fire')
   private readonly fish = new Layer('fish')
   private readonly loot = new Layer('loot')
+  private readonly guide = new Layer('guide')
   private readonly alien = new Layer('alien')
   private readonly goal = new Layer('goal')
   /** 每次都重畫的那幾層（外框、潛水艇變了才畫） */
-  private readonly live = [this.wave, this.kid, this.echo, this.fire, this.fish, this.loot, this.alien, this.goal]
+  private readonly live = [this.guide, this.wave, this.kid, this.echo, this.fire, this.fish, this.loot, this.alien, this.goal]
   private readonly codes: number[] = new Array<number>(COLS * ROWS + ROWS - 1).fill(0x2800)
   /** 外圈的半徑（橫的、直的各幾個點）；0 = 還沒量到（還沒顯示、藏起來了） */
   private rx = 0
@@ -245,6 +250,8 @@ export class Scope {
       const oy = p.oy - at.y
       const R = p.radius(t)
       if (R < RANGE) this.ring(this.wave, ox, oy, R, this.around(R))
+      // 小孩幫忙傳出去的：淡淡的一圈跟在後面，聲納圈沒了還繼續往外走
+      if (p.kin && R > RELAY.GAP && R < KIN_R) this.ring(this.kid, ox, oy, R - RELAY.GAP, this.around(R) >> 2, RANGE)
       if (lie) continue
       for (let a = 0; a < DIRS; a++) {
         const bin = a * STEP + (STEP >> 1)
@@ -294,11 +301,20 @@ export class Scope {
     }
   }
 
-  /** 異文說過的遺物、牠自己（一閃一閃的菱形） */
+  /** 異文說過的遺物、牠自己（一閃一閃的菱形）；拿到牠的海圖以後是附近的路（正路連成線、岔路一點一點的） */
   private drawAlien(lv: Level, t: number): void {
     const { at, alien } = this
     const Y = lv.yiwen
     if (!Y || lv.done) return
+    const traces = Y.guide?.traces
+    if (traces) for (let k = 0; k < traces.length; k++) {
+      const { pts, way } = traces[k]
+      for (let i = 0; i < pts.length; i += way ? 2 : 2 * SPARSE) {
+        const dx = pts[i] - at.x
+        const dy = pts[i + 1] - at.y
+        if (dx * dx + dy * dy < RANGE * RANGE * 0.9) this.put(this.guide, dx, dy)
+      }
+    }
     for (let i = 0; i < RELICS; i++) {
       const o = Y.relics[i]
       if (o.st === REL.HOME && (o.found || Y.told(i))) this.ring(alien, o.x - at.x, o.y - at.y, 5, 20, RANGE * 0.95)

@@ -46,6 +46,11 @@ export class Ping {
   readonly ore = new Uint8Array(BINS)
   /** 回波已經寫到多遠（每一格寫這一格波前新掃過的那一圈） */
   lastR = 0
+  /** 千眼的小孩在船上：幫忙把這一聲傳得更遠（level/eyes.ts 的 KIN_R；畫面上是跟在後面的一圈淡綠色，render.ts 的 RELAY） */
+  kin = false
+  /** 發這一聲的船在哪裡（船身的中間；ox、oy 是船頭的聲納罩）：聽到的千眼往這裡撲 */
+  sx: number
+  sy: number
 
   readonly id: number
   readonly ox: number
@@ -54,8 +59,8 @@ export class Ping {
 
   constructor(id: number, ox: number, oy: number, t0: number) {
     this.id = id
-    this.ox = ox
-    this.oy = oy
+    this.ox = this.sx = ox
+    this.oy = this.sy = oy
     this.t0 = t0
   }
 

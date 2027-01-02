@@ -1,10 +1,11 @@
 /**
  * 關卡裡的異文（core/level/yiwen.ts）、牠的大廳（den.ts）、激光打的洞（bore.ts）。守住幾件事：
  *   稀有（使用者決定的：一半的關卡或更少）；大廳裡只有牠；三件遺物船真的停得到、洞真的開得過去
- *   不理牠也一定過得了關：關燈溜得過去、不幫牠甩兩次就放行（不撞牆、不扣船殼）、抓住了不會卡死
+ *   不理牠也一定過得了關：關燈溜得過去、不幫牠只甩一次就放行（不撞牆、不扣船殼）、抓住了不會卡死
  *   千眼追進大廳的話牠會抓住、捏爆（使用者要的：不要又要找遺物又要被攻擊），只管追進來的那一隻
- *   幫牠：用跟玩家一樣的操作從頭玩到尾，好處剛好一塊鋼板、一條捷徑或一間密室；玩到一半存起來接得回來
- * 怎麼對話、調波、打燈在 talk.test.ts
+ *   幫牠：遺物用對方法看到了牠就自己拿走（只拿畫面裡的、一件一件來）；用跟玩家一樣的操作從頭玩到尾，
+ *   好處剛好一塊鋼板，加一條捷徑或一張海圖（密室），在牠的地方的時間不算進準時；玩到一半存起來接得回來
+ * 怎麼對話、調波、打燈在 talk.test.ts，海圖上畫什麼在 guide.test.ts
  */
 import { describe, expect, it } from 'vitest'
 import { FAULT } from '../../src/core/fault'
@@ -109,7 +110,7 @@ describe('異文的大廳：放在哪裡', () => {
     }
   }, 60_000)
 
-  it('三件遺物三種看法各一件，離牠、離路線、彼此都有一段路（照路線開過去不會剛好撈到）；每一件船都停得到、從牠面前開得過去', () => {
+  it('三件遺物三種看法各一件，離牠、離路線、彼此都有一段路（照路線開過去不會一路就全部看到）；每一件船都開得到旁邊、從牠面前開得過去', () => {
     for (const [seed, , den] of dens().slice(0, 9)) {
       expect(den.relics.length).toBe(RELICS)
       expect(new Set(den.relics.map((r) => r.kind)).size, `種子 ${seed}`).toBe(RELICS)
@@ -122,11 +123,11 @@ describe('異文的大廳：放在哪裡', () => {
         const m = `種子 ${seed} 第 ${i} 件`
         for (let s = den.s0; s <= den.s1; s += 4) {
           w.level!.pointAt(s, p)
-          expect(Math.hypot(r.x - p.x, r.y - p.y - BODY_MID), m).toBeGreaterThan(LOOT_R)
+          expect(Math.hypot(r.x - p.x, r.y - p.y - BODY_MID), m).toBeGreaterThan(24)
         }
         expect(Math.hypot(r.x - den.talk.x, r.y - den.talk.y), m).toBeGreaterThan(45)
         for (const q of den.relics) if (q !== r) expect(Math.hypot(q.x - r.x, q.y - r.y), m).toBeGreaterThan(40)
-        // 停的地方：碰撞框放得下，離遺物撿得到
+        // 旁邊：碰撞框放得下（插在開不進去的縫裡的話看不到、也照不到）
         const [x, y] = pilot.spot(i)
         expect(w.fitsAt(x, y), m).toBe(true)
         expect(Math.hypot(r.x - (x - 1.6), r.y - (y + BODY_MID)), m).toBeLessThan(LOOT_R - 1)
@@ -184,6 +185,19 @@ describe('異文的大廳：放在哪裡', () => {
       }
     }
   }, 90_000)
+})
+
+describe('密室在哪裡', () => {
+  it('洞口大多在大廳的出口旁邊：拿完順路就走，不用再從大廳深處繞回來', () => {
+    const p = { x: 0, y: 0 }
+    const far = dens().filter(([, , d]) => d.bore.room).map(([, plan, { s1, bore }]) => {
+      new Level(plan).pointAt(s1, p)
+      return Math.hypot(bore.ax - p.x, bore.ay - p.y)
+    }).sort((a, b) => a - b)
+    expect(far.length).toBeGreaterThan(5)
+    // 有的大廳出口四周沒有一整塊岩石，只好遠一點
+    expect(far[far.length >> 1]).toBeLessThan(60)
+  })
 })
 
 describe('千眼追進大廳', () => {
@@ -316,7 +330,7 @@ describe('不理牠也過得了關', () => {
     }
   }, 60_000)
 
-  it('聽完了不幫牠、硬要從出口離開：先拖慢，再甩回大廳裡；甩兩次以後放行。不撞牆、不扣船殼，時間不算進準時', () => {
+  it('聽完了不幫牠、硬要從出口離開：先拖慢，再甩回大廳裡；只甩一次（使用者決定的），第二次就放行。不撞牆、不扣船殼，時間不算進準時', () => {
     for (const seed of [CUTS[0], VAULTS[1], 24]) {
       const g = open(seed)
       const { w, Y, den, run } = g
@@ -339,8 +353,7 @@ describe('不理牠也過得了關', () => {
         if (was && !Y.thrown) back.push(L.progress(w.sub.x, w.sub.y))
         was = Y.thrown
       }), m).toBeLessThan(120)
-      expect(Y.tossed, m).toBe(TOSS_MAX)
-      expect(back.length, m).toBe(TOSS_MAX)
+      expect([TOSS_MAX, Y.tossed, back.length], m).toEqual([1, 1, 1])
       // 回到大廳裡、離入口還有一段：不會被甩出去
       for (const s of back) expect(s > den.s0 && s < den.s1 - 25, `${m} 甩到 ${s.toFixed(0)}（${den.s0.toFixed(0)}～${den.s1.toFixed(0)}）`).toBe(true)
       expect(slow, m).toBeGreaterThan(0.3)
@@ -398,8 +411,8 @@ describe('不理牠也過得了關', () => {
 })
 
 describe('幫牠找東西', () => {
-  /** 開闊的水裡：不用管岩石擋著 */
-  const pond = (kind: number): Run & { i: number } => {
+  /** 開闊的水裡（不用管岩石擋著），話都說完了；船在這一種遺物的左邊 off 公尺 */
+  const pond = (kind: number, off = 46): Run & { i: number } => {
     const g = open(CUTS[0])
     g.w.terrain.sdf = () => 100
     const i = g.den.relics.findIndex((r) => r.kind === kind)
@@ -407,7 +420,7 @@ describe('幫牠找東西', () => {
     g.w.level!.eyes.length = 0
     g.Y.state = YW.SEEK
     g.Y.lines = RELICS
-    g.w.teleport(r.hx - 46, r.hy + 4, 1, true)
+    g.w.teleport(r.hx - off, r.hy + 4, 1, true)
     return { ...g, i }
   }
 
@@ -423,7 +436,7 @@ describe('幫牠找東西', () => {
       w.ping()
     }],
   ]
-  it.each(views)('%s才看得到的：用別的看法完全看不見、開到旁邊也撈不起來（寫要換哪一種看法），換對了就撈起來', (_, kind, right, wrong) => {
+  it.each(views)('%s才看得到的：用別的看法完全看不見、開到旁邊牠也不會來拿（寫要換哪一種看法），換對了牠馬上拿走', (_, kind, right, wrong) => {
     const g = pond(kind)
     const { w, Y, run, i } = g
     const r = Y.relics[i]
@@ -442,41 +455,121 @@ describe('幫牠找東西', () => {
     expect([Y.told(0), Y.told(1)]).toEqual([true, false])
   })
 
-  it('夠靠近就撈起來，不用停；帶在船上，離開大廳很遠就自己回到原來的地方（撿的東西帶不出去）', () => {
+  it('看到就好（使用者決定的：不用開到旁邊撈、不用帶回去）：全速開過去也算。牠用念力抓住、拔起來，越飛越快拉到自己身上，缺的那一份亮起來', () => {
     const g = pond(RELIC.LAMP)
     const { w, Y, den, run, i } = g
     const r = Y.relics[i]
+    const home = (): number => Math.hypot(r.x - den.talk.x, r.y - den.talk.y)
     w.sub.light = true
-    let at = NaN
-    // 全速從旁邊開過去
-    run(() => r.st === REL.CARRY, 6, () => {
+    const full = (): void => {
       w.sub.vx = 20
       w.sub.vy = 0
-      at = Math.hypot(r.hx - w.sub.x + 1.6, r.hy - w.sub.y - BODY_MID)
-    })
-    expect(at).toBeGreaterThan(LOOT_R - 2)
-    expect(at).toBeLessThan(LOOT_R + 2)
-    expect(Y.carrying).toBe(1)
-    w.sub.vx = 0
-    // 跟著船飄（牠就在附近：再久一點就飛去給牠了）
-    run(() => false, 0.6)
-    expect(Math.hypot(r.x - w.sub.x, r.y - w.sub.y)).toBeLessThan(32)
-    w.teleport(den.box.x1 + 200, den.box.y1, 1, true)
-    run(() => false, 0.1)
-    expect([r.st, r.x, r.y]).toEqual([REL.HOME, r.hx, r.hy])
+    }
+    expect(run(() => r.st === REL.CARRY, 4, full)).toBeLessThan(1)
+    // 離船還很遠
+    expect(Math.hypot(r.hx - w.sub.x, r.hy - w.sub.y - BODY_MID)).toBeGreaterThan(LOOT_R + 8)
+    expect([Y.carrying, Y.given]).toEqual([i, 0])
+    // 拔起來：還在原來的地方附近，看得出來是牠拿的
+    expect(run(() => r.st === REL.FLY, 2, full)).toBeLessThan(1)
+    const up = den.relics[i].up
+    expect((r.y - r.hy) * up).toBeGreaterThan(2)
+    expect(Math.hypot(r.x - r.hx, r.y - r.hy)).toBeLessThan(5)
+    const v: number[] = []
+    let last = [r.x, r.y]
+    const far = home()
+    expect(run(() => r.st === REL.GIVEN, 4, () => {
+      full()
+      v.push(Math.hypot(r.x - last[0], r.y - last[1]) / DT)
+      last = [r.x, r.y]
+    })).toBeLessThan(3)
+    expect(far).toBeGreaterThan(40)
+    expect(home()).toBeLessThan(1)
+    const third = Math.floor(v.length / 3)
+    const mean = (q: number[]): number => q.reduce((a, b) => a + b, 0) / q.length
+    expect(mean(v.slice(-third))).toBeGreaterThan(1.5 * mean(v.slice(1, third)))
+    expect([Y.carrying, Y.given]).toEqual([-1, 1])
+    run(() => false, 2)
+    expect(Y.look.part[i]).toBeGreaterThan(0.9)
+  })
+
+  it('一件一件來：同時看到兩件，前一件到了才拿下一件', () => {
+    const g = pond(RELIC.LAMP)
+    const { w, Y, run, i } = g
+    const a = Y.relics[i]
+    const b = Y.relics[(i + 1) % RELICS]
+    Object.assign(b, { kind: RELIC.LAMP, hx: a.hx - 12, x: a.hx - 12, hy: a.hy, y: a.hy })
+    w.sub.light = true
+    let both = 0
+    let first = NaN
+    expect(run(() => Y.given === 2, 12, () => {
+      const on = Y.relics.filter((r) => r.st === REL.CARRY || r.st === REL.FLY).length
+      if (on > 1) both++
+      if (on === 1 && Y.given === 1 && Number.isNaN(first)) first = w.t - Y.giveT
+    })).toBeLessThan(10)
+    expect(both).toBe(0)
+    expect(first).toBeGreaterThan(0.3)
+  })
+
+  it('畫面裡看得到的才拿：掃到了還在畫面外面的先不拿（不知道是牠拿的）；話還沒說完只記在海圖上，不拿、也不教換看法', () => {
+    const g = pond(RELIC.SONAR, 80)
+    const { w, Y, run, i } = g
+    const r = Y.relics[i]
+    w.sub.light = false
+    w.ping()
+    run(() => false, 5)
+    expect(Math.abs(r.hx - w.cam.x)).toBeGreaterThan(w.viewW / 2)
+    expect([r.found, r.st]).toEqual([true, REL.HOME])
+    // 開過去：整個進了畫面才拿
+    const go = (): void => {
+      w.sub.vx = 10
+      w.sub.vy = 0
+    }
+    expect(run(() => r.st === REL.CARRY, 8, go)).toBeLessThan(6)
+    expect(Math.abs(r.hx - w.cam.x)).toBeLessThan(w.viewW / 2 - 4)
+
+    const h = pond(RELIC.SONAR, 20)
+    const q = h.Y.relics[h.i]
+    h.Y.state = YW.WAIT
+    h.w.sub.light = false
+    h.w.ping()
+    h.run(() => false, 5)
+    expect([q.found, q.st, h.Y.near]).toEqual([true, REL.HOME, -1])
+    h.Y.state = YW.SEEK
+    expect(h.run(() => q.st === REL.CARRY, 2)).toBeLessThan(0.2)
+  })
+
+  it('在牠的地方的時間都不算進準時（以前只扣被抓著的，幫牠反而會少一顆星）：從牠第一次抓住船開始算，開出大廳就恢復計時', () => {
+    const g = open(CUTS[0])
+    const { w, Y, den, run } = g
+    face(g)
+    w.sub.light = false
+    // 還沒遇到：只是路過
+    run(() => false, 2)
+    expect(Y.heldT).toBe(0)
+    Y.load(w, { lines: RELICS, given: [], found: [], tossed: 0, open: false, held: 0 })
+    run(() => false, 4)
+    expect(Y.heldT).toBeCloseTo(4, 1)
+    expect(resultOf(w).time).toBeCloseTo(2, 1)
+    const p = { x: 0, y: 0 }
+    w.level!.pointAt(den.s1 + 150, p)
+    w.teleport(p.x, p.y, 1, true)
+    run(() => false, 3)
+    expect(Y.heldT).toBeCloseTo(4, 1)
   })
 })
 
 describe('從頭玩到尾', () => {
-  /** 跟玩家一樣的操作：對話 → 找三件 → 還牠 → 開砲 → 開過洞 */
-  const play = (seed: number): Run & { took: number; gave: number[]; plates: number } => {
+  /** 跟玩家一樣的操作：對話 → 把三件都看到 → 開砲 → 開過洞。met：牠什麼時候第一次抓住船 */
+  const play = (seed: number): Run & { took: number; met: number; gave: number[]; plates: number } => {
     const g = open(seed)
     const { w, Y, den, run } = g
     const pilot = new Pilot(w)
     const hand = tuner(0.25, 0.1, 0.25)
     const gave: number[] = []
     let plates = -1
+    let met = NaN
     const took = run(() => Y.state === YW.DONE, 420, () => {
+      if (Number.isNaN(met) && Y.state !== YW.WAIT) met = w.t
       if (Y.given > gave.length) gave.push(w.t)
       if (Y.state === YW.WAIT) pilot.go(den.talk.ax, den.talk.ay, 1)
       else if (Y.state === YW.TALK) hand(Y.talk!, w, w.t, Y)
@@ -493,80 +586,111 @@ describe('從頭玩到尾', () => {
         }
       }
     })
-    return { ...g, took, gave, plates }
+    return { ...g, took, met, gave, plates }
   }
 
-  for (const seed of [CUTS[0], VAULTS[0]]) {
-    it(`種子 ${seed}：幫完有好處，剛好一塊鋼板，洞打開了開得過去`, () => {
-      const { w, Y, den, run, took, gave, plates } = play(seed)
-      const S = w.level!.salvage
-      // 會玩的人兩分半以內，手慢的人也不會太久
-      expect(took).toBeLessThan(260)
-      expect(gave.length).toBe(RELICS)
-      expect([Y.open, Y.given, Y.tossed, Y.grab]).toEqual([true, RELICS, 0, null])
-      expect(hurt(w)).toBeLessThan(0.3)
-      // 被抓著的時間不算進準時
-      expect(Y.heldT).toBeGreaterThan(25)
-      expect(resultOf(w).time).toBeCloseTo(w.t - Y.heldT, 5)
-      expect(resultOf(w).stamp).toBe(Y.relics[0].rune)
-      expect(plates).toBe(den.bore.room ? 0 : 1)
-      // 照洞開過去
-      const pilot = new Pilot(w)
-      const b = den.bore
-      let leg = 0
-      expect(run(() => leg === 2, 90, () => {
-        if (leg === 0 ? pilot.go(b.ax, b.ay, 1.5) : pilot.go(b.bx, b.by, 1.5, 9)) leg++
-      })).toBeLessThan(90)
-      run(() => false, 5)
-      expect(S.plates).toBe(1)
-      if (b.room) expect(S.items.find((o) => o.bonus)!.taken).toBe(true)
-      else expect(w.level!.progress(w.sub.x, w.sub.y, b.to)).toBeGreaterThan(den.s1 + 150)
-      // 出口不再攔人
-      expect(Y.slow).toBe(0)
-    }, 60_000)
-  }
-
-  it('玩到一半存起來：聽懂的、還了的、甩過幾次都接得回來；撿了還沒還的回原來的地方；洞打開了就一直是開的', () => {
-    const seed = CUTS[0]
-    const again = (w: World): Yiwen => {
-      const v = reuse(seed, planOf(seed))
-      // 存進去、讀出來是 JSON
-      expect(resume(v, JSON.parse(JSON.stringify(snapshot(w)!)))).toBe(true)
-      return v.level!.yiwen!
+  it.each([[CUTS[0], '一條捷徑'], [VAULTS[0], '牠的海圖']])('種子 %i：幫完有好處，剛好一塊鋼板，加%s；洞打開了開得過去。在牠的地方的時間都不算進準時', (seed) => {
+    const { w, Y, den, run, took, met, gave, plates } = play(seed)
+    const S = w.level!.salvage
+    // 會玩的人一分半左右，手慢的人也不會太久
+    expect(took).toBeLessThan(150)
+    expect(gave.length).toBe(RELICS)
+    expect([Y.open, Y.given, Y.tossed, Y.grab, Y.guide]).toEqual([true, RELICS, 0, null, null])
+    expect(hurt(w)).toBeLessThan(0.3)
+    expect(w.t - met - Y.heldT).toBeLessThan(1)
+    expect(resultOf(w).time).toBeCloseTo(w.t - Y.heldT, 5)
+    expect(resultOf(w).stamp).toBe(Y.relics[0].rune)
+    expect(plates).toBe(den.bore.room ? 0 : 1)
+    // 照洞開過去
+    const pilot = new Pilot(w)
+    const b = den.bore
+    const held = Y.heldT
+    const t0 = w.t
+    let leg = 0
+    expect(run(() => leg === 2, 90, () => {
+      if (leg === 0 ? pilot.go(b.ax, b.ay, 1.5) : pilot.go(b.bx, b.by, 1.5, 9)) leg++
+    })).toBeLessThan(90)
+    run(() => false, 5)
+    expect(S.plates).toBe(1)
+    if (b.room) {
+      const box = S.items.find((o) => o.bonus)!
+      expect(box.taken).toBe(true)
+      expect(Y.guide).not.toBeNull()
+      expect(Y.chartT).toBe(box.since)
+      // 密室裡也是牠的地方
+      expect(Y.heldT - held).toBeCloseTo(w.t - t0, 0)
+    } else {
+      expect(w.level!.progress(w.sub.x, w.sub.y, b.to)).toBeGreaterThan(den.s1 + 150)
+      expect([Y.guide, Y.chartT]).toEqual([null, -Infinity])
+      // 開過洞就是後面的路了：恢復計時
+      expect(w.t - t0 - (Y.heldT - held)).toBeGreaterThan(5)
     }
+    // 出口不再攔人
+    expect(Y.slow).toBe(0)
+  }, 60_000)
+
+  /** 存起來、另外開一個世界接著開（存進去、讀出來是 JSON） */
+  const again = (w: World): World => {
+    const { seed } = w.level!.plan
+    const v = reuse(seed, planOf(seed))
+    expect(resume(v, JSON.parse(JSON.stringify(snapshot(w)!)))).toBe(true)
+    return v
+  }
+
+  it('玩到一半存起來：聽懂的、還了的、甩過幾次都接得回來；正要拔起來的回原來的地方，已經飛過去的算還了；洞打開了就一直是開的', () => {
+    const seed = CUTS[0]
+    const next = (w: World): Yiwen => again(w).level!.yiwen!
     const { w, Y } = open(seed)
     w.level!.mark = 0
     // 還沒遇到
-    expect(again(w)).toMatchObject({ state: YW.WAIT, lines: 0, given: 0, seen: false })
+    expect(next(w)).toMatchObject({ state: YW.WAIT, lines: 0, given: 0, seen: false })
     // 說到第二句、甩過一次（先被抓住聽了一句，走掉了）
     Y.lines = 1
     Y.tossed = 1
     Y.heldT = 12.5
-    const a = again(w)
-    expect(a).toMatchObject({ state: YW.WAIT, lines: 1, tossed: 1, heldT: 12.5, seen: true })
-    // 說完了，還了一件、帶著一件、看到過一件
+    expect(next(w)).toMatchObject({ state: YW.WAIT, lines: 1, tossed: 1, heldT: 12.5, seen: true })
+    // 說完了，還了一件、正在拔一件、看到過一件
     Y.lines = RELICS
     Y.relics[0].st = REL.GIVEN
     Y.relics[1].st = REL.CARRY
     Y.relics[1].found = Y.relics[2].found = true
-    const b = again(w)
+    const b = next(w)
     expect(b).toMatchObject({ state: YW.SEEK, given: 1 })
     expect(b.relics.map((r) => r.st)).toEqual([REL.GIVEN, REL.HOME, REL.HOME])
     expect(b.relics.map((r) => r.found)).toEqual([false, true, true])
+    Y.relics[1].st = REL.FLY
+    expect(next(w).relics.map((r) => r.st)).toEqual([REL.GIVEN, REL.GIVEN, REL.HOME])
     // 三件都還了、還沒開砲
     for (const r of Y.relics) r.st = REL.GIVEN
-    expect(again(w)).toMatchObject({ state: YW.CHARGE, given: RELICS, open: false })
+    expect(next(w)).toMatchObject({ state: YW.CHARGE, given: RELICS, open: false })
     // 洞打開了：接著開的時候地形一算好就是開著的
     Y.open = true
-    const c = again(w)
+    const v = again(w)
+    const c = v.level!.yiwen!
     expect(c).toMatchObject({ state: YW.DONE, open: true, gone: true })
     expect(c.look.on).toBe(0)
     expect(c.stamp).toBe(Y.relics[0].rune)
-    const v = reuse(seed, planOf(seed))
-    resume(v, snapshot(w)!)
     const o = planOf(seed).den!.bore
     expect(v.terrain.sdf((o.ax + o.bx) / 2, (o.ay + o.by) / 2 + BODY_MID)).toBeGreaterThan(3)
   }, 30_000)
+
+  it('牠的海圖不用另外存：密室那一箱撿了，接著開再算一次就有；還沒撿的沒有', () => {
+    const { w, Y } = open(VAULTS[0])
+    const S = w.level!.salvage
+    w.level!.mark = 0
+    Y.load(w, { lines: RELICS, given: [0, 1, 2], found: [], tossed: 0, open: true, held: 0 })
+    const a = again(w)
+    a.step(DT)
+    expect([a.level!.yiwen!.guide, a.level!.yiwen!.chartT]).toEqual([null, -Infinity])
+    // 還撿得到
+    expect(a.level!.salvage.items[S.all].locked).toBe(false)
+    S.items[S.all].taken = S.items[S.all].found = true
+    const b = again(w)
+    b.step(DT)
+    expect(b.level!.yiwen!.guide!.traces.length).toBeGreaterThan(0)
+    // 不是剛拿到的：不會再自己打開一次（sonar-scene.ts 的 unroll）
+    expect(b.level!.yiwen!.chartT).toBe(0)
+  })
 
   it('舊的存檔沒有異文這一項：照樣接得回來', () => {
     const seed = CUTS[0]
@@ -619,7 +743,7 @@ describe('從頭玩到尾', () => {
   }, 30_000)
 
   // 斜斜往上、往正上方、往下打的
-  it.each([7, 27, 17])('種子 %i：蓄滿的時候一個頂點剛好對準，從那裡打出來；噴完光束馬上沒了、牠完全消失，只剩粉塵', (seed) => {
+  it.each([7, 27, 17])('種子 %i：蓄滿的時候一個頂點剛好對準，從那裡打出來；噴完光束馬上沒了、牠完全消失，只剩粉塵（密室裡浮著三個字）', (seed) => {
     const g = open(seed)
     const { w, Y, den, run } = g
     const L = Y.look
@@ -665,7 +789,18 @@ describe('從頭玩到尾', () => {
     // 之後不會再出現，粉塵也散光；鏡頭回到船上
     run(() => Y.state === YW.DONE, 5)
     run(() => since() > 14, 14, () => expect(b.k + b.ball + L.on).toBe(0))
-    expect(yiwenIn(w, -1e6, 1e6, -1e6, 1e6)).toBeNull()
+    expect([L.on, L.grip, L.dust.k]).toEqual([0, 0, 0])
+    const { room } = bore
+    // 捷徑的整關都沒有牠的東西了；密室裡浮著還給牠的那三個字（遠遠從洞口就看得到裡面有東西）
+    if (!room) expect(yiwenIn(w, -1e6, 1e6, -1e6, 1e6)).toBeNull()
+    else {
+      expect(L.relics.map((r) => r.rune)).toEqual(Y.relics.map((r) => r.rune))
+      for (const r of L.relics) {
+        expect(Math.hypot((r.x - room.x) / room.rx, (r.y - room.y) / room.ry)).toBeLessThan(1)
+        expect(w.terrain.sdf(r.x, r.y)).toBeGreaterThan(3)
+        expect(r.g).toBeGreaterThan(0.4)
+      }
+    }
     expect(Math.hypot(w.shake.x, w.shake.y)).toBeLessThan(1)
   }, 30_000)
 })

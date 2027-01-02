@@ -25,7 +25,7 @@ import { BAYER, CONTRAST, DOT_GAIN, DOT_ROUND, DOTS, DUO_BG, DUO_BG_MAX, PATTERN
 import {
   BEAM_DEPTH, BEAM_HALF, BEAM_I, BEAM_PEN, BEAM_PEN_E, BEAM_RANGE, BEAM_RAYS, CHG_BASE, CHG_HULL, CHG_HULL_R, CHG_HZ, CHG_LINE, CHG_NEAR, CHG_NEAR_K,
   CHG_PULSE, CHG_SKIN, CHG_SPARK, CHG_V, CHG_VEIN, ECHO_GAIN, EMI_LINES, HAZE, ICE_DEPTH, ORE_GLINT, PL_BASE, PL_FAT, PL_FLICK, PL_HOT, PL_K,
-  PL_LINE, PL_R, PL_V, CRY, ROCK_LIT, SKIN_FADE, VIGNETTE, LUME_DOT, LUME_EDGE, LUME_K, LUME_PATCH, LUME_PULSE, LUME_SKIN, LUME_V, NEST, NEST_K,
+  PL_LINE, PL_R, PL_V, CRY, RELAY, ROCK_LIT, SKIN_FADE, VIGNETTE, LUME_DOT, LUME_EDGE, LUME_K, LUME_PATCH, LUME_PULSE, LUME_SKIN, LUME_V, NEST, NEST_K,
 } from '../../core/render'
 import { ATTEN, BINS, BLIP_TERMS, ECHO_TERMS, ORE_ECHO, ORE_FADE, RANGE, RING_TAIL, SHADOW, SPEED } from '../../core/sonar'
 import {
@@ -41,7 +41,7 @@ import {
   CRATE_DIM, CRATE_FLASH, CRATE_H, CRATE_LAMP, CRATE_LIT, CRATE_R, CRATE_SIDE, CRATE_SKIN, CRATE_W, MARK_R, MARK_T, NCRATE, NVEIL, NVENT, NVOLC, NZONE, PLUME_W, SHAFT_F, SHAFT_ON, SHAFT_V, SOOT, STREAK_F, WHITEOUT,
   GLARE_HIDE, GLARE_R, GLARE_V, NLUME,
 } from '../../core/level/env'
-import { NBUB, NEYE } from '../../core/level/eyes'
+import { KIN_R, NBUB, NEYE } from '../../core/level/eyes'
 import { EYES_ECHO, EYES_ECHO_MAX, EYES_ECHO_T, EYES_FRONT, EYES_GRAIN, EYES_MAT, EYES_REACH, EYES_SEED, EYES_SOFT, EYES_TEX, RIM_W } from '../../core/level/eyeskin'
 import { FC, FOLD, FR, HC, HEM_S, HOOD0, HR, LIP, WARP } from '../../core/level/lordcloth'
 import { CURL, DR, FIRE_HUE, HAIR, ROWS, SMOULDER, SPARK, TONGUES, WISP } from '../../core/level/dreamskin'
@@ -214,7 +214,7 @@ float sst(float a, float b, float x) {
 
 /** 聲納的 ping：位置（離畫面左邊幾公尺、y）、發出去多久、還在不在 world.pings 裡；每個方向碰到岩石多遠 */
 const PINGS = `
-uniform vec4 u_ping[NP]; // x、y、發出去幾秒、1 = 還在 world.pings 裡（波前、閃光只看這些）
+uniform vec4 u_ping[NP]; // x、y、發出去幾秒、1 = 還在 world.pings 裡（波前、閃光只看這些；2 = 千眼的小孩還幫忙傳出去）
 uniform int u_np;
 uniform sampler2D u_hits; // BINS × NP：每個 ping 每個方向碰到岩石的距離
 
@@ -2461,6 +2461,7 @@ uniform vec4 u_nbPl;       // 電漿的兩個雜訊的 x 座標（畫面左邊�
 uniform vec2 u_plY;        // 電漿第二個雜訊往上滑了多少（-t × PL_DRIFT）的整數、小數部分
 uniform float u_wf;        // 波前多厚
 uniform vec4 u_cry;        // 千眼的小孩叫了一聲：x（離畫面左邊幾公尺）、y、傳到幾公尺、多亮（0 = 沒有）
+uniform bool u_kin;        // 有小孩幫忙傳出去的聲納（沒有的話不用一個一個 ping 看）
 uniform int u_nLume;
 uniform vec4 u_lume[NLUME]; // 發光的路標：x（離畫面左邊幾公尺）、y、半徑、是千眼的育嬰房的話有多濃（不是的話 0）
 uniform bool u_nest;        // 其中有育嬰房：海水裡還有光暈、觸鬚
@@ -2490,18 +2491,33 @@ float crateLit(float x, float y, float ds, vec2 n, int ca, int cb) {
 }
 
 /** 在第 n 圈裡面幾成（render.ts 的 lumeIn） */
-/** 千眼的小孩的叫聲（render.ts 的 cry）：k 是海水 1、岩石暗一點 */
-void cryAt(float x, float y, float k, inout float v, inout int m) {
-  if (u_cry.w < 0.005) return;
-  float dx = x - u_cry.x;
-  float dy = y - u_cry.y;
-  float u = (sqrt(dx * dx + dy * dy) - u_cry.z) / u_wf;
+/** 千眼的小孩的聲音（render.ts 的 kinRing）：離圓心 d 公尺的地方，圈傳到 R 公尺、多亮、後面那圈剩幾成 */
+void kinRing(float d, float R, float A, float two, inout float v, inout int m) {
+  float u = (d - R) / u_wf;
   float q = u + ${f(CRY.GAP)} / u_wf;
-  float fv = k * u_cry.w * (exp(-u * u) + ${f(CRY.SECOND)} * exp(-q * q));
+  float fv = A * (exp(-u * u) + two * exp(-q * q));
   if (fv < 0.004) return;
   float before = v;
   v = before + fv;
   if (fv > 0.05 && fv > before * 0.6) m = M_BEAST_GLOW;
+}
+/** 牠撞到岩壁叫的、幫忙傳出去的聲納（render.ts 的 RELAY）：k 是海水 1、岩石暗一點 */
+void cryAt(float x, float y, float k, inout float v, inout int m) {
+  if (u_cry.w >= 0.005) {
+    float dx = x - u_cry.x;
+    float dy = y - u_cry.y;
+    kinRing(sqrt(dx * dx + dy * dy), u_cry.z, k * u_cry.w, ${f(CRY.SECOND)}, v, m);
+  }
+  if (!u_kin) return;
+  for (int p = 0; p < NP; p++) {
+    if (p >= u_np) break;
+    vec4 P = u_ping[p];
+    float R = P.z * SPEED;
+    if (P.w < 1.5 || R <= ${f(RELAY.GAP)} || R >= ${f(KIN_R)}) continue;
+    float dx = x - P.x;
+    float dy = y - P.y;
+    kinRing(sqrt(dx * dx + dy * dy), R - ${f(RELAY.GAP)}, k * ${f(RELAY.V)} * min(1.0, (${f(KIN_R)} - R) / ${f(RELAY.FADE)}), 0.0, v, m);
+  }
 }
 
 float lumeIn(vec4 L, float x, float y) {
@@ -3323,8 +3339,9 @@ bool sprite(int id, out ivec2 k, out int n) {
     k = ivec2(int(floor(A.x / u_mps)), int(floor((u_y0 - A.y) / u_mps)));
     v_v = 0.0;
     v_s = vec4(B.xyz, 5.0);
-    // 圍著井主轉、在牠前面的那一層（layerOf）：比牠近（DEPTH）
-    v_r0 = vec4(B.w, A.w, float(u_dataAt + at + 2), float(id) + ${f(EYES_FRONT)} * dataAt(at + 2).w);
+    // 哪一層（layerOf）：圍著井主轉、在牠前面的比牠近（DEPTH），圍著船的（2）連船也蓋住
+    v_m = int(dataAt(at + 2).w + 0.5);
+    v_r0 = vec4(B.w, A.w, float(u_dataAt + at + 2), float(id) + ${f(EYES_FRONT)} * float(min(v_m, 1)));
     return true;
   }
   if (u_kind == 9) {
@@ -3341,7 +3358,8 @@ bool sprite(int id, out ivec2 k, out int n) {
     k = ivec2(int(floor(E.x / u_mps)), int(floor((u_y0 - E.y) / u_mps)));
     v_v = float(e + 1) / ${f(NEYE + 1)}; // 編號大的在前面
     v_s = vec4(E.xy, ax, 6.0);
-    v_r0 = vec4(dataAt(at + 1).w, dataAt(at).w, 0.0, float(c) + ${f(EYES_FRONT)} * dataAt(at + 2).w);
+    v_m = int(dataAt(at + 2).w + 0.5);
+    v_r0 = vec4(dataAt(at + 1).w, dataAt(at).w, 0.0, float(c) + ${f(EYES_FRONT)} * float(min(v_m, 1)));
     v_r1 = vec4(ay, P.xyz);
     return true;
   }
@@ -4089,7 +4107,8 @@ void main() {
   float v = v_v;
   if (v_s.w > 2.5) {
     int under = int(texelFetch(u_field, p, 0).g + 0.5) >> 6;
-    if (under != OBJ_WATER && !(under == OBJ_SUB && v_s.w > 16.5) && !(v_s.w > 16.5 && v_s.w < 17.5 && v_s.y > 0.5)) discard;
+    bool over = v_s.w > 16.5 || (v_s.w > 4.5 && v_s.w < 6.5 && v_m > 1);
+    if (under != OBJ_WATER && !(under == OBJ_SUB && over) && !(v_s.w > 16.5 && v_s.w < 17.5 && v_s.y > 0.5)) discard;
     if (v_s.w > 9.5) {
       vec2 at = vec2((float(p.x) + 0.5) * u_mps, u_y0 - (float(p.y) + 0.5) * u_mps);
       float lit = min(1.1, texelFetch(u_light, ivec2(p.x / SX, p.y / SY), 0).r * 3.2);

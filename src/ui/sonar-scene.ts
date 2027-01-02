@@ -39,8 +39,9 @@
  * ?gpu=0 精緻模式也用 CPU 算（比對、找問題用）。?debug 的時候按 K 把這一格 GPU、CPU 挑的字比一次（結果在畫面左下、console）。
  * ?help 一打開就是說明、?sounds 一排按鈕試聽每一種聲音。關卡：?train 新手關、?level 隨機抽一個地形、?level=7 地形 7、?at=400 直接放到路線上 400 公尺的地方、?bot 照路線自動開（看開不開得到終點）、
  * &save 有這些參數的時候也存進度（?level=3&at=900&save 開進信標，再開 ?level=3 看它接不接得起來）、
- * ?level=3&eyes=1 直接放到第 1 隻千眼的地盤前面（有兩、三隻的話 eyes=2、3 是第二、三隻；core/level/eyes.ts），&bites=2 牠已經咬過兩口，
- * ?level=3&yiwen=1 直接放到異文的大廳前面（這一關沒有的話不動）；yiwen=2 話說完了、3 三件遺物都帶在船上、4 都還牠了等著開砲、5 洞打開了，
+ * ?level=3&eyes=1 直接放到第 1 隻千眼的地盤前面（有兩、三隻的話 eyes=2、3 是第二、三隻；core/level/eyes.ts），&bites=2 已經被撞過兩次，
+ * ?level=7&at=2577&maul 千眼正衝過來撞第四次：看處決（core/level/maul.ts；有千眼的關卡都可以，7、13、22 這種有小孩的是媽媽，小孩在船上），
+ * ?level=3&yiwen=1 直接放到異文的大廳前面（這一關沒有的話不動）；yiwen=2 話說完了、3 只差一件而且就在旁邊（馬上看到牠拿走）、4 都還牠了等著開砲、5 洞打開了、6 牠消滅千眼、7 洞打開了而且船快開到密室（看拿到牠的海圖），
  * ?level=2&lord=1 井主：直接放到牠的井口（2、6、7、8、13、22、27、32 關有牠，沒有的關卡不動）；lord=2 牠已經在旁邊、3 快瘋了、4 直接解夢、5 帶著千眼的小孩遇到牠，送你一程、6 撞中過牠三次了（再一次就打跑）、14 剛打跑牠、
  *   從夢的最後開始：7 沒解開，夢沒有醒（&curse=20 改成出井以後幾秒；13 是同一件事，可是船就在井的出口前面）、8 沒解開，船被拍碎（都還有兩秒，不要按）、9 解開了，放你走，
  *   ?level=22&lord=10 千眼的育嬰房的洞口（core/level/gem.ts；7、13、22、53、77、86 關才有，自動聲納先關掉）、11 帶著小孩在井口、
@@ -64,6 +65,7 @@ import { CURSE_T } from '../core/level/curse'
 import { BITES, EYE } from '../core/level/eyes'
 import { GEM } from '../core/level/gem'
 import { ACT, LORD } from '../core/level/lord'
+import { GRIP } from '../core/level/maul'
 import { REL, YW } from '../core/level/yiwen'
 import { Chart } from '../core/chart'
 import { MID_U, MID_V } from '../core/camera'
@@ -88,7 +90,7 @@ import { WheelDial } from './wheel-dial'
 import { DREAM_OVER, DreamDial } from './dream-dial'
 import { GesturePrompt } from './gesture-prompt'
 import { browserOf, HomeGuide } from './home-guide'
-import { COACH_KEYS, COACH_TOUCH, CURSE_LINE, DODGE_LINE, DREAM_LINE, eyesLine, FREE_LINE, GEM_LINE, LACK_LINE, packLine, PASS_LINE, RAM_LINE, SEEK_KEYS, SEEK_TOUCH, STAY, TAIL_WAIT, tailLine, TOW_LINE } from './coach-text'
+import { COACH_KEYS, COACH_TOUCH, CURSE_LINE, DODGE_LINE, DREAM_LINE, eyesLine, FREE_LINE, GEM_LINE, LACK_LINE, MOM_WAIT, packLine, PASS_LINE, RAM_LINE, SEEK_KEYS, SEEK_TOUCH, STAY, TAIL_WAIT, tailLine, TOW_LINE } from './coach-text'
 import { LevelPick, MODE_NAME } from './level-pick'
 import { LootMark } from './loot-mark'
 import { SwitchMark } from './switch-mark'
@@ -151,8 +153,10 @@ const MEET_T = 9
 const GEM_T = 9
 /** 小眼睛跟丟了、牠游回去離船這麼遠（公尺）：可以走了，不用再講 */
 const FREE_R = 40
-/** 怎麼幫異文找東西的那幾句最多寫幾秒（撿到第一件就收起來） */
+/** 怎麼幫異文找東西的那幾句最多寫幾秒（找到第一件就收起來） */
 const SEEK_T = 16
+/** 異文的海圖到手以後幾秒自己打開（先看到撈起來、船下面那一行字）；過了這麼久就不打開了 */
+const UNROLL = [1.3, 8]
 /** 千眼離船幾公尺以內聽得到牠的脈動 */
 const BEAT_R = 90
 /** 小孩不見的媽媽叫的時候，再遠都當成離這麼遠（公尺） */
@@ -161,7 +165,7 @@ const WAIL_R = 190
  * 除錯、截圖用的網址參數：有其中一個的話不看、也不改記住的設定（畫質、密度、聲音、模式），
  * 不然同一個網址在不同的人、不同的時候打開會不一樣，沒辦法比
  */
-const TEST_PARAMS = ['lord', 'seed', 'x', 't', 'at', 'eyes', 'bites', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite', 'beast', 'skin', 'talk', 'yiwen']
+const TEST_PARAMS = ['lord', 'seed', 'x', 't', 'at', 'eyes', 'bites', 'maul', 'bot', 'fault', 'sev', 'yaw', 'pause', 'noping', 'dark', 'debug', 'gpu', 'cols', 'hi', 'dens', 'lite', 'beast', 'skin', 'talk', 'yiwen']
 /** ?talk 從哪裡開始（公尺，種子 1）：前面是峽谷最寬的一段，船和異文四周都是空的 */
 const TALK_X = 738
 /** 閘門鎖好以後幾秒才出現結算的卡片 */
@@ -273,6 +277,8 @@ export class SonarScene {
   private saving = true
   /** 這一局存到第幾座信標了、是不是從信標接著開的 */
   private savedMark = -1
+  /** 異文的海圖（Yiwen.chartT）：哪一張已經打開給玩家看過了 */
+  private mapT = -Infinity
   private resumed = false
   /** 按了一次、等著再按一次確定的事（sure()）；等到什麼時候（performance.now()） */
   private armed: Drop | null = null
@@ -615,11 +621,12 @@ export class SonarScene {
       this.prog = at
       if (this.bot) this.bot.s = at
     }
-    // 除錯：?eyes=1&bites=2 千眼已經咬了兩口（再一口船就壞掉）
     if (lvl && q.has('yiwen')) lvl.yiwen?.debug(this.world, Number(q.get('yiwen')) || 1)
     if (lvl && q.has('lord')) lvl.lord?.debug(this.world, Number(q.get('lord')) || 1)
     if (lvl?.lord && q.has('curse')) lvl.lord.curse.T = Math.max(3, Math.min(120, Number(q.get('curse')) || CURSE_T))
-    if (lvl && q.has('bites')) for (const e of lvl.eyes) e.bites = Math.max(0, Math.min(BITES - 1, Math.floor(Number(q.get('bites'))) || 0))
+    // 除錯：?eyes=1&bites=2 已經被千眼撞過兩次（每一隻加起來算，記在第一隻就好）
+    if (lvl && q.has('bites') && lvl.eyes.length > 0) lvl.eyes[0].bites = Math.max(0, Math.min(BITES - 1, Math.floor(Number(q.get('bites'))) || 0))
+    if (lvl && q.has('maul')) lvl.stageMaul(this.world)
     if (q.has('noping') || q.get('lord') === '10') this.world.autoPing = false
     if (q.has('dark')) this.world.sub.light = false
     if (q.has('pause')) this.playing = false
@@ -760,6 +767,7 @@ export class SonarScene {
   private newWorld(): World {
     this.prog = 0
     this.savedMark = -1
+    this.mapT = -Infinity
     this.resumed = false
     // 地形交給背景執行緒算（terrain-farm.ts；開不了的話照舊在這裡每一格慢慢算）
     if (this.levelSeed === null) {
@@ -791,6 +799,18 @@ export class SonarScene {
     this.savedMark = lv.mark
     const p = snapshot(w)
     if (p) putSave({ seed: lv.plan.seed, p })
+  }
+
+  /** 異文的海圖剛到手（core/level/guide.ts）：自己打開一次，看牠把後面的路畫上去。沒電叫不出來的話等一下；從信標接著開的早就看過了，不打開 */
+  private unroll(w: World): void {
+    const T = w.level?.yiwen?.chartT ?? -Infinity
+    const u = w.t - T
+    if (T === this.mapT || u < UNROLL[0]) return
+    if (u > UNROLL[1] || this.bot) this.mapT = T
+    else if (this.live() && !w.mapDown) {
+      this.mapT = T
+      this.toggleChart(true, true)
+    }
   }
 
   /** 進度條上一座信標一個刻度（換了世界的時候重做） */
@@ -1163,7 +1183,7 @@ export class SonarScene {
     this.beatT = w.t + 0.5 + 1.1 * far
   }
 
-  /** 第一次被咬、剩一隻小眼睛跟著船：教怎麼甩掉，一直講到牠回去睡（或咬滿了）為止。現在不用講的話是 null */
+  /** 第一次被咬、剩一隻小眼睛跟著船：教怎麼甩掉，一直講到牠回去睡（小孩的媽媽是走遠了）、或處決了為止。現在不用講的話是 null */
   private tailTip(kb: boolean): string | null {
     if (this.tailed) return null
     const w = this.world
@@ -1174,14 +1194,14 @@ export class SonarScene {
       this.keep({ tailed: true })
       // 先讀完這一句再發下一次聲納
       w.nextPing = Math.max(w.nextPing, w.t + MEET_T)
-    } else if (!e || e.state === EYE.SLEEP || (e.state >= EYE.BURST && !e.tailing) || (e.state === EYE.HOME && e.near > FREE_R)) {
+    } else if (!e || e.state === EYE.SLEEP || (e.state >= EYE.BURST && !e.tailing) || (e.state === EYE.HOME && e.near > FREE_R) || e.aloof(w.t)) {
       this.tailed = true
       this.tailing = false
       return null
     }
     if (e.state === EYE.TAIL || e.state === EYE.BURST) return tailLine(kb, w.autoPing, w.sub.light)
     // 正在撞過來的時候沒有話可以講
-    return e.state === EYE.ROAM || e.state === EYE.SEARCH || e.state === EYE.HOME ? TAIL_WAIT : null
+    return e.state === EYE.ROAM || e.state === EYE.SEARCH || e.state === EYE.HOME ? (e.wrath ? MOM_WAIT : TAIL_WAIT) : null
   }
 
   /** 正式關卡第一次吵到千眼：教怎麼躲（關掉自動聲納、慢慢開），只教一次。現在不用講的話是 null */
@@ -1375,9 +1395,9 @@ export class SonarScene {
       if (name === 'l') this.talk.lamp(true)
       else if (name === 'space') this.talk.press()
     }
-    // 被井主拖進夢裡：空白鍵按轉盤；抓著船、送船的時候不能開船、發聲納、開關燈
+    // 被井主拖進夢裡：空白鍵按轉盤；抓著船、送船的時候，正被千眼圍著咬的時候，不能開船、發聲納、開關燈
     else if (this.world.muffled && (name in STEER || name === 'space' || name === 'l' || name === 'p')) {
-      if (name === 'space' && this.live()) this.world.level!.lord!.tap(this.world)
+      if (name === 'space' && this.live()) this.world.level!.lord?.tap(this.world)
     } else if (name in STEER) {
       this.held.add(name)
       this.steer()
@@ -1515,8 +1535,8 @@ export class SonarScene {
     this.manual.open(inputMode() === 'touch')
   }
 
-  /** 全螢幕的海圖：打開的時候暫停（整個蓋住遊戲畫面）；載入中不開（地形還沒好）；沒電、電壓太高叫不出來（World.mapDown） */
-  private toggleChart(open = !this.chartView.isOpen): void {
+  /** 全螢幕的海圖：打開的時候暫停（整個蓋住遊戲畫面）；載入中不開（地形還沒好）；沒電、電壓太高叫不出來（World.mapDown）。fresh：異文的海圖剛到手 */
+  private toggleChart(open = !this.chartView.isOpen, fresh = false): void {
     if (open === this.chartView.isOpen) return
     if (!open) {
       this.chartView.close()
@@ -1526,7 +1546,7 @@ export class SonarScene {
     this.toggleMenu(false)
     this.touch.releaseAll()
     this.chart.update(this.world)
-    this.chartView.open(this.world, inputMode() !== 'keyboard', this.chartInfo())
+    this.chartView.open(this.world, inputMode() !== 'keyboard', this.chartInfo(), fresh)
   }
 
   /** 海圖上面的標題、下面那一行（打開的時候算一次就好：開著的時候世界停著） */
@@ -1537,7 +1557,7 @@ export class SonarScene {
     const b = lv.plan.home
     const line = Math.hypot(b.x - w.sub.x, b.y + HOME_MID * b.s - (w.sub.y + BODY_MID))
     return {
-      title: '海圖',
+      title: lv.yiwen?.guide ? '海圖　紫色的是異文畫給你的：實線是正路，虛線是岔路' : '海圖',
       foot: lv.done ? '已經抵達據點' : `打撈 ${lv.salvage.taken}／${lv.salvage.all}　${lv.yiwen && lv.yiwen.lines > 0 ? `遺物 ${lv.yiwen.given}／${lv.yiwen.relics.length}　` : ''}據點還有 ${Math.max(0, lv.length - this.prog).toFixed(0)} m（直線 ${line.toFixed(0)} m）`,
     }
   }
@@ -1590,6 +1610,7 @@ export class SonarScene {
     this.noises.update(w, this.live(), w.level ? this.prog / w.level.length : 0, depth0(w) - w.sub.y)
     // 海圖：記下波前這一格掃過的岩壁、走過的路
     this.chart.update(w)
+    this.unroll(w)
     // 海圖開著：整個蓋住遊戲畫面（世界停著），只畫海圖會閃的東西
     if (this.chartView.isOpen) {
       this.chartView.update(w, now)
@@ -1930,8 +1951,8 @@ export class SonarScene {
     } else if (lv.coach) {
       // 新手關：現在該講的那一句（按著選單、還沒輪到的時候是空的）
       setText(this.banner, lv.coach.tip === TIP.NONE ? null : (kb ? COACH_KEYS : COACH_TOUCH)[lv.coach.tip])
-    } else if (lv.lord?.state === LORD.FRAY) {
-      // 千眼的媽媽正在趕走井主（core/level/feud.ts）：這時候沒有要教的，字不要擋住畫面
+    } else if (lv.lord?.state === LORD.FRAY || lv.grip > GRIP.NONE) {
+      // 千眼的媽媽正在趕走井主（core/level/feud.ts）、千眼正在處決船（maul.ts）：這時候沒有要教的，字不要擋住畫面
       setText(this.banner, null)
     } else if ((tip = this.eyesTip(kb) ?? this.relicTip(kb) ?? this.gemTip() ?? this.lordTip()) !== null) {
       setText(this.banner, tip)

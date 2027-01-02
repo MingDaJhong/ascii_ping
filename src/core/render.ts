@@ -43,6 +43,7 @@ import { relief, RELIEF_M, RELIEF_N } from './level/relief'
 import { newSmokeCell, smokeCover, smokeDim, smokeFill, smokeFrame, smokeOver, spreadAt } from './level/smoke'
 import { newRock, type Puff, PUFF_BIG, puffAt, puffsFor, rockAt, type RockHit, rockOf } from './level/rock'
 import { BODY_MID, type Lume } from './level/plan'
+import { KIN_R } from './level/eyes'
 import { EyeSkin } from './level/eyeskin'
 import { cryR, type Gem } from './level/gem'
 import { curseOf, CurseSkin } from './level/curseskin'
@@ -239,6 +240,15 @@ export const CRY = { V: 1.15, GAP: 5, SECOND: 0.5, ROCK: 0.55, OUT: 400 } as con
 export function cryAmp(G: Gem, t: number): number {
   const r = cryR(t - G.cryT)
   return r > 0 && r < CRY.OUT ? CRY.V * (0.4 + 0.6 * ringAmp(r)) : 0
+}
+
+/**
+ * 小孩把船的聲納傳出去（Ping.kin）：聲納圈的後面 GAP 公尺跟著一圈淡綠色，岩石也擋不住；聲納圈到 RANGE 就沒了，它傳到 KIN_R。
+ * V：多亮；最後 FADE 公尺淡掉。GPU 版（glsl.ts 的 cryAt）照抄
+ */
+export const RELAY = { V: 0.5, GAP: 5, FADE: 40 } as const
+function relayAmp(R: number): number {
+  return R > RELAY.GAP && R < KIN_R ? RELAY.V * Math.min(1, (KIN_R - R) / RELAY.FADE) : 0
 }
 
 /** (x, y) 在第 n 圈裡面幾成（外面那一圈慢慢變少） */
@@ -547,7 +557,8 @@ export class Renderer {
     this.lap(1)
     for (const p of w.pings) this.ring(w, p)
     const kid = w.level?.lord?.gem
-    if (kid) this.cry(kid, w.t)
+    if (kid) this.kinRing(kid.cx, kid.cy, cryR(w.t - kid.cryT), cryAmp(kid, w.t), CRY.SECOND)
+    for (const p of w.pings) if (p.kin) this.kinRing(p.ox, p.oy, p.radius(w.t) - RELAY.GAP, relayAmp(p.radius(w.t)), 0)
     this.curse.draw(f, w, this.y0, this.mps)
     if (E.on) this.hazards()
     if (E.nCliff > 0) this.cliffs(w)
@@ -1082,30 +1093,28 @@ export class Renderer {
     }
   }
 
-  /** 千眼的小孩的叫聲（CRY）：海水、岩石都畫 */
-  private cry(G: Gem, t: number): void {
-    const A = cryAmp(G, t)
+  /** 千眼的小孩的聲音，海水、岩石都畫：撞到岩壁叫的（CRY，兩圈）、幫忙傳出去的聲納（RELAY，一圈）。ox, oy 圓心、R 傳到幾公尺、A 多亮、two 後面那圈剩幾成 */
+  private kinRing(ox: number, oy: number, R: number, A: number, two: number): void {
     if (A < 0.005) return
     const f = this.field
     const { SW, sv, sm, so } = f
     const SH = f.H * SY
     const mps = this.mps
-    const R = cryR(t - G.cryT)
     const wf = Math.max(0.2, 1.1 * mps)
     const rin = Math.max(0, R - CRY.GAP - 3 * wf)
     const rout = R + 3 * wf
-    const j0 = Math.max(0, Math.floor((this.y0 - (G.cy + rout)) / mps))
-    const j1 = Math.min(SH - 1, Math.ceil((this.y0 - (G.cy - rout)) / mps))
+    const j0 = Math.max(0, Math.floor((this.y0 - (oy + rout)) / mps))
+    const j1 = Math.min(SH - 1, Math.ceil((this.y0 - (oy - rout)) / mps))
     for (let j = j0; j <= j1; j++) {
-      const dy = this.y0 - (j + 0.5) * mps - G.cy
+      const dy = this.y0 - (j + 0.5) * mps - oy
       const dy2 = dy * dy
       if (dy2 >= rout * rout) continue
       const xo = Math.sqrt(rout * rout - dy2)
       const xi = dy2 < rin * rin ? Math.sqrt(rin * rin - dy2) : 0
-      const cx = (G.cx - this.x0) / mps - 0.5
+      const cx = (ox - this.x0) / mps - 0.5
       const i1 = Math.min(SW - 1, Math.floor(cx + xo / mps))
       for (let i = Math.max(0, Math.ceil(cx - xo / mps)); i <= i1; i++) {
-        const dx = this.x0 + (i + 0.5) * mps - G.cx
+        const dx = this.x0 + (i + 0.5) * mps - ox
         // 圈的裡面整段跳過去
         if (dx < 0 && dx > -xi) {
           i = Math.max(i, Math.floor(cx + xi / mps) - 1)
@@ -1116,7 +1125,7 @@ export class Renderer {
         if (!rock && so[k] !== OBJ.WATER) continue
         const u = (Math.sqrt(dx * dx + dy2) - R) / wf
         const q = u + CRY.GAP / wf
-        const fv = (rock ? CRY.ROCK : 1) * A * (Math.exp(-u * u) + CRY.SECOND * Math.exp(-q * q))
+        const fv = (rock ? CRY.ROCK : 1) * A * (Math.exp(-u * u) + two * Math.exp(-q * q))
         if (fv < 0.004) continue
         const before = sv[k]
         sv[k] = before + fv

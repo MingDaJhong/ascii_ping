@@ -16,6 +16,7 @@ import { clamp, smoothstep, VNoise } from '../noise'
 import { type Ping, ringAmp, SPEED } from '../sonar'
 import type { World } from '../world'
 import { type Eyes, GONE, MOOD, NBUB, NEYE, SKIN_R } from './eyes'
+import { GRIP } from './maul'
 
 /** 一次最多畫幾隻 */
 export const EYES_MAX = 2
@@ -39,7 +40,7 @@ const DEEP = Math.exp(RIM_W / EYES_SOFT)
 export const EYES_GRAIN = 0.9
 export const EYES_SEED = 77
 
-/** 畫面裡看得到的千眼（最多 EYES_MAX 隻）寫到 out，回傳幾隻。y1 是上面。炸開圍著井主的那一隻（Eyes.split）連著寫兩次：後面、前面各畫一層 */
+/** 畫面裡看得到的千眼（最多 EYES_MAX 隻）寫到 out，回傳幾隻。y1 是上面。炸開圍著井主、圍著船的那一隻（Eyes.split）連著寫兩次：後面、前面各畫一層 */
 export function eyesIn(w: World, x0: number, x1: number, y0: number, y1: number, out: Eyes[]): number {
   let n = 0
   const L = w.level
@@ -54,9 +55,10 @@ export function eyesIn(w: World, x0: number, x1: number, y0: number, y1: number,
   return n
 }
 
-/** eyesIn 寫的第 k 個要畫哪一層：0 整隻、-1 井主後面的那一半、1 井主前面的 */
+/** eyesIn 寫的第 k 個要畫哪一層：0 整隻、-1 後面的那一半、1 前面的、2 圍著船的時候前面的（連船也蓋得住） */
 export function layerOf(list: readonly Eyes[], k: number): number {
-  return !list[k].split ? 0 : k > 0 && list[k - 1] === list[k] ? 1 : -1
+  const e = list[k]
+  return !e.split ? 0 : k > 0 && list[k - 1] === e ? (e.grip > GRIP.NONE ? 2 : 1) : -1
 }
 
 /** 牠自己發的光有多亮：醒著比較亮；探照燈開著的時候比較暗 */
@@ -70,7 +72,7 @@ export const EYES_MAT = [MAT.BEAST_GLOW, MAT.BEAST_EYE, MAT.BEAST_IRIS]
 
 /**
  * GPU 版：這一隻寫進 d（從第 at 個像素開始，一個像素四個數字）。x 一律是離畫面左邊（x0）幾公尺。
- * layer（layerOf）：不是這一層的泡泡放到很遠的地方、眼睛閉起來；第一顆泡泡的第四個數是 1 的話，整層畫在井主前面
+ * layer（layerOf）：不是這一層的泡泡放到很遠的地方、眼睛閉起來；第一顆泡泡的第四個數是 1 的話，整層畫在井主前面，2 是連船也蓋住
  */
 export function packEyes(e: Eyes, lum: number, x0: number, d: Float32Array, at: number, layer = 0): void {
   let o = 4 * at
@@ -87,7 +89,7 @@ export function packEyes(e: Eyes, lum: number, x0: number, d: Float32Array, at: 
     d[o++] = on ? e.bx[k] - x0 : GONE
     d[o++] = on ? e.by[k] : GONE
     d[o++] = on ? e.br[k] : 0
-    d[o++] = layer > 0 ? 1 : 0
+    d[o++] = Math.max(0, layer)
   }
   for (let n = 0; n < NEYE; n++) {
     d[o++] = e.ex[n] - x0
@@ -239,7 +241,7 @@ export class EyeSkin extends BeastSkin {
     return true
   }
 
-  /** 圍著井主轉、現在在牠前面的那些：井主畫完才畫 */
+  /** 圍著井主、圍著船轉，現在在前面的那些：船、井主畫完才畫 */
   front(w: World): void {
     for (let k = 0; k < this.shown; k++) if (layerOf(this.list, k) > 0) this.paint(w, k)
   }
@@ -253,9 +255,9 @@ export class EyeSkin extends BeastSkin {
     for (let q = 0; q < NEYE; q++) if (e.eo[q] > 0 && (layer === 0 || e.ez[q] > 0 === layer > 0)) this.eye(e, q)
   }
 
-  /** 這個取樣點現在是什麼東西的話可以畫上去：海水、牠自己；前面那一層連井主也蓋得住 */
+  /** 這個取樣點現在是什麼東西的話可以畫上去：海水、牠自己；前面那一層連井主也蓋得住，圍著船的時候連船也蓋得住 */
   private over(o: number): boolean {
-    return o === OBJ.WATER || o === OBJ.BEAST || (this.layer > 0 && o === OBJ.LORD)
+    return o === OBJ.WATER || o === OBJ.BEAST || (this.layer > 0 && o === OBJ.LORD) || (this.layer > 1 && o === OBJ.SUB)
   }
 
   /** 哪幾格用圓點畫。井主畫完才算：牠蓋住千眼的地方照牠自己的畫法 */

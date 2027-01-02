@@ -7,9 +7,10 @@ import type { World } from '../world'
 import { CaveShape } from './cave'
 import { hazardAt, newHaz, shakeAt, surgeNow, zoneW, type SurgeNow } from './env'
 import { Coach } from './coach'
-import { Eyes } from './eyes'
+import { BITES, Eyes } from './eyes'
 import { GATE_IN, HOME } from './home'
 import { Salvage } from './loot'
+import { GRIP } from './maul'
 import type { Blips } from '../ocean'
 import type { Ping } from '../sonar'
 import { BODY_MID, GOAL_R, LEVEL_1, LEVELS, routeLength, type LevelDef, type LevelPlan } from './plan'
@@ -36,6 +37,9 @@ const GATE_NEAR = 84
 const GATE_FAR = 110
 const GATE_OPEN = 5
 const GATE_SHUT = 3.2
+
+/** ?maul：千眼從路線後面幾公尺衝過來 */
+const MAUL_BACK = 90
 
 /** RouteBot 經過異文的大廳：進去以前、出來以後幾公尺關著燈（牠看不到就不會抓） */
 const HUSH = [120, 60]
@@ -219,6 +223,20 @@ export class Level {
     return false
   }
 
+  /** 這一關被千眼撞了幾次：不管哪一隻撞的都算、不會消（使用者決定的）。滿 BITES 次就是處決，處決完從頭算 */
+  get bites(): number {
+    let n = 0
+    for (let k = 0; k < this.eyes.length; k++) n += this.eyes[k].bites
+    return n
+  }
+
+  /** 千眼正在處決船的話到哪裡了（maul.ts 的 GRIP） */
+  get grip(): number {
+    let g: number = GRIP.NONE
+    for (let k = 0; k < this.eyes.length; k++) g = Math.max(g, this.eyes[k].grip)
+    return g
+  }
+
   /** 離船最近的一隻千眼（散掉了、離得很遠的不算；沒有 = null）：圖標、聲音、第一次遇到的教學用 */
   nearEyes(): Eyes | null {
     let best: Eyes | null = null
@@ -282,6 +300,17 @@ export class Level {
     return !well ? NaN : k >= 2 ? well.s0 + 0.35 * (well.s1 - well.s0) : Math.max(0, well.s0 - WELL_BACK)
   }
 
+  /** 除錯（?maul）：船已經被撞了三次，千眼正從後面衝過來撞第四次（maul.ts）。有小孩的關卡是媽媽來，小孩在船上 */
+  stageMaul(w: World): void {
+    const e = this.eyes.find((q) => q.lair.gem) ?? this.eyes[0]
+    if (!e) return
+    if (e.lair.gem) this.lord?.gem?.give()
+    e.bites = BITES - 1
+    const { x, y } = w.sub
+    this.pointAt(Math.max(0, this.progress(x, y) - MAUL_BACK), this.fa)
+    e.stage(this.fa.x, this.fa.y + BODY_MID, x, y + BODY_MID, w.t)
+  }
+
   /** 給畫面的：門開多少，船進去了加 GATE_IN（home.ts 的 g） */
   get gateNow(): number {
     return this.gate + (this.berthed ? GATE_IN : 0)
@@ -322,7 +351,8 @@ export class Level {
     }
     this.lord?.step(w, dt)
     const { goal } = this.plan
-    if (Math.hypot(w.sub.x - goal.x, w.sub.y - goal.y) < GOAL_R) {
+    // 正被千眼抓著的話不算到：牠們會停在半空中（過關以後怪物就不動了）
+    if (this.grip === GRIP.NONE && Math.hypot(w.sub.x - goal.x, w.sub.y - goal.y) < GOAL_R) {
       this.doneAt = w.t
       this.result = resultOf(w)
     }

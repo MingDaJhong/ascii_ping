@@ -8,7 +8,7 @@
  *   GULP   眼睛全部鬆開井主、繞回項鍊那裡聚起來，眼珠一顆一顆吸進去，船上的小孩也飛過去
  *   WHOLE  又是一整隻，比原來大一圈（BIG）。看船一眼，回窩裡睡，這一關不再理你
  *
- * 這裡只有時間表和「哪一隻眼睛在哪裡」：全部是時間的公式（指數的，越轉越快），兩種畫法用同一份。
+ * 這裡只有時間表和「哪一隻眼睛在哪裡」：全部是時間的公式（指數的，越轉越快），兩種畫法用同一份。處決船（maul.ts）也用這一份，圈不一樣。
  * 誰在井主前面、誰在後面看 z（往鏡頭是正的）：後面的被牠擋住，前面的蓋住牠（eyeskin.ts 分兩層畫）
  */
 import { clamp, hash1, smoothstep, TAU } from '../noise'
@@ -36,33 +36,44 @@ const BACK_T = 1.05
 /** 一開始每秒轉幾弧度、每秒快成 e^W_K 倍 */
 const W0 = 1.7
 const W_K = 0.5
-/** 圈有多大（公尺：最裡面、再加多少），從幾倍縮到幾倍（越圍越緊）；高度從井主的中間往上、往下排開幾公尺 */
-const ORBIT = [24, 10] as const
-const TIGHT = [1.18, 0.84] as const
-const TALL = [27, -27] as const
+/** 圈有多大（公尺）：離中間最近多遠、再加多少；從中間往上、往下排開多高；從幾倍縮到幾倍（越圍越緊）；咬斷的那一下全部一起往中間撲幾成 */
+export interface Ring {
+  readonly r: readonly [number, number]
+  readonly tall: number
+  readonly tight: readonly [number, number]
+  readonly pounce: number
+}
+/** 圍著井主：牠很高。一隻一隻咬，把項鍊扯斷 */
+export const LORD_RING: Ring = { r: [24, 10], tall: 27, tight: [1.18, 0.84], pounce: 0 }
+/** 圍著船（maul.ts）：船是橫的，圈壓扁一點；最後一下一起咬下去 */
+export const SHIP_RING: Ring = { r: [20, 9], tall: 13, tight: [1.3, 0.85], pounce: 1 }
+/** 一起撲進去：咬斷以前幾秒開始、整下幾秒、往中間縮幾成（左右、上下） */
+const POUNCE = [0.42, 0.75, 0.62, 0.5] as const
 /** 近的大、遠的小：離鏡頭幾公尺差一倍 */
 const DEEP = 105
 /** 衝進去咬：每隔幾秒輪到一次、一次幾秒、衝進去幾成 */
 const NIP = [1.1, 0.42, 0.72] as const
 
 /** 第 n 隻眼睛（前 NBUB 隻騎在泡泡上）繞著 (x, y) 轉的時候在哪裡；u 是從 FLY 算起幾秒。寫進 out：x、y、z、大小幾倍 */
-export function orbitAt(n: number, u: number, x: number, y: number, out: Float64Array): void {
+export function orbitAt(n: number, u: number, x: number, y: number, ring: Ring, out: Float64Array): void {
   const h = hash1(n, 5201)
   const g = n * 0.618034
-  const k = clamp(u / (FEUD.SNAP - FEUD.FLY), 0, 1.4)
-  const tight = TIGHT[0] + (TIGHT[1] - TIGHT[0]) * k
+  const end = FEUD.SNAP - FEUD.FLY
+  const all = ring.pounce * Math.sin(Math.PI * clamp((u - end + POUNCE[0]) / POUNCE[1], 0, 1)) ** 2
+  const k = clamp(u / end, 0, 1.4)
+  const tight = (ring.tight[0] + (ring.tight[1] - ring.tight[0]) * k) * (1 - POUNCE[2] * all)
   // 轉了多少：從那時候的速度積起來（越轉越快）；項鍊一斷就慢下來
-  const s = Math.min(u, FEUD.SNAP - FEUD.FLY)
+  const s = Math.min(u, end)
   const spin = (W0 / W_K) * (Math.exp(W_K * s) - 1) + 3.5 * (1 - Math.exp(-2.2 * Math.max(0, u - s)))
   const a = TAU * hash1(n, 5203) + spin * (0.8 + 0.4 * h)
   const p = hash1(n, 5205)
   const c = Math.floor(u / NIP[0] + p)
   const from = (c - p) * NIP[0] // 這一輪從第幾秒開始：整口咬完還在圍攻的時候才算（不然會跳一下）
   // 每三隻輪一隻：全部一起衝的話看不出是「一隻一隻」
-  const bite = from > 1 && from + NIP[1] < FEUD.SNAP - FEUD.FLY && hash1(n * 31 + c, 5207) < 0.34 ? NIP[2] * Math.sin(Math.PI * clamp((u - from) / NIP[1], 0, 1)) ** 2 : 0
-  const r = (ORBIT[0] + ORBIT[1] * hash1(n, 5209)) * tight * (1 - bite)
+  const bite = from > 1 && from + NIP[1] < end && hash1(n * 31 + c, 5207) < 0.34 ? NIP[2] * Math.sin(Math.PI * clamp((u - from) / NIP[1], 0, 1)) ** 2 : 0
+  const r = (ring.r[0] + ring.r[1] * hash1(n, 5209)) * tight * (1 - bite)
   const z = r * Math.sin(a)
-  const v = TALL[0] + (TALL[1] - TALL[0]) * (g - Math.floor(g))
+  const v = ring.tall * (1 - 2 * (g - Math.floor(g))) * (1 - POUNCE[3] * all)
   out[0] = x + r * Math.cos(a) * (1 + z / 400)
   out[1] = y + v * (1 - 0.45 * bite) + 5 * Math.sin(a + 1.3) + 1.2 * Math.sin(2.1 * u + 9 * h)
   out[2] = z

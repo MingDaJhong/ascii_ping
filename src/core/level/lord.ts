@@ -1121,9 +1121,9 @@ export class Lord {
     return !w.lampOn && w.t - w.lastPing > DARK_PING
   }
 
-  /** 船壞著、沒電：牠不來（跟千眼一樣，要讓玩家好好修） */
+  /** 船壞著、沒電：牠不來（跟千眼一樣，要讓玩家好好修）；正被千眼圍著咬的時候也不插手 */
   private broken(w: World): boolean {
-    return w.powerless || w.faults.active > 0 || w.flood > 0.02
+    return w.powerless || w.faults.active > 0 || w.flood > 0.02 || w.mauling
   }
 
   /** 船的這一邊有幾公尺是空的（船身開得過去，最多看到 ROOM） */

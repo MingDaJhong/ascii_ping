@@ -49,6 +49,17 @@ describe('存檔', () => {
     expect(loadSave()).toBeNull()
   })
 
+  it('千眼誰吃飽了、誰被消滅了：舊的存檔沒有這兩項，照樣讀得回來；有就要是號碼', () => {
+    for (const f of ['full', 'dead']) {
+      putSave({ seed: 7, p: { ...P, [f]: [0, 1] } })
+      expect(loadSave()!.p).toEqual({ ...P, [f]: [0, 1] })
+      for (const v of ['x', 3, ['x'], [null]]) {
+        putSave({ seed: 7, p: { ...P, [f]: v } as Progress })
+        expect(loadSave(), `${f} 是 ${JSON.stringify(v)}`).toBeNull()
+      }
+    }
+  })
+
   it('井主那一項（有牠的關卡才有）：有就要完整，壞掉的整份當成沒有', () => {
     // 撞中幾次、項鍊缺的眼睛（6：媽媽趕走井主，回到牠身邊了）：舊的存檔沒有
     const old = { san: 0.4, grudge: 1, over: false }

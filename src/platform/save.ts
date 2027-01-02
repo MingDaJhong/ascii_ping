@@ -38,7 +38,7 @@ function valid(v: unknown): v is Saved {
   const p = s?.p as Partial<Progress> | undefined
   return !!s && !!p && num(s.seed) && s.seed >= 1 &&
     [p.k, p.x, p.y, p.t, p.dent, p.belly, p.wear, p.plates, p.total, p.repaired, p.blackouts, p.shutdowns, p.wrecks, p.mauls, p.shocks].every(num) &&
-    [p.taken, p.found, p.seen, p.bites, p.dead ?? []].every(nums) && typeof p.light === 'boolean' && typeof p.autoPing === 'boolean' && validYiwen(p.yiwen) && validLord(p.lord)
+    [p.taken, p.found, p.seen, p.bites, p.full ?? [], p.dead ?? []].every(nums) && typeof p.light === 'boolean' && typeof p.autoPing === 'boolean' && validYiwen(p.yiwen) && validLord(p.lord)
 }
 
 /** 上次的進度（沒有、看不懂是 null） */

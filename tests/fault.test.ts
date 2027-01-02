@@ -12,6 +12,7 @@ import {
   WELD_EARLY, WELD_LATE, WELD_MAX, WELD_MIN, WELD_SURGE, WELD_T, WELD_W, WHEEL_N, WHEEL_SLIDE, WHEEL_V, WHEEL_W, type FaultKey,
 } from '../src/core/fault'
 import { hazardAt, newHaz, newVolcNow, volcNow } from '../src/core/level/env'
+import { BITES } from '../src/core/level/eyes'
 import { RouteBot } from '../src/core/level/level'
 import { PLATE_LEFT } from '../src/core/level/loot'
 import { planLevel, SUPER, type LevelPlan, type Volcano, type Zone } from '../src/core/level/plan'
@@ -1258,7 +1259,7 @@ describe('故障：被大火山噴穿（直接進水 100%，只剩修洞一件�
   })
 })
 
-describe('故障：被怪物打壞（千眼咬滿三口、井主拍碎：跟噴穿一樣灌滿水、斷電，可是焊完還要轉手輪。修更久才像打輸了 Boss，使用者要的）', () => {
+describe('故障：被怪物打壞（千眼處決、井主拍碎：跟噴穿一樣灌滿水、斷電，可是焊完還要轉手輪。修更久才像打輸了 Boss，使用者要的）', () => {
   /** 一直補（抓時機抓準；後半段的手輪也是空白鍵），補到第 n 處為止 */
   const weld = (w: World, n: number): void => {
     const F = w.faults
@@ -1269,16 +1270,20 @@ describe('故障：被怪物打壞（千眼咬滿三口、井主拍碎：跟噴�
     }
   }
 
-  it('前兩口：船殼少三成、整艘被撞開，不會壞；第三口直接最大的破洞、斷電；別的故障都不用修了', () => {
+  it('千眼撞一次：船殼少兩成、整艘被撞開，撞滿以前不會壞；處決直接最大的破洞、斷電；別的故障都不用修了', () => {
     const w = sea({})
-    w.bitten(1, 0, false)
-    expect(w.sub.vx).toBeGreaterThan(5)
-    expect(w.dent).toBeCloseTo(BITE_DENT, 5)
-    w.bitten(1, 0, false)
-    expect(w.dent).toBeCloseTo(2 * BITE_DENT, 5)
+    for (let n = 1; n < BITES; n++) {
+      w.sub.vx = 0
+      w.bitten(1, 0, false)
+      expect(w.sub.vx).toBeGreaterThan(5)
+      expect(w.dent).toBeCloseTo(n * BITE_DENT, 5)
+    }
+    // 撞滿的那一下只是被抓住：還在咬的時候不會先破一個小洞
+    w.bitten(1, 0, true)
+    expect(w.dent).toBeCloseTo((BITES - 1) * BITE_DENT, 5)
     expect(w.faults.active).toBe(0)
     w.debugFault('jam')
-    w.bitten(1, 0, true)
+    w.mauled()
     run(w, 3)
     expect(w.mauls).toBe(1)
     expect(w.faults.sev[FAULT.BREACH]).toBe(3)
@@ -1290,7 +1295,7 @@ describe('故障：被怪物打壞（千眼咬滿三口、井主拍碎：跟噴�
   it('焊完三處，別的艙又裂開：不再焊，改成把水密門的手輪轉緊、鎖上六根門栓（一樣的事不做兩次，使用者要的）；進度接著算、不會退回去，都鎖好才點火', () => {
     const w = sea({})
     const F = w.faults
-    w.bitten(1, 0, true)
+    w.mauled()
     run(w, 1)
     expect(F.rounds).toBe(MAUL_ROUNDS)
     let last = 0
@@ -1430,7 +1435,7 @@ describe('故障：被怪物打壞（千眼咬滿三口、井主拍碎：跟噴�
 
   it('修好一半的時候被大火山噴到：不會少一輪，也不會重來', () => {
     const w = sea({})
-    w.bitten(1, 0, true)
+    w.mauled()
     run(w, 1)
     weld(w, 2)
     const p = w.faults.prog[FAULT.BREACH]
@@ -1441,15 +1446,29 @@ describe('故障：被怪物打壞（千眼咬滿三口、井主拍碎：跟噴�
     expect(w.faults.prog[FAULT.BREACH]).toBeCloseTo(p, 5)
   })
 
-  it('撿到的鋼板擋得下第三口：船不壞，不算咬壞', () => {
+  it('鋼板：井主拍碎的擋得下來，船不壞；千眼的處決擋不住（撞滿四次一定要大修，使用者決定的），鋼板留著', () => {
     const w = sea({})
     w.level!.salvage.plates = 1
-    w.bitten(1, 0, true)
+    w.crushed()
     run(w, 1)
-    expect(w.level!.salvage.plates).toBe(0)
-    expect(w.mauls).toBe(0)
-    expect(w.faults.has(FAULT.BREACH)).toBe(false)
-    expect(w.dent).toBe(PLATE_LEFT)
+    expect([w.level!.salvage.plates, w.faults.has(FAULT.BREACH), w.dent]).toEqual([0, false, PLATE_LEFT])
+    const v = sea({})
+    v.level!.salvage.plates = 1
+    v.mauled()
+    run(v, 1)
+    expect([v.level!.salvage.plates, v.faults.has(FAULT.BREACH), v.mauls]).toEqual([1, true, 1])
+  })
+
+  it('千眼還圍著船的時候先不能修（看不清楚要修哪裡）：按了不算、也不算按錯；退開了就修得了', () => {
+    const F = new Faults(3)
+    F.wreck(10, MAUL_ROUNDS)
+    F.blocked = true
+    expect(F.focus).toBe(-1)
+    expect([F.press('space', 11), F.qteLock > 11, F.surge]).toEqual([false, false, 0])
+    F.blocked = false
+    expect(F.focus).toBe(FAULT.BREACH)
+    const t = hitQte(F, 11)
+    expect(F.qteLock).toBeLessThanOrEqual(t)
   })
 
   it('自動駕駛（RouteBot）也會焊、轉手輪、點火；比被火山噴穿久，但不會修不好', () => {

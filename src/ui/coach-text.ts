@@ -43,18 +43,20 @@ export function eyesLine(kb: boolean, ping: boolean, lamp: boolean): string {
  */
 export function tailLine(kb: boolean, ping: boolean, lamp: boolean): string {
   const off = turnOff(kb, ping, lamp)
-  return `停下來${off ? `，${off}` : '、別發聲納、別開燈'}，牠就找不到你\n牠看得到光、看得到船在動；咬滿三口船就壞了`
+  return `停下來${off ? `，${off}` : '、別發聲納、別開燈'}，牠就找不到你\n牠看得到光、看得到船在動；撞滿四次船就毀了`
 }
 export const TAIL_WAIT = '牠跟丟了：先不要動、不要開燈\n等牠游遠、回去睡了再走'
+/** 帶著小孩的時候換成這一句：媽媽不會回去睡，可是走遠以後會安靜一陣子（eyes.ts 的 SHY），圖標上的眼睛變綠 */
+export const MOM_WAIT = '牠跟丟了：先不要動、不要開燈\n等眼睛變綠，牠會離開半分鐘，趁現在趕路'
 
 /**
- * 第一次聽懂異文要什麼（core/level/yiwen.ts）：東西在哪裡、怎麼找、撿了以後怎麼辦，只教一次。
+ * 第一次聽懂異文要什麼（core/level/yiwen.ts）：東西在哪裡、怎麼找，只教一次。
  * 三種找法各是哪一件，看左上「遺物」那一行的圖標
  */
-const SEEK_WHY = '\n有的關燈才看得到，有的要開燈、發聲納；看到了開過去就撈起來'
+const SEEK_WHY = '\n有的關燈才看得到，有的要開燈、發聲納；你一看到，牠就自己拿回去'
 export const SEEK_KEYS = `牠弄丟了三件東西，都在這個大洞裡：按 Tab 看位置${SEEK_WHY}`
 export const SEEK_TOUCH = `牠弄丟了三件東西，都在這個大洞裡：點小地圖看位置${SEEK_WHY}`
-/** 東西還沒找齊就想走，被念力甩回來的時候（甩過兩次就不擋了，yiwen.ts 的 TOSS_MAX） */
+/** 東西還沒找齊就想走，被念力甩回來的時候（只甩一次，yiwen.ts 的 TOSS_MAX） */
 export const STAY = '牠不讓你走：牠弄丟的東西還沒找齊'
 
 /**
@@ -64,7 +66,7 @@ export const DODGE_LINE = '井主要抓你：紅眼睛圍起來的地方，馬�
 export const RAM_LINE = '撲空了牠會閉上眼睛：趁兜帽全黑，全速撞過去\n不撞開牠，牠會一直抓；撞中四次牠就逃走'
 export const DREAM_LINE = '短刃掃到燒得最旺的火就按\n按錯會熄掉一大截\n觸手碰到船以前全部點亮'
 /** 撿到千眼的小孩（core/level/gem.ts）：是誰的、代價是什麼、要帶去哪裡，只教一次 */
-export const GEM_LINE = '千眼的小孩：撞到岩壁牠會叫，媽媽再遠都聽得到\n帶去井裡：井主的項鍊就缺這一顆'
+export const GEM_LINE = '千眼的小孩：撞到岩壁牠會叫，媽媽再遠都聽得到\n發聲納牠也會跟著傳出去，省著用\n帶去井裡：井主的項鍊就缺這一顆'
 /** 帶著小孩遇到井主：牠要送船、快到井底了只收下 */
 export const TOW_LINE = '牠認出了那顆眼睛：不抓你了，要送你一程'
 export const PASS_LINE = '牠認出了那顆眼睛：不抓你了'

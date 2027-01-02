@@ -27,6 +27,7 @@ import { noiseOf } from './level/eyes'
 import { HOME } from './level/home'
 import { Level } from './level/level'
 import { PLATE_LEFT } from './level/loot'
+import { GRIP } from './level/maul'
 import type { LevelPlan } from './level/plan'
 import { Blips, Bubbles, fishNear, type Fish } from './ocean'
 import { cast, ECHO_KEEP, ECHO_PINGS, LIFE, Ping, RANGE, replayEcho, ringAmp, SPEED, updateEcho } from './sonar'
@@ -272,11 +273,14 @@ export const DENT_K = 0.0016
 export const PATCH_LEFT = 0.4
 const DENT_WORSE = 0.1
 /**
- * 被千眼咬一口：船殼少三成、整艘被撞開多快（公尺／秒）；本來就快破了、剛好咬破的話洞多大照 BITE_V 算（breachSev，大部分輕微）。
- * 咬滿三口（level/eyes.ts 的 BITES）船直接壞掉：跟被大火山噴穿一樣灌滿水、斷電，可是焊完還要轉緊水密門（MAUL_ROUNDS）
+ * 被千眼咬一口：船殼少兩成、整艘被撞開多快（公尺／秒）；本來就快破了、剛好咬破的話洞多大照 BITE_V 算（breachSev，大部分輕微）。
+ * 以前三口、一口三成；改成四口以後照三成扣的話，還沒處決船就先破洞要修（跟井主改成撞四次一樣：次數變多，每一下就要輕一點）。
+ * 咬滿四口（level/eyes.ts 的 BITES）是處決（level/maul.ts）：被抓住動不了（PIN_K：撞上來以後每秒慢多少），接著整艘壞掉，
+ * 跟被大火山噴穿一樣灌滿水、斷電，可是焊完還要轉緊水密門（MAUL_ROUNDS）
  */
-export const BITE_DENT = 0.3
+export const BITE_DENT = 0.2
 const BITE_PUSH = 8
+const PIN_K = 4
 /**
  * 被千眼撞到的那一下，畫面往被撞的方向頂一下、彈兩三次就停（輕微就好，使用者要的）：最大幾公尺（撞上來的速度到 KICK_V 的時候）、
  * 每秒彈多少弧度、多快停。jolt 的那種細的震動照樣有
@@ -285,7 +289,7 @@ const KICK_R = 2.6
 const KICK_V = 56
 const KICK_W = 20
 const KICK_D = 4.5
-/** 被井主砸中的時候震多大（其他的都在 1.5 以內） */
+/** 被井主砸碎、被千眼咬穿的時候震多大（其他的都在 1.5 以內） */
 const SMASH_JOLT = 2.8
 const BITE_V = 7
 /** 用船身撞井主一次：船殼少多少（還沒出手就亂撞、抓準破綻撞中）、被彈開多快（公尺／秒）；被牠的觸手抓住一次船殼少多少 */
@@ -423,7 +427,7 @@ export class World {
   held = false
   /**
    * 井主逃走那一划，船旁邊的水往哪裡沖（公尺／秒；level/flee.ts）。跟海流分開：只有一下子，海流的圖標不用亮。
-   * safeT：被牠推著走的時候撞到岩壁不受傷，到這個時間為止
+   * safeT：被牠推著走、被千眼抓著的時候撞到岩壁不受傷，到這個時間為止
    */
   washX = 0
   washY = 0
@@ -431,9 +435,14 @@ export class World {
   /** 井主送船、被牠那一划轟開：衝得太快，海裡的顆粒拉成一條一條的線，往哪邊、多長（公尺；level/ride.ts、ocean.ts 的 STREAK）。0 = 平常的一點一點 */
   rushX = 0
   rushY = 0
-  /** 被井主拖進夢裡、用觸手送著走（level/lord.ts）：聲納發不出去、燈不亮，放開以後照玩家原來的設定 */
+  /** 被井主拖進夢裡、用觸手送著走（level/lord.ts），或正被千眼處決：聲納發不出去、燈不亮，放開以後照玩家原來的設定 */
   get muffled(): boolean {
-    return this.level?.lord?.busy ?? false
+    return (this.level?.lord?.busy ?? false) || this.mauling
+  }
+  /** 正被千眼處決（level/maul.ts），牠還圍著船：按什麼都沒有用 */
+  get mauling(): boolean {
+    const g = this.level?.grip ?? GRIP.NONE
+    return g === GRIP.HELD || g === GRIP.TORN
   }
   /** 畫面晃動（公尺，加在鏡頭上；火山噴發） */
   readonly shake = { x: 0, y: 0 }
@@ -494,7 +503,7 @@ export class World {
   /** 被大火山噴穿了（見 WRECK_JET；到補好、點著火為止）、噴穿過幾次 */
   wrecked = false
   wrecks = 0
-  /** 被千眼咬壞過幾次（咬滿三口） */
+  /** 被千眼處決過幾次 */
   mauls = 0
   /** 上一步破洞補到第幾輪（又裂開的那一下要震一下、水衝進來） */
   private wasRound = 1
@@ -1012,7 +1021,10 @@ export class World {
     this.pingQ = false
     toWorld(this.pose(), DOME_U, 0, this.tmp)
     const p = new Ping(++this.pingCount, this.tmp.x, this.tmp.y, this.t)
+    p.sx = this.sub.x
+    p.sy = this.sub.y + BODY_MID
     cast(p, this.terrain)
+    p.kin = this.level?.lord?.gem?.on === true
     this.pings.push(p)
     this.lastPing = this.t
     this.nextPing = this.t + this.autoEvery
@@ -1310,9 +1322,14 @@ export class World {
     if ((input.x !== 0 || input.y !== 0) && !this.level) this.manualUntil = t + World.MANUAL_HOLD
     this.alien?.drive(this)
     this.level?.lord?.drive(this)
+    // 被千眼圍著咬：船開不動；裂開了也要等牠退開才輪到修船
+    const { mauling } = this
+    if (mauling) input.x = input.y = 0
+    this.faults.blocked = mauling
     // 過關了：自動進港（不再受海流、碰撞、故障影響）
     if (this.level?.done) this.berth(dt)
     else if (this.alien?.carry(this, dt) || this.level?.lord?.carry(this, dt)) this.adrift(dt)
+    else if (this.level?.grip === GRIP.HELD) this.pinned(dt)
     else this.sail(dt)
     this.propStep(dt)
     // 千眼聽得到、看得到的（見 noise 的說明）；停機、斷電的時候螺旋槳沒有聲音，頂在岩壁上開不動的話看不到在動
@@ -1423,6 +1440,22 @@ export class World {
     this.tiltW = 0
     this.knock = this.ownX = this.ownY = 0
     this.touching = false
+  }
+
+  /** 被千眼抓住的時候：撞上來的那一下還滑一小段，碰到岩壁照樣擋住，然後停在那裡，船身扳平 */
+  private pinned(dt: number): void {
+    const s = this.sub
+    const k = Math.exp(-PIN_K * dt)
+    s.vx *= k
+    s.vy *= k
+    s.x += s.vx * dt
+    s.y += s.vy * dt
+    // 等一下整艘都要壞掉了：這時候磨到岩壁、螺旋槳刮到、碰到帶電的礦石都不算
+    this.safeT = this.t
+    this.collide(dt)
+    this.adrift(dt)
+    this.propTouch = this.chgTouch = false
+    this.propV = 0
   }
 
   /** 是不是正在轉身 */
@@ -1726,8 +1759,8 @@ export class World {
 
   /**
    * 被千眼咬一口（level/eyes.ts）；(nx, ny) 是從牠往船的方向：整艘被撞開、船殼受損（累積滿了照樣破洞，有鋼板一樣擋得下來）。
-   * 前兩口不直接弄出要修的故障：牠是要玩家躲的，不是要玩家一直停下來修。last：最後一口，整艘壞掉、要修很久（使用者決定的）；
-   * v：牠撞上來多快（公尺／秒；越快畫面晃得越大）
+   * 前三口不直接弄出要修的故障：牠是要玩家躲的，不是要玩家一直停下來修。last：最後一口，牠抓著船不放，等一下整艘壞掉（mauled），
+   * 這時候不扣船殼（不然剛好扣滿的話，還在咬就先破一個小洞）；v：牠撞上來多快（公尺／秒；越快畫面晃得越大）
    */
   bitten(nx: number, ny: number, last: boolean, v = KICK_V): void {
     const s = this.sub
@@ -1739,13 +1772,15 @@ export class World {
     s.vy += ny * BITE_PUSH
     this.jolt = 1.3
     this.burst(18, 1)
-    if (!last) {
-      this.damage(BITE_DENT, BITE_V)
-      return
-    }
-    // 有鋼板的話擋下來，不算咬壞
-    this.wreck(MAUL_ROUNDS)
-    if (this.wrecked) this.mauls++
+    if (!last) this.damage(BITE_DENT, BITE_V)
+  }
+
+  /** 千眼處決船（level/maul.ts），全部一起咬下去的那一下：整艘壞掉、要修很久（使用者決定的）。鋼板擋不住：撞滿四次一定要大修 */
+  mauled(): void {
+    this.wreck(MAUL_ROUNDS, false)
+    this.mauls++
+    this.burst(26, 1)
+    this.jolt = SMASH_JOLT
   }
 
   /** 用船身撞井主（level/lord.ts）：被彈回來，船殼少一截。nx：往哪邊彈；v：撞得多快；clean：抓準破綻撞中的，傷得輕一點 */
@@ -1769,7 +1804,7 @@ export class World {
   }
 
   /**
-   * 被井主的四條觸手一起砸碎（解夢失敗）：跟被千眼咬滿三口一樣，焊完還要轉緊水密門；有鋼板的話擋下來。
+   * 被井主的四條觸手一起砸碎（解夢失敗）：跟被千眼處決一樣，焊完還要轉緊水密門；有鋼板的話擋下來。
    * 不管擋不擋得住，整個畫面都往下重重一震（使用者要的 smash）
    */
   crushed(): void {
@@ -1787,14 +1822,14 @@ export class World {
   }
 
   /**
-   * 整艘壞掉（被大火山噴穿，見 WRECK_JET；被千眼咬滿三口）：有鋼板的話擋下來，不然直接一個最大的破洞、斷電，
-   * 水 WRECK_FILL 秒灌滿。是整個船殼的大洞，不是船底的裂縫。rounds：破洞要補幾輪
+   * 整艘壞掉（被大火山噴穿，見 WRECK_JET；被怪物打壞）：有鋼板的話擋下來，不然直接一個最大的破洞、斷電，
+   * 水 WRECK_FILL 秒灌滿。是整個船殼的大洞，不是船底的裂縫。rounds：破洞要補幾輪；plate：鋼板擋不擋得住
    */
-  private wreck(rounds = 1): void {
+  private wreck(rounds = 1, plate = true): void {
     const t = this.t
     this.jolt = 1.5
     // 已經進水斷電、正在修的話鋼板補不上了（焊好的不會掉，見 Faults.wreck）
-    if (!this.blackout && this.level!.salvage.usePlate(t)) {
+    if (plate && !this.blackout && this.level!.salvage.usePlate(t)) {
       this.dent = PLATE_LEFT
       this.plateHold = t + PLATE_HOLD
       this.burst(10, 3)

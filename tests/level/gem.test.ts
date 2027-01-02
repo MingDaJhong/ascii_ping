@@ -2,17 +2,20 @@
  * 項鍊缺的眼睛＝千眼的小孩（core/level/gem.ts、lair.ts 的 inBurrow、eyes.ts 的 wrath、feud.ts）。使用者定案的規則：
  *   媽媽睡在井前面一條死路的最裡面，小孩在牠面前，整條死路是發綠光的育嬰房；路過撿不到，要潛進去
  *   關著燈慢慢開拿得走；過一陣子媽媽才發現，衝出來找遍整張地圖（以前只在窩附近找，太簡單）；停下來、關燈一樣躲得掉
- *   船撞到岩壁小孩會叫：媽媽在地圖的哪裡都聽得到，岩石擋不住；別隻千眼要在聲納範圍以內
- *   咬滿三口：媽媽把小孩搶回去
+ *   船撞到岩壁小孩會叫：媽媽在地圖的哪裡都聽得到，岩石擋不住；別隻千眼要在聲納範圍以內。船發聲納牠也跟著傳（傳多遠見 eyes.test.ts）
+ *   撞過船、又被甩掉：媽媽走遠以後安靜一陣子，船趁這時候趕路
+ *   一關撞滿四次：處決的時候把小孩扯走，帶回窩裡，要重偷一次
  *   追到井主那裡：媽媽把牠趕走、搶回整條項鍊、變大一圈，這一關不再理船。趕得到就一定是牠，離很遠才由井主送船（媽媽優先）
  * 追多快、找多久這些數字會調，不測。帶著小孩遇到井主、媽媽沒來的（直接互助、送船）在 lord.test.ts
  */
 import { describe, expect, it } from 'vitest'
-import { BITES, EYE } from '../../src/core/level/eyes'
+import { BITES, EYE, type Eyes, MOOD } from '../../src/core/level/eyes'
 import { BIG, FEUD } from '../../src/core/level/feud'
-import { cryR, GEM } from '../../src/core/level/gem'
-import { LORD } from '../../src/core/level/lord'
+import { cryR, GEM, type Gem } from '../../src/core/level/gem'
+import { LORD, type Lord } from '../../src/core/level/lord'
+import { GRIP } from '../../src/core/level/maul'
 import { BODY_MID } from '../../src/core/level/plan'
+import type { World } from '../../src/core/world'
 import { GEMS, meet, mother, steal, withLord } from './lord-util'
 import { reuse, run, until } from './util'
 
@@ -107,20 +110,63 @@ describe('偷小孩', () => {
     expect(until(w, 60, () => e.near < 40)).toBe(true)
   })
 
-  it('帶著牠被媽媽咬滿三口：小孩被搶回去，媽媽回到窩裡以後牠也在，要重偷一次', () => {
-    const { w, L, G, e } = steal(22, false, 1)
-    // 船在窩旁邊的話，小孩一回去又被吸過來
+  it('船上有小孩的時候，每一聲聲納牠都跟著傳出去（Ping.kin：聲納圈後面多一圈淡綠色）；沒帶著就沒有', () => {
+    const { w } = steal(22, false, 0)
+    const b = reuse(22, withLord(22))
+    for (const [v, kin] of [[w, true], [b, false]] as const) {
+      expect(v.ping()).toBe(true)
+      run(v, 0.1)
+      expect(v.pings[v.pings.length - 1].kin).toBe(kin)
+    }
+  })
+
+  /** 偷到手，船放到井口前面（離窩兩百多公尺），媽媽從後面衝過來撞一次；bites：這一關在那以前撞過幾次 */
+  const struck = (seed: number, bites: number): { w: World; L: Lord; G: Gem; e: Eyes } => {
+    const o = steal(seed, false, 1)
+    const { w, L, e } = o
     w.level!.pointAt(L.well.s0 - 60, P)
     w.teleport(P.x, P.y, 1, true)
-    e.bites = BITES
-    run(w, 1 / 30)
-    expect([G.state, e.bites]).toEqual([GEM.TAKEN, 0])
+    e.bites = bites
+    w.level!.pointAt(L.well.s0 - 130, P)
+    e.stage(P.x, P.y + BODY_MID, w.sub.x, w.sub.y + BODY_MID, w.t)
+    expect(until(w, 5, () => e.bites === bites + 1), `第 ${seed} 關`).toBe(true)
+    return o
+  }
+
+  it('撞滿四次：船被咬穿的那一下，小孩叫一聲、被扯走，包進媽媽身體裡；牠回窩裡睡了，小孩才又在窩裡，要重偷一次。牠沒有吃飽，還會再來', () => {
+    const { w, L, G, e } = struck(22, BITES - 1)
+    const cry = G.cryT
+    expect([e.grip, G.state]).toEqual([GRIP.HELD, GEM.CARRY])
+    expect(until(w, 6, () => e.grip === GRIP.TORN)).toBe(true)
+    expect([G.state, w.wrecked, w.level!.bites]).toEqual([GEM.TAKEN, true, 0])
+    expect(G.cryT).toBeGreaterThan(cry)
     // 這時候存檔：當成在窩裡
     expect(L.save().gem).toBeUndefined()
-    run(w, 7)
+    expect(until(w, 8, () => e.state === EYE.HOME)).toBe(true)
+    expect([G.fade, e.sated]).toEqual([0, false])
+    expect(Math.hypot(G.x - e.ox, G.y - e.oy)).toBeLessThan(5)
+    expect(until(w, 90, () => G.state === GEM.HOME)).toBe(true)
+    expect(e.state).toBe(EYE.SLEEP)
+    run(w, 3)
     const { gem } = G.lair!
-    expect(G.state).toBe(GEM.HOME)
     expect(Math.hypot(G.x - gem!.x, G.y - gem!.y)).toBeLessThan(3)
+  })
+
+  it('撞過船、又被甩掉：牠走遠以後大約三十秒什麼都不理（眼睛、圖標是綠的），船趁這時候趕路；之後還是在找小孩', () => {
+    const { w, G, e } = struck(77, 0)
+    // 停著、關著燈躲過去；牠走遠了才開始算
+    expect(until(w, 80, () => e.aloof(w.t))).toBe(true)
+    expect(e.near).toBeGreaterThan(90)
+    const t0 = w.t
+    run(w, 0.1)
+    w.sub.light = true
+    let chased = false
+    expect(until(w, 50, () => !e.aloof(w.t), () => {
+      w.ping()
+      if (e.mood !== MOOD.CALM || e.state !== EYE.SEARCH) chased = true
+    })).toBe(true)
+    expect(w.t - t0).toBeGreaterThan(20)
+    expect([chased, e.bites, G.state, e.wrath]).toEqual([false, 1, GEM.CARRY, true])
   })
 
   it('帶著它過了井都沒還：掉下去，不會一路帶到終點', () => {

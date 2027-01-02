@@ -123,7 +123,7 @@ export class Pilot {
     return d < r
   }
 
-  /** 撿第 i 件遺物的時候停在哪裡：它的上面（倒掛的停在下面），地板凹凸不平放不下就再離遠一點 */
+  /** 第 i 件遺物的旁邊，停在哪裡：它的上面（倒掛的停在下面），地板凹凸不平放不下就再離遠一點 */
   spot(i: number): [number, number] {
     const { w } = this
     const r = w.level!.yiwen!.relics[i]
@@ -133,7 +133,7 @@ export class Pilot {
     for (let k = 0; k < 12 && !w.fitsAt(x, y); k++) y += up * 0.4
     return [x, y]
   }
-  /** 開過去撿：照那一件的看法開燈、關燈、發聲納（用錯了看不見，也撈不起來） */
+  /** 往那裡開：照那一件的看法開燈、關燈、發聲納（用錯了看不見，牠也不會拿）；一看到就被牠拿走了，通常不用開到旁邊 */
   relic(i: number): void {
     const [x, y] = this.spot(i)
     const r = this.w.level!.yiwen!.relics[i]

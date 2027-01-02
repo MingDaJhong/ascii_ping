@@ -11,10 +11,12 @@
  */
 import { FAULT, NFAULT, WHEEL_N } from '../core/fault'
 import { newVentNow, newVolcNow, ventNow, volcNow } from '../core/level/env'
+import type { Eyes } from '../core/level/eyes'
 import { FEUD } from '../core/level/feud'
 import { FLEE } from '../core/level/flee'
 import { BODY_MID } from '../core/level/plan'
 import { LORD, type Lord, SMASH } from '../core/level/lord'
+import { GRIP, RATE } from '../core/level/maul'
 import { YW, type Yiwen } from '../core/level/yiwen'
 import type { World } from '../core/world'
 import { BED, NBED, type Sound } from '../platform/audio'
@@ -72,7 +74,7 @@ export class WorldSound {
   private off = false
   private done = false
   private gateDir = 0
-  // 異文：嗡了幾聲、撿到、收到、甩船、開砲（對話、抓船的聲音在 talk-scene.ts）
+  // 異文：嗡了幾聲、拿起遺物、收到、甩船、開砲（對話、抓船的聲音在 talk-scene.ts）
   private calls = 0
   private relicT = 0
   private giveT = 0
@@ -84,9 +86,9 @@ export class WorldSound {
   private charging = false
   // 井主：現在在做什麼、硬灌、答對、答錯；下一次心跳
   private lordS = 0
-  /** 井主的事聽到什麼時候了：上一格、這一格 */
-  private lordFrom = 0
-  private lordT = 0
+  /** 怪物的事聽到什麼時候了：上一格、這一格（fresh） */
+  private from = 0
+  private now = 0
   private lordBeat = 0
   /** 下一次無線電、悶響是什麼時候（世界時間） */
   private radioAt = 0
@@ -111,7 +113,7 @@ export class WorldSound {
     this.tossed = Y?.tossed ?? 0
     this.relicT = this.giveT = this.fireT = this.gripT = this.crushT = this.dragT = w.t
     this.lordS = w.level?.lord?.state ?? 0
-    this.lordFrom = this.lordT = w.t
+    this.from = this.now = w.t
     this.lordBeat = w.level?.lord?.beats ?? 0
     this.radioAt = w.t + 9
     this.farAt = w.t + 20
@@ -227,6 +229,8 @@ export class WorldSound {
     const S = this.sound
     const F = w.faults
     const lv = w.level!
+    this.from = this.now
+    this.now = w.t
     // 撞擊：扣了損傷的照扣多少，沒扣的（輕輕擦到）小小一聲
     if (w.dentT > this.dentT) {
       this.dentT = w.dentT
@@ -291,6 +295,7 @@ export class WorldSound {
     }
     if (lv.yiwen) this.alien(w, lv.yiwen)
     if (lv.lord) this.lord(w, lv.lord)
+    for (const e of lv.eyes) if (e.grip > GRIP.NONE) this.maul(e)
     // 終點：基地應答、閘門開關、鎖上
     if (lv.done && !this.done) S.mark()
     this.done = lv.done
@@ -305,8 +310,6 @@ export class WorldSound {
   private lord(w: World, L: Lord): void {
     const S = this.sound
     const was = this.lordS
-    this.lordFrom = this.lordT
-    this.lordT = w.t
     if (L.state !== was) {
       this.lordS = L.state
       if (L.state === LORD.STALK && was === LORD.AWAY) S.distant()
@@ -351,11 +354,21 @@ export class WorldSound {
   }
 
   /**
-   * 井主的事是不是這一格發生的。按鍵是在兩格之間進來的，記的時間跟上一格最後一刻一模一樣，所以從上一格那一刻算起
+   * 千眼處決船（core/level/maul.ts）：炸開、圍著咬，跟圍攻井主同樣的聲音。咬穿的那一下、牠的尖叫在 sonar-scene.ts，
+   * 船殼裂開、斷電、小孩叫跟平常一樣
+   */
+  private maul(e: Eyes): void {
+    const S = this.sound
+    if (this.fresh(e.since + (FEUD.FLY - 0.5) / RATE)) S.fling()
+    for (let k = 0; k < 3; k++) if (this.fresh(e.since + (FEUD.RING + 0.45 + 0.85 * k) / RATE)) S.lash()
+  }
+
+  /**
+   * 怪物的事是不是這一格發生的。按鍵是在兩格之間進來的，記的時間跟上一格最後一刻一模一樣，所以從上一格那一刻算起
    * （以前要比它晚才算，按對、按錯從來沒響過）；剛好是現在這一刻的留到下一格，才不會響兩次
    */
   private fresh(t: number): boolean {
-    return t >= this.lordFrom && t < this.lordT
+    return t >= this.from && t < this.now
   }
 
   /** 異文：等人的時候叫、遺物、甩船、蓄力和開砲 */

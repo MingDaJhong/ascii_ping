@@ -17,7 +17,8 @@
  *
  * 激光（只有牠打得穿岩石）：交齊三件以後牠移到牆邊，從身上直直打出去。兩種：
  *   捷徑  通到後面的路上，省幾百公尺。要剛好有一段路離大廳夠近、中間是一整塊岩石
- *   密室  其他的打開一間封在岩石裡的小房間，裡面有一箱鋼板
+ *   密室  其他的打開一間封在岩石裡的小房間（牠的海圖室），裡面有一箱鋼板和牠的海圖（guide.ts）。盡量挑離大廳出口近的：
+ *         拿完順路就走，不用再從大廳深處繞回來
  * 兩種都不是過關一定要走的：不理牠也到得了終點
  */
 import { hash1 } from '../noise'
@@ -86,7 +87,7 @@ const OFF_ROUTE = 40
 const RELIC_HIM = 58
 const RELIC_WAY = 24
 /**
- * 開到附近就會撈起來（loot.ts 的 LOOT_R）：離路線盡量遠一點，不要經過就剛好撈到。開燈的那一件前面至少幾公尺是空的。
+ * 在畫面裡看到了就算找到（yiwen.ts 的 SIGHT_T）：離路線盡量遠一點，不要照路線開過去就全部看到了。開燈的那一件前面至少幾公尺是空的。
  * 看四周空不空：前後左右幾格
  */
 const RELIC_FAR = 38
@@ -95,8 +96,8 @@ const VIEW = 7
 const RELIC_APART = 58
 const RELIC_UP = 2.9
 /**
- * 船停得到才算數：遺物附近再量細一點（FINE 公尺一格），船身中間要停在 PICK_R 公尺以內（loot.ts 的 LOOT_R 再緊一點）、
- * 碰撞框四周留 PICK_GAP 公尺，至少 PICK_N 個地方停得到。左右 PLANT 公尺裡挑最好停的
+ * 船開得到旁邊才算數（看到就好、不用真的開到，可是插在開不進去的縫裡會看不到、也照不到）：遺物附近再量細一點（FINE 公尺一格），
+ * 船身中間停得到 PICK_R 公尺以內、碰撞框四周留 PICK_GAP 公尺，至少 PICK_N 個地方。左右 PLANT 公尺裡挑最好停的
  */
 const FINE = 2
 const PICK_R = 10
@@ -126,10 +127,10 @@ const FROMS = 4
 const FROM_STEP = 9
 /** 捷徑的出口離千眼的地盤至少幾公尺（路線上）：地盤在前面、在後面。剛幫完異文，要先開一段路才遇到下一個王 */
 export const LAIR_GAP = [250, 80]
-/** 密室：半徑（公尺）、洞口離說話的地方最好幾公尺 */
+/** 密室：半徑（公尺）；差不多近的洞口裡隨便挑（差這麼多公尺以內） */
 const ROOM_X = 34
 const ROOM_Y = 19
-const VAULT_BEST = 130
+const VAULT_ANY = 20
 
 interface Pt {
   x: number
@@ -481,16 +482,17 @@ class Hall {
     return out
   }
 
-  /** 密室：大廳的牆邊，往外打 */
+  /** 密室：大廳的牆邊，往外打；從離出口近的地方開始試 */
   private vault(): { shot: Stand; bore: Bore } | null {
-    const { C, cells, plan, dHim } = this
+    const { C, cells, plan } = this
+    const dOut = C.flood(this.track.at(this.s1 - 12))
     const tries: { g: Pt; ux: number; uy: number; q: number }[] = []
     for (const c of cells) {
       for (let n = 0; n < 6; n++) {
         const ux = (n < 3 ? 1 : -1) * (n % 3 === 0 ? 1 : 0.94)
         const uy = n % 3 === 0 ? 0 : n % 3 === 1 ? 0.34 : -0.34
         if (C.fits(c.x + ux * 1.5 * G, c.y + uy * 1.5 * G)) continue
-        tries.push({ g: c, ux, uy, q: Math.abs(dHim[c.k] - VAULT_BEST) + 60 * rndOf(plan, c.k * 6 + n + 5000) })
+        tries.push({ g: c, ux, uy, q: Math.min(1e6, dOut[c.k]) + VAULT_ANY * rndOf(plan, c.k * 6 + n + 5000) })
       }
     }
     tries.sort((p, q) => p.q - q.q)

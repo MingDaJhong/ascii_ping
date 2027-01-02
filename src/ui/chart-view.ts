@@ -2,7 +2,8 @@
  * 全螢幕的海圖：點右上的小地圖（鍵盤 Tab）打開，打開的時候遊戲暫停。資料在 core/chart.ts。
  *
  * 畫的東西：聲納掃過的岩壁（綠點）、走過的路（藍點）、發現的打撈箱（黃，撿走就不見）、潛水艇（白，閃）、終點的據點（粉紅的閘門，一圈一圈往外）、記過進度的信標（粉紅的小圈）、起點；
- * 有異文的關卡（紫）：牠在哪裡、牠說過的遺物（標在真正的地方，標籤寫怎麼才看得到：開燈、關燈、聲納）、牠打穿的洞。
+ * 有異文的關卡（紫）：牠在哪裡、牠說過的遺物（標在真正的地方，標籤寫怎麼才看得到：開燈、關燈、聲納）、牠打穿的洞；
+ * 拿到牠的海圖以後（core/level/guide.ts）還有後面的路：正路實線、岔路虛線，別的怪物住在哪裡。剛到手、第一次打開的時候一路畫出去。
  * 字只留最少：標題、據點還有多遠、怎麼縮放和關掉（圖例拿掉了：綠的是岩壁、白的是船，看就知道）。
  * 最要緊的是「據點在哪裡」：一打開就把看過的地方、潛水艇、據點整個放進畫面；移開了的話據點的標籤貼在邊上、箭頭指著它。
  *
@@ -14,6 +15,7 @@
  */
 import { Chart, chunkX, chunkY, N, SPAN, CELL, TRAIL, WALL } from '../core/chart'
 import { RELICS } from '../core/level/den'
+import { DOT_M } from '../core/level/guide'
 import { HOME_MID } from '../core/level/home'
 import { BODY_MID } from '../core/level/plan'
 import { REL } from '../core/level/yiwen'
@@ -42,6 +44,15 @@ const TAP_PX = 8
 const TAP_MS = 450
 /** 標籤離邊多近就貼著邊 */
 const EDGE = 28
+/** 那一點離上面不到幾個像素（標籤放上面會被切掉）：往下移幾個像素，換到那一點的下面 */
+const FLIP = [40, 48]
+/** 異文的海圖：剛到手的時候幾秒畫完；岔路的虛線幾個點一段、畫其中幾個點 */
+const DRAW_T = 1.8
+const DASH = [7, 3]
+/** 怪物住的地方（點字的點 x、y，y 往下是正的）：千眼是一隻眼睛，井主跟儀表上的 Ψ 一樣；最多幾個 */
+const EYE = [-2, -2, -1, -2, 0, -2, 1, -2, 2, -2, -4, -1, -3, -1, 3, -1, 4, -1, -5, 0, 5, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 1, -4, 1, -3, 1, 3, 1, 4, 1, -2, 2, -1, 2, 0, 2, 1, 2, 2, 2]
+const PSI = [-3, -3, -3, -2, -3, -1, -2, 0, -1, 0, 1, 0, 2, 0, 3, -1, 3, -2, 3, -3, 0, -3, 0, -2, 0, -1, 0, 0, 0, 1, 0, 2, 0, 3]
+const BEASTS = 4
 /** 據點的方向（右邊開始逆時針，每 45° 一個） */
 const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘']
 
@@ -117,6 +128,7 @@ export class ChartView {
   private readonly trail = new Layer('c-trail')
   private readonly startL = new Layer('c-start')
   private readonly lootL = new Layer('c-loot')
+  private readonly guideL = new Layer('c-guide')
   private readonly alienL = new Layer('c-alien')
   private readonly goalL = new Layer('c-goal')
   private readonly subL = new Layer('c-sub')
@@ -130,6 +142,7 @@ export class ChartView {
     const how = h('i')
     return { el: h('span', { class: 'tag c-rune empty' }, rune.el, how), rune, how }
   })
+  private readonly beastTags = Array.from({ length: BEASTS }, () => h('span', { class: 'tag c-alien empty' }))
   private readonly title = h('span', { class: 'ctitle' })
   private readonly foot = h('span', { class: 'cinfo' })
   private readonly help = h('span', { class: 'chelp' })
@@ -146,6 +159,8 @@ export class ChartView {
   private cy = 0
   private k = 1
   private kMin = 0.05
+  /** 異文的海圖從什麼時候開始畫（真的時間，秒）；畫完了是 NaN */
+  private drawT = NaN
   /** 靜的層要重畫（移動、縮放、大小變了、有新的資料） */
   private dirty = true
   private drawn = -1
@@ -165,8 +180,8 @@ export class ChartView {
   constructor(chart: Chart, onClose: () => void) {
     this.chart = chart
     this.onClose = onClose
-    this.map.append(this.probe, this.walls.el, this.trail.el, this.startL.el, this.lootL.el, this.alienL.el, this.goalL.el, this.subL.el,
-      this.startTag, this.alienTag, ...this.relicTags.map((o) => o.el), this.goalTag, this.subTag)
+    this.map.append(this.probe, this.walls.el, this.trail.el, this.guideL.el, this.startL.el, this.lootL.el, this.alienL.el, this.goalL.el, this.subL.el,
+      this.startTag, this.alienTag, ...this.relicTags.map((o) => o.el), ...this.beastTags, this.goalTag, this.subTag)
     this.el = h('div', { class: 'chart empty', role: 'dialog', 'aria-label': '海圖' },
       h('div', { class: 'chead' }, this.title, this.closeBtn),
       this.map,
@@ -181,9 +196,13 @@ export class ChartView {
     this.bindPointers()
   }
 
-  /** 打開：量大小，把看過的地方、潛水艇、據點、起點整個放進畫面；標題、底下那一行開著的時候不會變（世界停著） */
-  open(w: World, touch: boolean, info: ChartInfo): void {
+  /**
+   * 打開：量大小，把看過的地方、潛水艇、據點、起點整個放進畫面；標題、底下那一行開著的時候不會變（世界停著）。
+   * fresh：異文的海圖剛到手，後面的路一路畫出去
+   */
+  open(w: World, touch: boolean, info: ChartInfo, fresh = false): void {
     this.isOpen = true
+    this.drawT = fresh ? performance.now() / 1000 : NaN
     this.el.classList.remove('empty')
     setText(this.title, info.title)
     setText(this.foot, info.foot)
@@ -204,7 +223,7 @@ export class ChartView {
   /** 每一格（開著的時候）：靜的層要重畫就重畫，會閃的層照時間換；now 是秒（世界停著，用真的時間） */
   update(w: World, now: number): void {
     if (!this.isOpen || this.cols === 0) return
-    if (this.dirty || this.drawn !== this.chart.version) this.render(w)
+    if (this.dirty || this.drawn !== this.chart.version || !Number.isNaN(this.drawT)) this.render(w, now)
     this.blink(w, now)
   }
 
@@ -241,7 +260,7 @@ export class ChartView {
     this.ch = p.height
     this.cols = Math.max(1, Math.floor(W / this.cw))
     this.rows = Math.max(1, Math.floor(H / this.ch))
-    for (const l of [this.walls, this.trail, this.startL, this.lootL, this.alienL, this.goalL, this.subL]) l.resize(this.cols, this.rows)
+    for (const l of [this.walls, this.trail, this.guideL, this.startL, this.lootL, this.alienL, this.goalL, this.subL]) l.resize(this.cols, this.rows)
     this.dirty = true
   }
 
@@ -270,6 +289,7 @@ export class ChartView {
         if (Y.told(i)) add(Y.relics[i].x, Y.relics[i].y)
       }
       if (Y.open) add(Y.den.bore.bx, Y.den.bore.by)
+      if (Y.guide) for (const { pts } of Y.guide.traces) for (let n = 0; n < pts.length; n += 2) add(pts[n], pts[n + 1])
     }
     const bw = Math.max(MIN_W, x1 - x0 + 2 * PAD)
     const bh = Math.max(MIN_H, y1 - y0 + 2 * PAD)
@@ -291,8 +311,10 @@ export class ChartView {
     return this.H / 2 - (y - this.cy) * this.k
   }
 
-  /** 靜的層：岩壁、走過的路、起點（只畫看得到的塊） */
-  private render(w: World): void {
+  /** 靜的層：岩壁、走過的路、起點（只畫看得到的塊）、異文的海圖 */
+  private render(w: World, now: number): void {
+    this.sketch(w, now)
+    if (!this.dirty && this.drawn === this.chart.version) return
     this.dirty = false
     this.drawn = this.chart.version
     const dw = this.cw / 2
@@ -350,6 +372,53 @@ export class ChartView {
     }
     lo.flush()
     this.startTag.classList.toggle('empty', !plan)
+  }
+
+  /** 異文的海圖：後面的路（正路實線、岔路虛線）、別的怪物住在哪裡。點照畫面上的距離走：放多大都是連著的、虛線一樣疏 */
+  private sketch(w: World, now: number): void {
+    const l = this.guideL
+    l.dots.fill(0)
+    const lv = w.level
+    const G = lv?.yiwen?.guide
+    const u = (now - this.drawT) / DRAW_T
+    if (!(u < 1)) this.drawT = NaN
+    /** 畫到離大廳出口幾公尺 */
+    const far = u < 1 ? G ? G.length * Math.max(0, u) : 0 : Infinity
+    const dw = this.cw / 2
+    const dh = this.ch / 4
+    const W = this.cols * 2
+    const H = this.rows * 4
+    for (const { pts, from, way } of G?.traces ?? []) {
+      const n = Math.min(pts.length, 2 * Math.floor((far - from) / DOT_M))
+      let gone = 0
+      for (let i = 2; i < n; i += 2) {
+        const x0 = this.px(pts[i - 2]) / dw
+        const y0 = this.py(pts[i - 1]) / dh
+        const x1 = this.px(pts[i]) / dw
+        const y1 = this.py(pts[i + 1]) / dh
+        const m = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))
+        if (Math.max(x0, x1) >= 0 && Math.min(x0, x1) < W && Math.max(y0, y1) >= 0 && Math.min(y0, y1) < H) {
+          const c = Math.ceil(m)
+          for (let k = 0; k < c; k++) if (way || (gone + (m * k) / c) % DASH[0] < DASH[1]) l.plot(x0 + ((x1 - x0) * k) / c, y0 + ((y1 - y0) * k) / c)
+        }
+        gone += m
+      }
+    }
+    for (let k = 0; k < BEASTS; k++) {
+      const b = G?.beasts[k]
+      // 畫完了才標；消滅了的千眼、打跑了的井主不標
+      const on = !!b && far === Infinity && !(b.k >= 0 ? lv!.eyes[b.k].dead : lv!.lord?.over)
+      const el = this.beastTags[k]
+      el.classList.toggle('empty', !on)
+      if (!b || !on) continue
+      const X = this.px(b.x)
+      const Y = this.py(b.y)
+      const icon = b.k >= 0 ? EYE : PSI
+      for (let i = 0; i < icon.length; i += 2) l.plot(X / dw + icon[i], Y / dh + icon[i + 1])
+      setText(el, b.k >= 0 ? '千眼' : '井主')
+      this.place(el, X, Y, false)
+    }
+    l.flush()
   }
 
   /** 會閃的層：潛水艇（閃）、據點（閘門一閃一閃、一圈一圈往外）、記過進度的信標（小圈，不閃）；標籤跟著 */
@@ -454,7 +523,7 @@ export class ChartView {
     }
   }
 
-  /** 標籤放在那一點的上面；clamp 的話跑出畫面就貼著邊（回傳有沒有貼邊） */
+  /** 標籤放在那一點的上面（太靠近上緣的放下面）；clamp 的話跑出畫面就貼著邊（回傳有沒有貼邊） */
   private place(el: HTMLElement, X: number, Y: number, clamp: boolean): boolean {
     let x = X
     let y = Y
@@ -463,7 +532,7 @@ export class ChartView {
       x = Math.max(EDGE, Math.min(this.W - EDGE, X))
       y = Math.max(EDGE, Math.min(this.H - EDGE / 2, Y))
       out = x !== X || y !== Y
-    }
+    } else if (Y > 0 && Y < FLIP[0]) y += FLIP[1]
     el.classList.toggle('edge', out)
     const t = `${x.toFixed(0)}px ${y.toFixed(0)}px`
     if (el.style.translate !== t) el.style.translate = t

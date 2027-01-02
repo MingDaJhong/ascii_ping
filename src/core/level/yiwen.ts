@@ -5,19 +5,20 @@
  *   WAIT    牠看不懂聲音、只看得到光：船開著探照燈從牠前面經過，念力就把船拉過去。關著燈的話看不到你，可以溜過去
  *   TALK    三句話（talk.ts）。每聽懂一句，海圖上圈出一件牠弄丟的東西大概在哪裡：那一句最後一個字就是那件東西的字
  *   SEEK    在大廳裡找回來。海圖（Tab）上標著在哪裡，可是一件一件看法不一樣（den.ts 的 RELIC）：聲納掃過才看得到、關燈才看得到、
- *           開燈才看得到，用錯了就完全看不見（shown；使用者決定的）。看得到、離船 LOOT_R 以內就自己撈起來，不用停；
- *           撿到以後繞著船飄；回到牠附近，牠自己收走，身上缺的那一份就亮起來
+ *           開燈才看得到，用錯了就完全看不見（shown；使用者決定的）。用對方法看到了（整個在畫面裡），牠就用念力抓住、拔起來、拉過去，
+ *           身上缺的那一份就亮起來。以前要開到旁邊撈、再帶回去給牠：時間大半花在來回跑，解謎反而只佔一點點
  *   CHARGE  三件都還牠了：牠移到牆邊，船跟過去，按住探照燈幫牠蓄力，放開就開砲（只有牠打得穿岩石，打在哪裡見 den.ts）
  *   FIRE    岩石熔出一個洞（bore.ts）
  *   DONE    幫完了，牠完全消失（使用者決定的）：光束一收就淡掉，畫面、海圖、小地圖上都沒有了，只剩那個洞。牠的大廳千眼還是不會進來
  *
  * 不幫牠：聽完了、東西還沒找齊就想從出口離開，先被拖慢，硬闖就沿著來的路甩回入口那一頭（不撞牆、不扣船殼）。甩過 TOSS_MAX 次就不擋了
  * （沒有獎勵；回頭還是可以繼續幫），所以不理牠也一定過得了關。
- * 好處：一塊鋼板（捷徑的當場給，密室的在密室裡）、省一大段路或一間密室、成績卡上多一個牠的字。
+ * 好處：一塊鋼板（捷徑的當場給，密室的在密室裡），再加一條捷徑（省一大段路）或牠的海圖室（密室：後面怎麼走、箱子、千眼睡在哪裡
+ * 都畫到海圖上，guide.ts）；成績卡上多一個牠的字。
  * 千眼追著船進了大廳：牠轉過去看著千眼，用念力抓住、捏爆，不會再回來（protect；使用者決定的：看得出來是牠在保護你）。離太遠的話一閃到船旁邊來擋。
  * 船在牠的大廳裡，睡著的千眼吵不醒（hosts）；千眼的地盤也離大廳很遠（lair.ts 的 APART）：不要一邊找遺物、一邊被攻擊。
  * 只保護到這裡：沒被牠消滅的千眼，離開大廳、開一段路以後遇到了照樣會咬（使用者決定的）
- * 被抓著的時間不算進「準時」（held）：那段時間玩家動不了，不能怪他慢。
+ * 從牠第一次抓住船開始，在牠的大廳、密室裡的時間都不算進「準時」（heldT）：以前只扣被抓著的，幫牠反而會少一顆星。
  *
  * 不會卡死：船壞了、沒電的時候牠不抓，抓到一半壞了就放手；一直沒有動靜（人走開了）也會放手，隔一陣子才再抓。
  */
@@ -30,13 +31,14 @@ import type { World } from '../world'
 import { BoreShape } from './bore'
 import { EYE, NBUB, type Eyes } from './eyes'
 import { type Den, RELIC, RELICS, type Stand } from './den'
+import { Guide } from './guide'
 import type { Level } from './level'
-import { LOOT, LOOT_R } from './loot'
+import { LOOT } from './loot'
 import { BODY_MID } from './plan'
 import { Look, yiwenLum } from './yiwenskin'
 
 export const YW = { WAIT: 0, TALK: 1, SEEK: 2, CHARGE: 3, FIRE: 4, DONE: 5 } as const
-/** 遺物：插在原來的地方、繞著船飄、正飛去給牠、還給牠了 */
+/** 遺物：插在原來的地方、被念力抓住拔起來、正飛去給牠、還給牠了 */
 export const REL = { HOME: 0, CARRY: 1, FLY: 2, GIVEN: 3 } as const
 
 /** 牠看得到多遠的燈光、開砲的時候多遠就把船拉過去（公尺，離停船的地方） */
@@ -54,12 +56,26 @@ const DARK_R = 95
 const DARK_K = 0.5
 /** 聲納掃到以後亮幾秒 */
 const ECHO_T = 2.6
-/** 離牠多近（公尺）就收走、飛過去幾秒、兩件之間隔幾秒 */
-const GIVE_R = 52
-const FLY_T = 1.7
+/**
+ * 看到遺物（用對方法、離畫面的邊 SIGHT_IN 公尺以上）這麼多秒，牠就動手（使用者選的：不用開到旁邊撈，也不用帶回去）。
+ * 先抓緊、拔起來 PLUCK 公尺，看得出來是牠拿的；再越飛越快拉過去，飛幾秒照多遠算（FLY_V 公尺／秒，最少、最多幾秒）。
+ * 一開始先往空的地方彎 ARC 公尺（插在地上的往上、倒掛的往下），才不會馬上鑽進旁邊的石頭裡
+ */
+const SIGHT_T = 0.6
+const SIGHT_IN = 4
+const PLUCK_T = 0.7
+const PLUCK = 3
+const FLY_V = 75
+const FLY_T = [1.1, 2.2]
+const ARC = 18
+/** 一件到了以後隔幾秒才拿下一件（一件一件拿，看得清楚） */
 const FLY_GAP = 0.5
-/** 離大廳這麼遠（公尺）：帶著的東西離不開牠的地方，自己回去 */
-const LEASH = 70
+/** 抓著遺物的那一圈：半徑幾公尺、底下一直有多亮、整圈多亮（一樣除以 yiwenLum，開著燈也看得清楚） */
+const PREY_R = 7.5
+const PREY_LIT = 0.4
+const PREY_RING = 1.2
+/** 就在遺物旁邊（公尺）、可是看法不對：寫要換哪一種 */
+const WRONG_R = 28
 /** 出口前後：離出口還有幾公尺開始拖慢、過了幾公尺甩回去、過了這麼遠就追不到了；離路線多近才算在出口的通道裡 */
 const SLOW_S = 30
 const TOSS_S = 6
@@ -68,7 +84,7 @@ const WAY_R = 15
 /** 拖慢：在最裡面的時候一秒把往外的速度去掉幾成（1／秒） */
 const DRAG = 6
 /** 甩回去：最多幾次、甩多遠（公尺）、離入口至少留幾公尺、先花幾秒抓到水路中間、平均多快、最少最多幾秒 */
-export const TOSS_MAX = 2
+export const TOSS_MAX = 1
 const TOSS_D = 220
 const TOSS_IN = 26
 const TOSS_T0 = 0.7
@@ -159,6 +175,8 @@ const UNAIM_T = 1
 const DUST_T = 10
 const PUFF = [8, 16.5]
 const PUFF_END = [5.5, 12]
+/** 密室裡的三件遺物：左右隔幾公尺，旁邊的、中間的比密室中間高幾公尺（船停在下面擋不到） */
+const SHELF = [16, 10, 12.5]
 /** 淡出、淡入要幾秒（換地方、幫完了消失） */
 const FADE = 0.7
 /** 等人的時候照第一句的閃法叫一聲：隔幾秒、多近才聽得到（公尺） */
@@ -181,9 +199,11 @@ export interface RelicNow {
   found: boolean
   /** 上一次被聲納掃到 */
   pingT: number
+  /** 連續看到幾秒了（看到 SIGHT_T 秒牠就來拿） */
+  sight: number
 }
 
-/** 玩到一半的進度（progress.ts）：說過的、交了的、甩過幾次、洞打開了沒、被抓了幾秒。撿了還沒交的回原來的地方 */
+/** 玩到一半的進度（progress.ts）：說過的、還了的、甩過幾次、洞打開了沒、有幾秒不算進準時 */
 export interface YiwenSave {
   lines: number
   given: number[]
@@ -218,8 +238,10 @@ export class Yiwen implements Alien {
   given = 0
   open = false
   readonly relics: RelicNow[]
-  /** 船就在哪一件旁邊、可是現在看不到（-1 = 沒有）：要換一種看法才撈得起來 */
+  /** 船就在哪一件旁邊、可是看法不對（-1 = 沒有）：要換一種才看得到 */
   near = -1
+  /** 牠正用念力拉走第幾件（-1 = 沒有） */
+  carrying = -1
   /** 看到過牠了（海圖上標出來） */
   seen = false
   /** 甩過幾次、上一次什麼時候甩完、正在被拖慢多少（0～1） */
@@ -249,13 +271,13 @@ export class Yiwen implements Alien {
   private fullT = NaN
   private idleT = 0
   private idles = 0
-  /** 被抓著總共幾秒（不算進準時） */
+  /** 不算進準時的時間（秒）：被抓著、被甩著，還有幫牠的時候在大廳、密室裡的 */
   heldT = 0
   /** 什麼時候以後才再抓；什麼時候淡出、去哪裡 */
   private restT = -Infinity
   private stand: Stand
   private next: Stand | null = null
-  /** 上一次撿到、收到、開砲（畫面、聲音用） */
+  /** 上一次抓住遺物、收到、開砲（畫面、聲音用） */
   pickT = -Infinity
   giveT = -Infinity
   fireT = -Infinity
@@ -265,6 +287,8 @@ export class Yiwen implements Alien {
   /** 鏡頭往牠那邊偏多少（慢慢靠過去、慢慢回來） */
   private panX = 0
   private panY = 0
+  /** 牠的海圖（密室的箱子撿到以後才有，見 guide.ts） */
+  guide: Guide | null = null
   private readonly pt = { x: 0, y: 0 }
   private readonly wake: number[]
 
@@ -281,7 +305,7 @@ export class Yiwen implements Alien {
     const talk = linesOf(den.seed)
     this.relics = den.relics.map((r, i) => ({
       kind: r.kind, hx: r.x, hy: r.y, x: r.x, y: r.y, rune: talk[i].runes[talk[i].runes.length - 1],
-      st: REL.HOME, since: 0, found: false, pingT: -Infinity,
+      st: REL.HOME, since: 0, found: false, pingT: -Infinity, sight: 0,
     }))
     this.look.part.fill(0)
     this.look.x = den.talk.x
@@ -302,12 +326,6 @@ export class Yiwen implements Alien {
   told(i: number): boolean {
     return i < this.lines
   }
-  /** 還帶在船上的有幾件 */
-  get carrying(): number {
-    let n = 0
-    for (let i = 0; i < RELICS; i++) if (this.relics[i].st === REL.CARRY) n++
-    return n
-  }
   /** 幫完了、消失了（噴完的那一刻就開始淡掉）：海圖、小地圖不要再標牠 */
   get gone(): boolean {
     return this.state === YW.DONE || (this.state === YW.FIRE && this.since + FIRE_T + OFF_T <= this.now)
@@ -315,6 +333,11 @@ export class Yiwen implements Alien {
   /** 牠現在（或等一下）在哪裡：海圖用 */
   get home(): Stand {
     return this.next ?? this.stand
+  }
+  /** 牠的海圖什麼時候到手的（撿到密室那一箱的時候；還沒、這一關是捷徑的話是 -Infinity） */
+  get chartT(): number {
+    const { items, all } = this.level.salvage
+    return this.open && items.length > all && items[all].taken ? items[all].since : -Infinity
   }
   /** 三件都還給牠、洞也打開了：成績卡上牠的字（-1 = 沒有） */
   get stamp(): number {
@@ -396,7 +419,7 @@ export class Yiwen implements Alien {
 
   step(w: World, dt: number): void {
     const t = (this.now = w.t)
-    if (this.grab || this.toss) this.heldT += dt
+    if (this.grab || this.toss || (this.state !== YW.WAIT && this.mine(w.sub.x, w.sub.y))) this.heldT += dt
     // 正在對付千眼：解決了才開口說話
     if (!(this.ward && this.talk?.phase === TALK.PULL)) this.talk?.step(w, dt)
     this.grab?.step(w, dt)
@@ -430,6 +453,7 @@ export class Yiwen implements Alien {
       case YW.DONE:
         // 之後才算好的地形塊也要打開
         this.dig(w, Infinity)
+        if (!this.guide && this.chartT > -Infinity) this.guide = new Guide(this.level, this.den.s1)
         break
     }
     this.move(dt)
@@ -469,84 +493,73 @@ export class Yiwen implements Alien {
   }
 
   // ── 找東西 ───────────────────────────────────────────────────────
-  /** 三件遺物：撿起來、繞著船飄、飛去給牠 */
+  /** 三件遺物：用對方法看到了，牠就用念力抓住、拔起來、拉回自己身上。一件一件來 */
   private things(w: World, dt: number): void {
     const t = w.t
-    const s = w.sub
-    const mx = s.x - 1.6
-    const my = s.y + BODY_MID
-    const b = this.den.box
+    const mx = w.sub.x - 1.6
+    const my = w.sub.y + BODY_MID
     this.near = -1
-    const away = Math.max(b.x0 - s.x, s.x - b.x1, b.y0 - s.y, s.y - b.y1) > LEASH
-    let fly = false
+    if (this.carrying >= 0) this.haul(w, this.relics[this.carrying], this.den.relics[this.carrying].up)
+    if (this.level.done) return
+    // 說完話、沒在忙才騰得出手
+    const free = this.state === YW.SEEK && !this.grab && !this.toss && !this.ward && !this.away && this.look.on > 0.9
     for (let i = 0; i < RELICS; i++) {
       const r = this.relics[i]
-      if (r.st === REL.FLY) {
-        fly = true
-        const u = ease((t - r.since) / FLY_T)
-        const o = this.orbit(i, mx, my, t)
-        r.x = o.x + (this.look.x - o.x) * u
-        r.y = o.y + (this.look.y - o.y) * u
-        if (u >= 1) {
-          r.st = REL.GIVEN
-          r.since = t
-          this.given++
-          this.giveT = t
-          w.jolt = Math.max(w.jolt, 0.25)
-        }
-      } else if (r.st === REL.CARRY) {
-        if (away) {
-          // 帶不出去：回到原來的地方
-          r.st = REL.HOME
-          r.since = t
-          r.x = r.hx
-          r.y = r.hy
-          continue
-        }
-        const o = this.orbit(i, mx, my, t)
-        // 差很遠（剛甩過、剛接著開）：直接跟上
-        const q = Math.hypot(o.x - r.x, o.y - r.y) > 60 ? 1 : 1 - Math.exp(-4 * dt)
-        r.x += (o.x - r.x) * q
-        r.y += (o.y - r.y) * q
-      } else if (r.st === REL.HOME && !this.level.done) {
-        const d = Math.hypot(r.x - mx, r.y - my)
-        if (!r.found && this.spotted(w, r, d)) r.found = true
-        if (d >= LOOT_R || w.powerless || this.grab || this.toss) continue
-        if (this.shown(w, r)) this.scoop(w, r)
-        else if (r.found || this.told(i)) this.near = i
-      }
-    }
-    // 一件一件收：聽得懂牠要什麼（說完話）以後，船在附近、看得到牠
-    if (!fly && this.state === YW.SEEK && !this.toss && !this.ward && !this.away && t - this.giveT > FLY_GAP && Math.hypot(this.look.x - mx, this.look.y - my) < GIVE_R) {
-      for (let i = 0; i < RELICS; i++) {
-        const r = this.relics[i]
-        if (r.st !== REL.CARRY || t - r.since < 0.8) continue
-        r.st = REL.FLY
-        r.since = t
-        break
-      }
+      if (r.st !== REL.HOME) continue
+      const d = Math.hypot(r.x - mx, r.y - my)
+      const seen = r.kind === RELIC.SONAR ? r.found : this.spotted(w, r, d)
+      if (seen) r.found = true
+      const inside = Math.abs(r.x - w.cam.x) < w.viewW / 2 - SIGHT_IN && Math.abs(r.y - w.cam.y) < w.viewH / 2 - SIGHT_IN
+      r.sight = seen && inside ? r.sight + dt : 0
+      if (!free) continue
+      if (this.carrying < 0 && r.sight > SIGHT_T && t - this.giveT > FLY_GAP) this.pluck(w, i)
+      else if (d < WRONG_R && !this.shown(w, r)) this.near = i
     }
   }
 
-  /** 撈起來 */
-  private scoop(w: World, r: RelicNow): void {
+  /** 念力抓住第 i 件 */
+  private pluck(w: World, i: number): void {
+    const r = this.relics[i]
+    this.carrying = i
     r.st = REL.CARRY
     r.since = this.pickT = w.t
-    r.found = true
     for (let k = 0; k < 14; k++) w.bubbles.spawn(r.x + (hash1(k, 6263) - 0.5) * 3, r.y - 2 + 4 * hash1(k, 6269), 0, 0.6, 0.08 + 0.16 * hash1(k, 6271), 2 + 2 * hash1(k, 6277))
   }
 
-  /** 現在看得到嗎：每一種只有一種看法，用錯了完全看不見，也撈不起來（使用者決定的） */
-  private shown(w: World, r: RelicNow): boolean {
-    return r.kind === RELIC.SONAR ? r.found : r.kind === RELIC.DARK ? w.dark > DARK_K : w.lampOn
+  /** 抓著的那一件：先拔起來（一直抖），再越飛越快拉到牠身上。終點是牠平常在的地方：牠可能剛好閃去擋千眼 */
+  private haul(w: World, r: RelicNow, up: number): void {
+    const t = w.t
+    const u = t - r.since
+    if (r.st === REL.CARRY) {
+      r.x = r.hx + 0.35 * Math.sin(t * 43)
+      r.y = r.hy + up * PLUCK * smoothstep(0.2, 1, u / PLUCK_T) + 0.2 * Math.sin(t * 37)
+      if (u < PLUCK_T) return
+      r.st = REL.FLY
+      r.since = t
+      return
+    }
+    const { x, y } = this.stand
+    const y0 = r.hy + up * PLUCK
+    const q = Math.min(1, u / Math.max(FLY_T[0], Math.min(FLY_T[1], Math.hypot(x - r.hx, y - y0) / FLY_V)))
+    const e = q * q * (1.5 - 0.5 * q)
+    const a = (1 - e) * (1 - e)
+    const b = 2 * (1 - e) * e
+    r.x = a * r.hx + b * (0.7 * r.hx + 0.3 * x) + e * e * x
+    r.y = a * y0 + b * (0.7 * y0 + 0.3 * y + up * ARC) + e * e * y
+    const h = Math.floor(t * 60)
+    w.bubbles.spawn(r.x + (hash1(h, 6281) - 0.5) * 2, r.y + (hash1(h, 6287) - 0.5) * 4, 0, 0.5, 0.06 + 0.14 * hash1(h, 6299), 1 + hash1(h, 6301))
+    if (q < 1) return
+    r.st = REL.GIVEN
+    r.since = t
+    this.carrying = -1
+    this.given++
+    this.giveT = t
+    w.jolt = Math.max(w.jolt, 0.25)
   }
 
-  /** 第 i 件繞著船飄到哪裡 */
-  private orbit(i: number, mx: number, my: number, t: number): { x: number; y: number } {
-    const a = t * 0.55 + (i * Math.PI * 2) / RELICS
-    this.pt.x = mx + 23 * Math.cos(a)
-    this.pt.y = my + 11 * Math.sin(a)
-    return this.pt
+  /** 現在的看法對嗎：每一種只有一種看法，用錯了完全看不見（使用者決定的） */
+  private shown(w: World, r: RelicNow): boolean {
+    return r.kind === RELIC.SONAR ? r.found : r.kind === RELIC.DARK ? w.dark > DARK_K : w.lampOn
   }
 
   /** 遠遠地就看到了：關燈看得到微光的、探照燈照到反光的（聲納的在 pinged） */
@@ -630,6 +643,12 @@ export class Yiwen implements Alien {
   private inBox(x: number, y: number): boolean {
     const b = this.den.box
     return x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1
+  }
+
+  /** 在牠的地方：大廳；密室打開以後，洞和密室也算（捷徑不算：那一頭已經是後面的路了） */
+  private mine(x: number, y: number): boolean {
+    const h = this.hole
+    return this.inBox(x, y) || (this.open && this.den.bore.room !== null && x > h.x0 && x < h.x1 && y > h.y0 && y < h.y1)
   }
 
   /** 船在牠的大廳裡，牠也還在：這裡的王是牠，睡著的千眼吵不醒（level.ts 的 hushed） */
@@ -1077,6 +1096,17 @@ export class Yiwen implements Alien {
       L.gh = q.h * q.k
       L.gb = RING_LIT
     }
+    // 拿遺物的時候那一圈在遺物身上：抓下去的時候收緊，一路跟著飛
+    const ringK = PREY_RING / yiwenLum(w)
+    if (this.carrying >= 0 && ringK > L.grip) {
+      const r = this.relics[this.carrying]
+      const u = r.st === REL.CARRY ? t - r.since : Infinity
+      L.grip = ringK * smoothstep(0, 0.25, u)
+      L.gx = r.x
+      L.gy = r.y
+      L.gw = L.gh = PREY_R * (1 + 2 * RING_WIDE * (1 - smoothstep(0, RING_T[0], u)))
+      L.gb = PREY_LIT
+    }
     // 出力：身上的點全部亮起來，越轉越快
     const force = (L.power = this.effort)
     if (force > 0.005) L.spin(dt, force * WARD_ROLL[0] * (WARD_ROLL[1] / WARD_ROLL[0]) ** this.spun, force * (WARD_FOLD[0] + WARD_FOLD[1] * this.spun))
@@ -1087,9 +1117,13 @@ export class Yiwen implements Alien {
       o.x = r.x
       o.y = r.y
       o.rune = r.st === REL.GIVEN ? -1 : r.rune
+      if (r.st === REL.GIVEN) {
+        if (this.open) this.shelve(i, t)
+        continue
+      }
       if (r.st !== REL.HOME) {
         o.a = 0.5
-        o.g = 0.75 + 0.15 * Math.sin(t * 2 + i * 2)
+        o.g = 1.15
         continue
       }
       const d = Math.hypot(r.x - mx, r.y - my)
@@ -1104,6 +1138,8 @@ export class Yiwen implements Alien {
         o.a = 1.1
         o.g = 0.4 * (1 - smoothstep(HINT_R - 9, HINT_R + 3, d))
       }
+      // 牠注意到了：越來越亮，然後就抓起來
+      if (this.state === YW.SEEK) o.g += 0.6 * Math.min(1, r.sight / SIGHT_T)
     }
     // 激光：蓄力的時候把一個頂點轉過去對準，從那個頂點打出來
     const aim = this.state === YW.FIRE ? 1 : this.state === YW.CHARGE ? smoothstep(0, 0.85, this.charge) : 0
@@ -1127,6 +1163,18 @@ export class Yiwen implements Alien {
     const k = (G ? G.shock(t) : 0) + (this.ward?.e.state === EYE.HELD ? WARD_SHAKE * this.spun * this.spun : 0)
     w.shake.x += this.panX + k * Math.sin(t * 37)
     w.shake.y += this.panY + 0.7 * k * Math.sin(t * 29 + 1)
+  }
+
+  /** 密室裡：還牠的三件浮在箱子上面發光（遠遠從洞口就看得到裡面有東西），海圖到手的那一刻亮一下。捷徑沒有密室，不畫 */
+  private shelve(i: number, t: number): void {
+    const { room } = this.den.bore
+    if (!room) return
+    const o = this.look.relics[i]
+    o.x = room.x + (i - 1) * SHELF[0]
+    o.y = room.y + (i === 1 ? SHELF[2] : SHELF[1]) + 0.4 * Math.sin(t * 0.8 + i * 2)
+    o.rune = this.relics[i].rune
+    o.a = 0.3
+    o.g = (0.55 + 0.1 * Math.sin(t * 1.3 + i * 2) + 1.3 * Math.exp(-Math.max(0, t - this.chartT) / 0.9)) * smoothstep(0, 1.5, t - this.since)
   }
 
   /** 照激光的方向，從畫面中間走幾公尺以內還離邊邊 m 公尺以上（左右多留 8 公尺） */
@@ -1215,18 +1263,43 @@ export class Yiwen implements Alien {
     return { lines: this.lines, given: idx((r) => r.st >= REL.FLY), found: idx((r) => r.found), tossed: this.tossed, open: this.open, held: this.heldT }
   }
 
-  /** 除錯、截圖（?yiwen=）：2 話說完了、3 三件都帶在船上、4 都還牠了等著開砲、5 洞打開了；船放在牠面前。1 是還沒遇到，不動。6 看牠消滅千眼 */
+  /**
+   * 除錯、截圖（?yiwen=）：2 話說完了、4 都還牠了等著開砲、5 洞打開了，船放在牠面前；3 還差一件，船停在它旁邊、看法換對了（馬上被拿走）；
+   * 7 洞打開了，船在通到密室的洞裡（捷徑的話在洞口）。1 是還沒遇到，不動。6 看牠消滅千眼
+   */
   debug(w: World, k: number): void {
     if (!(k >= 2)) return
     if (k === 6) {
       this.ambush(w)
       return
     }
-    const all = [0, 1, 2]
-    this.load(w, { lines: RELICS, given: k >= 4 ? all : [], found: k >= 3 ? all : [], tossed: 0, open: k >= 5, held: 0 })
-    if (k === 3) for (const r of this.relics) r.st = REL.CARRY
-    const st = k >= 4 ? this.den.shot : this.den.talk
-    w.teleport(st.ax, st.ay, Math.sign(st.x - st.ax) || 1)
+    this.load(w, { lines: RELICS, given: k >= 4 ? [0, 1, 2] : k === 3 ? [1, 2] : [], found: [], tossed: 0, open: k >= 5, held: 0 })
+    if (k === 3) this.beside(w, 0)
+    else if (k === 7) {
+      const { ax, ay, bx, by, room } = this.den.bore
+      const u = room ? Math.max(0, 1 - 45 / Math.hypot(bx - ax, by - ay)) : 0
+      w.teleport(ax + (bx - ax) * u, ay + (by - ay) * u, Math.sign(bx - ax) || 1)
+    } else {
+      const st = k >= 4 ? this.den.shot : this.den.talk
+      w.teleport(st.ax, st.ay, Math.sign(st.x - st.ax) || 1)
+    }
+  }
+
+  /** 船停在第 i 件遺物旁邊三十公尺左右（放得下的地方），看法換成看得到它的 */
+  private beside(w: World, i: number): void {
+    const r = this.relics[i]
+    const { up } = this.den.relics[i]
+    w.teleport(r.hx, r.hy + up * 12 - BODY_MID, 1)
+    for (const [dx, dy] of [[-30, 8], [30, 8], [-24, 12], [24, 12], [-30, 16], [30, 16], [0, 14]]) {
+      const x = r.hx + dx
+      const y = r.hy + up * dy - BODY_MID
+      if (!w.fitsAt(x, y) || !w.clearTo(x, y)) continue
+      w.teleport(x, y, dx > 0 ? -1 : 1, true)
+      break
+    }
+    w.sub.light = r.kind === RELIC.LAMP
+    w.autoPing = r.kind === RELIC.SONAR
+    if (r.kind === RELIC.SONAR) w.nextPing = w.t + 1
   }
 
   /** 船停在牠面前，千眼從畫面外面直直衝過來：挑看得到船、最遠的地方，盡量不要從牠那一邊來 */

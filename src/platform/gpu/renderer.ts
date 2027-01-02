@@ -251,6 +251,8 @@ export class GpuRenderer {
   private pings: Ping[] = []
   private hitsBuf = new Float32Array(BINS * NP)
   private pingU = new Float32Array(NP * 4)
+  /** 有千眼的小孩幫忙傳出去的 ping */
+  private kin = false
   // 探照燈
   private readonly aim = makeAim()
   private beamBuf = new Float32Array(BEAM_RAYS)
@@ -672,12 +674,15 @@ export class GpuRenderer {
     }
     const u = this.pingU
     const x0 = this.view.x0
+    this.kin = false
     for (let k = 0; k < list.length; k++) {
       const p = list[k]
+      const live = w.pings.includes(p)
+      if (live && p.kin) this.kin = true
       u[4 * k] = p.ox - x0
       u[4 * k + 1] = p.oy
       u[4 * k + 2] = t - p.t0
-      u[4 * k + 3] = w.pings.includes(p) ? 1 : 0
+      u[4 * k + 3] = live ? (p.kin ? 2 : 1) : 0
     }
     return list.length
   }
@@ -949,6 +954,7 @@ export class GpuRenderer {
     const kid = w.level?.lord?.gem
     if (kid) pf.f4('u_cry', kid.cx - x0, kid.cy, cryR(t - kid.cryT), cryAmp(kid, t))
     else pf.f4('u_cry', 0, 0, 0, 0)
+    pf.i('u_kin', this.kin ? 1 : 0)
     pf.v4('u_cu', curseOf(w, x0, this.cu))
     // 發光的路標
     pf.i('u_nLume', E.nLume).i('u_nest', E.nest ? 1 : 0).v4('u_lume', this.eu.lume).f('u_lumeK', lumeK(E.dark)).cut('u_nbLume', x0 * LUME_K)
